@@ -115,6 +115,38 @@ async fn keep_tun_stream_through_reload_and_mode_switch() {
         .unwrap();
 }
 
+#[tokio::test]
+#[ignore = "uses administrator and Wintun on an isolated Windows machine"]
+async fn changing_owned_wintun_optimisation_requires_restart() {
+    for (profile, next) in [("client", "server"), ("server", "client")] {
+        let name = format!("rbox{:x}", getrandom::u32().unwrap());
+        let mut config = json!({
+            "optimisation": profile,
+            "inbounds": [{
+                "type": "tun",
+                "tag": "test",
+                "interface_name": name,
+                "address": ["192.0.2.1/30"],
+                "stack": "smoltcp",
+                "dns_mode": "disabled"
+            }]
+        });
+        let core = Engine::start(Config::parse(&config.to_string()).unwrap())
+            .await
+            .unwrap();
+        let revision = core.status().revision;
+        config["optimisation"] = next.into();
+        assert_eq!(
+            core.apply(Config::parse(&config.to_string()).unwrap())
+                .await
+                .unwrap(),
+            Apply::RestartRequired
+        );
+        assert_eq!(core.status().revision, revision);
+        core.shutdown().await;
+    }
+}
+
 async fn exchange(tcp: &mut TcpStream, payload: &[u8]) -> io::Result<()> {
     tcp.write_all(payload).await?;
     let mut reply = vec![0; payload.len()];

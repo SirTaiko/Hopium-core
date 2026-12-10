@@ -7,7 +7,7 @@
       "type": "string"
     },
     "optimisation": {
-      "description": "Trade-off between client resource use and server throughput. Currently controls TCP_NODELAY on accepted SOCKS5 connections.",
+      "description": "Controls TCP_NODELAY on accepted SOCKS5 connections and the capacity of each owned Wintun ring (8 MiB for client and 16 MiB for server).",
       "type": "string",
       "enum": ["client", "server"],
       "default": "client"

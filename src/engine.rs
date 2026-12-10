@@ -954,6 +954,7 @@ impl Engine {
             if entry.kind == "tun" {
                 let tun = crate::tun::Prepared::open(
                     entry,
+                    cfg.optimisation,
                     devices.as_mut().and_then(|d| d.remove(&entry.tag)),
                 )
                 .await?;
@@ -1199,6 +1200,17 @@ impl Engine {
     }
 
     fn hot_updates(&self, old: &Config, new: &Config) -> Option<Vec<TunUpdate>> {
+        #[cfg(windows)]
+        if old.optimisation != new.optimisation
+            && self
+                .tuns
+                .values()
+                .filter_map(std::sync::Weak::upgrade)
+                .any(|tun| !tun.is_external())
+        {
+            // Wintun's ring capacity is fixed when the session is created.
+            return None;
+        }
         if new.dns.as_ref().and_then(|d| d.fake_identity())
             != old.dns.as_ref().and_then(|d| d.fake_identity())
             || new.route.auto_detect_interface != old.route.auto_detect_interface

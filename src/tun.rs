@@ -21,7 +21,7 @@ use tun_rs::AsyncDevice;
 mod tests;
 
 use crate::{
-    config::Inbound,
+    config::{Inbound, Optimisation},
     datagram::{Packet, forward},
     engine::Shared,
     wire::{Target, invalid},
@@ -95,6 +95,11 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    #[cfg(windows)]
+    pub(crate) fn is_external(&self) -> bool {
+        self.external
+    }
+
     pub fn can_update(&self, before: &Inbound, after: &Inbound) -> bool {
         if self.external || before.kind != "tun" {
             return false;
@@ -197,7 +202,7 @@ impl Control {
 }
 
 #[cfg(target_os = "linux")]
-fn create_device(name: &str) -> io::Result<AsyncDevice> {
+fn create_device(name: &str, _: Optimisation) -> io::Result<AsyncDevice> {
     use std::{
         fs::OpenOptions,
         os::fd::{AsRawFd, IntoRawFd},
@@ -224,17 +229,21 @@ fn create_device(name: &str) -> io::Result<AsyncDevice> {
     unsafe { AsyncDevice::from_fd(fd.into_raw_fd()) }
 }
 #[cfg(target_os = "windows")]
-fn create_device(name: &str) -> io::Result<AsyncDevice> {
+fn create_device(name: &str, optimisation: Optimisation) -> io::Result<AsyncDevice> {
     // Never pass a user-supplied alias to the tun-rs constructor: it may
     // attach to an existing Wintun adapter. Rename only the handle we created.
     let dll = std::env::current_exe()?.with_file_name("wintun.dll");
     let dll = dll
         .to_str()
         .ok_or_else(|| invalid("invalid Wintun DLL path"))?;
-    // Parallel HTTPS was unreliable with tun-rs's 2 MiB default on VM105.
-    // Give each Wintun ring 16 MiB to absorb bursts on the system TCP path.
+    // Both capacities passed parallel HTTPS on VM105. Smaller rings saved RAM,
+    // while larger rings provided more throughput.
+    let ring_capacity = match optimisation {
+        Optimisation::Client => 8 * 1024 * 1024,
+        Optimisation::Server => 16 * 1024 * 1024,
+    };
     let device = tun_rs::DeviceBuilder::new()
-        .ring_capacity(16 * 1024 * 1024)
+        .ring_capacity(ring_capacity)
         .wintun_file(dll.to_owned())
         .build_async()?;
     if !name.is_empty() {
@@ -243,7 +252,7 @@ fn create_device(name: &str) -> io::Result<AsyncDevice> {
     Ok(device)
 }
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn create_device(_: &str) -> io::Result<AsyncDevice> {
+fn create_device(_: &str, _: Optimisation) -> io::Result<AsyncDevice> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "TUN unsupported on this platform",
@@ -270,7 +279,11 @@ pub fn adopt_linux_tun(fd: std::os::fd::OwnedFd) -> io::Result<AsyncDevice> {
     unsafe { AsyncDevice::from_fd(fd.into_raw_fd()) }
 }
 impl Prepared {
-    pub async fn open(cfg: &Inbound, supplied: Option<AsyncDevice>) -> io::Result<Self> {
+    pub async fn open(
+        cfg: &Inbound,
+        optimisation: Optimisation,
+        supplied: Option<AsyncDevice>,
+    ) -> io::Result<Self> {
         let mtu = usize::from(cfg.mtu);
         // Windows sends NetBIOS to the subnet broadcast. Forwarding it as unicast
         // can send it straight back through the same virtual interface.
@@ -309,7 +322,7 @@ impl Prepared {
             }
             device
         } else {
-            let device = create_device(&cfg.interface_name)?;
+            let device = create_device(&cfg.interface_name, optimisation)?;
             device.set_mtu(cfg.mtu)?;
             #[cfg(windows)]
             if cfg.address.iter().any(|net| net.addr().is_ipv6()) {

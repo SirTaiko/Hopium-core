@@ -231,7 +231,10 @@ fn create_device(name: &str) -> io::Result<AsyncDevice> {
     let dll = dll
         .to_str()
         .ok_or_else(|| invalid("invalid Wintun DLL path"))?;
+    // Parallel HTTPS was unreliable with tun-rs's 2 MiB default on VM105.
+    // Give each Wintun ring 16 MiB to absorb bursts on the system TCP path.
     let device = tun_rs::DeviceBuilder::new()
+        .ring_capacity(16 * 1024 * 1024)
         .wintun_file(dll.to_owned())
         .build_async()?;
     if !name.is_empty() {

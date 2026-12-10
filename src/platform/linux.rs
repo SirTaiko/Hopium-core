@@ -3,6 +3,7 @@ mod egress;
 mod lease;
 pub(super) mod redirect;
 mod resolved;
+pub(crate) mod splice;
 use super::*;
 use std::{
     collections::BTreeSet,

@@ -4,7 +4,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU16, AtomicU32, Ordering},
+        atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -14,6 +14,9 @@ use crate::{Request, client, invalid, wire};
 
 const MAX_SESSIONS: usize = 32;
 const MAX_PAYLOAD: usize = 65_507;
+const RECEIVE_QUEUE: usize = 16;
+const LARGE_QUEUE: usize = 4;
+const SMALL_PAYLOAD: usize = 2048;
 const IDLE: Duration = Duration::from_secs(60);
 type Packet = (String, Vec<u8>);
 
@@ -69,15 +72,39 @@ struct Pending {
 struct Slot {
     sender: mpsc::Sender<Packet>,
     generation: Arc<()>,
+    queue_drops: Arc<AtomicU64>,
     pending: Vec<Pending>,
     active: Instant,
 }
 
 impl Slot {
+    fn reserve(&self, len: usize) -> Option<mpsc::Permit<'_, Packet>> {
+        // The router is the only producer. Bound the number of large queued
+        // datagrams even when the channel has room for a burst of small ones.
+        if self.sender.is_closed() {
+            return None;
+        }
+        if len > SMALL_PAYLOAD && self.sender.max_capacity() - self.sender.capacity() >= LARGE_QUEUE
+        {
+            self.queue_drops.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        match self.sender.try_reserve() {
+            Ok(permit) => Some(permit),
+            Err(mpsc::error::TrySendError::Full(())) => {
+                self.queue_drops.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            Err(mpsc::error::TrySendError::Closed(())) => None,
+        }
+    }
+
     fn push(&mut self, f: Fragment) {
         self.active = Instant::now();
         if f.count == 1 {
-            let _ = self.sender.try_send((f.address, f.data.to_vec()));
+            if let Some(permit) = self.reserve(f.data.len()) {
+                permit.send((f.address, f.data.to_vec()));
+            }
             return;
         }
         self.pending
@@ -115,11 +142,14 @@ impl Slot {
             return;
         }
         let p = self.pending.remove(index);
+        let Some(permit) = self.reserve(p.size) else {
+            return;
+        };
         let mut data = Vec::with_capacity(p.size);
         for part in p.parts.into_iter().flatten() {
             data.extend_from_slice(&part);
         }
-        let _ = self.sender.try_send((p.address, data));
+        permit.send((p.address, data));
     }
 }
 
@@ -139,13 +169,15 @@ impl Router {
     }
 
     fn session(self: &Arc<Self>, id: u32, table: &mut HashMap<u32, Slot>) -> UdpSession {
-        let (sender, receiver) = mpsc::channel(4);
+        let (sender, receiver) = mpsc::channel(RECEIVE_QUEUE);
         let generation = Arc::new(());
+        let queue_drops = Arc::new(AtomicU64::new(0));
         table.insert(
             id,
             Slot {
                 sender,
                 generation: generation.clone(),
+                queue_drops: queue_drops.clone(),
                 pending: Vec::new(),
                 active: Instant::now(),
             },
@@ -154,6 +186,7 @@ impl Router {
             conn: self.conn.clone(),
             table: Arc::downgrade(self),
             generation,
+            queue_drops,
             id,
             receiver,
             packet: AtomicU16::new(1),
@@ -216,6 +249,7 @@ pub struct UdpSession {
     conn: quinn::Connection,
     table: Weak<Router>,
     generation: Arc<()>,
+    queue_drops: Arc<AtomicU64>,
     id: u32,
     packet: AtomicU16,
     receiver: mpsc::Receiver<Packet>,
@@ -288,6 +322,14 @@ impl Drop for UdpSession {
                 table.remove(&self.id);
             }
         }
+        let queue_drops = self.queue_drops.load(Ordering::Relaxed);
+        if queue_drops != 0 {
+            tracing::debug!(
+                session = self.id,
+                queue_drops,
+                "Hysteria2 UDP receive queue full"
+            );
+        }
     }
 }
 
@@ -310,6 +352,7 @@ mod tests {
         let mut slot = Slot {
             sender,
             generation: Arc::new(()),
+            queue_drops: Arc::default(),
             pending: Vec::new(),
             active: Instant::now(),
         };
@@ -342,5 +385,32 @@ mod tests {
         ] {
             assert!(Fragment::parse(Bytes::copy_from_slice(bytes)).is_none());
         }
+    }
+
+    #[test]
+    fn receive_queue_accepts_small_bursts_and_limits_large_packets() {
+        let (sender, mut receiver) = mpsc::channel(RECEIVE_QUEUE);
+        let slot = Slot {
+            sender,
+            generation: Arc::new(()),
+            queue_drops: Arc::default(),
+            pending: Vec::new(),
+            active: Instant::now(),
+        };
+        let large = SMALL_PAYLOAD + 1;
+        for _ in 0..LARGE_QUEUE {
+            slot.reserve(large)
+                .unwrap()
+                .send((String::new(), vec![0; large]));
+        }
+        assert!(slot.reserve(large).is_none());
+        for _ in LARGE_QUEUE..RECEIVE_QUEUE {
+            slot.reserve(1).unwrap().send((String::new(), vec![0]));
+        }
+        assert!(slot.reserve(1).is_none());
+        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 2);
+        receiver.close();
+        assert!(slot.reserve(1).is_none());
+        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 2);
     }
 }

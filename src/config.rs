@@ -298,10 +298,20 @@ struct CacheFile {
 struct Experimental {
     cache_file: CacheFile,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Optimisation {
+    #[default]
+    Client,
+    Server,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Input {
     experimental: Experimental,
+    optimisation: Optimisation,
     log: Log,
     dns: Option<crate::dns::DnsConfig>,
     inbounds: Vec<Inbound>,
@@ -311,6 +321,7 @@ struct Input {
 
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) optimisation: Optimisation,
     pub(crate) log: Log,
     pub(crate) dns: Option<crate::dns::DnsConfig>,
     pub(crate) inbounds: Vec<Inbound>,
@@ -366,6 +377,7 @@ impl Config {
             dns.configure_cache(path);
         }
         let mut cfg = Config {
+            optimisation: input.optimisation,
             dns: input.dns,
             log: input.log,
             inbounds: input.inbounds,

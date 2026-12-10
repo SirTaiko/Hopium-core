@@ -16,15 +16,15 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::meter::{Counters, Meter};
 use crate::{
     Config,
-    config::{Inbound, Outbound},
+    config::{Inbound, Optimisation, Outbound},
     vless,
     wire::{Target, invalid},
 };
 use mvpn_hysteria2 as hy;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 pub(crate) const UDP_IDLE: Duration = Duration::from_secs(60);
-pub(crate) trait IoStream: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
+pub(crate) trait IoStream: AsyncRead + AsyncWrite + Unpin + Send + std::any::Any {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> IoStream for T {}
 pub(crate) type Stream = Box<dyn IoStream>;
 mod hysteria_pool;
 use hysteria_pool::Pool;
@@ -457,6 +457,7 @@ pub(crate) struct Shared {
     pub stop: CancellationToken,
     pub tasks: TaskTracker,
     pub slots: Arc<Semaphore>,
+    pub udp_queue_drops: crate::tun::UdpQueueDrops,
     direct: Arc<Counters>,
     proxied: Arc<Counters>,
 }
@@ -488,11 +489,16 @@ impl Shared {
             stop: CancellationToken::new(),
             tasks,
             slots: Arc::new(Semaphore::new(256)),
+            udp_queue_drops: crate::tun::UdpQueueDrops::default(),
             direct: Arc::default(),
             proxied: Arc::default(),
         });
         (shared, probes)
     }
+    pub(crate) fn optimisation(&self) -> Optimisation {
+        self.live.lock().unwrap().snapshot.cfg.optimisation
+    }
+
     pub async fn cover_tcp(&self, host: &str, port: u16) -> io::Result<TcpStream> {
         let ctx = self.live.lock().unwrap().context();
         let ips = ctx.direct_ips(None, host).await?;
@@ -825,8 +831,33 @@ impl Flow {
     pub async fn relay(&self, mut incoming: impl IoStream, mut outgoing: Stream) -> io::Result<()> {
         tokio::select! {
             _=self.cancel.cancelled()=>Ok(()),
-            r=tokio::io::copy_bidirectional(&mut incoming,&mut outgoing)=>{
-                r.map(|_|())
+            r=async {
+                #[cfg(target_os = "linux")]
+                if let Some(out) = self.out().filter(|out| matches!(out.kind.as_str(), "direct" | "vless")) {
+                    let incoming = &incoming as &dyn std::any::Any;
+                    let near = incoming.downcast_ref::<TcpStream>().or_else(|| {
+                        incoming.downcast_ref::<crate::sniff::Replay<TcpStream>>()
+                            .and_then(crate::sniff::Replay::plain_socket)
+                    });
+                    let meter = (&mut *outgoing as &mut dyn std::any::Any).downcast_mut::<Meter>();
+                    if let (Some(near), Some(meter)) = (near, meter) {
+                        let result = if out.kind == "direct" {
+                            if let Some(far) = (&*meter.stream as &dyn std::any::Any).downcast_ref::<TcpStream>() {
+                                crate::platform::splice::relay(self, near, far).await
+                            } else {
+                                None
+                            }
+                        } else {
+                            crate::platform::splice::relay_vision(self, near, meter).await
+                        };
+                        if let Some(result) = result {
+                            return result;
+                        }
+                    }
+                }
+                tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await.map(|_| ())
+            }=>{
+                r
             }
         }
     }
@@ -1328,6 +1359,7 @@ impl Engine {
         }
         self.shared.tasks.close();
         self.shared.tasks.wait().await;
+        self.shared.udp_queue_drops.report();
         let snapshot = self.shared.live.lock().unwrap().snapshot.clone();
         for pool in snapshot.clients.values() {
             pool.clear();

@@ -13,6 +13,8 @@ use tokio::net::{TcpSocket, TcpStream};
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as os;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::splice;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

@@ -25,6 +25,9 @@ use std::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const DEADLINE: Duration = Duration::from_secs(10);
+const STREAM_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
+const CONNECTION_RECEIVE_WINDOW: u32 = 32 * 1024 * 1024;
+const CONNECTION_SEND_WINDOW: u64 = 16 * 1024 * 1024;
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -44,12 +47,15 @@ fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
 
 fn transport(rate: Arc<congestion::Rate>) -> quinn::TransportConfig {
     let mut transport = quinn::TransportConfig::default();
+    // At 300 Mbit/s and 170 ms RTT a single stream needs about 6.1 MiB
+    // of in-flight data. Quinn allocates receive buffers as data arrives.
+    // The connection window bounds the aggregate across multiplexed streams.
     transport
         .max_concurrent_bidi_streams(64u32.into())
         .max_concurrent_uni_streams(8u32.into())
-        .receive_window(2_097_152u32.into())
-        .stream_receive_window(524_288u32.into())
-        .send_window(2_097_152)
+        .receive_window(CONNECTION_RECEIVE_WINDOW.into())
+        .stream_receive_window(STREAM_RECEIVE_WINDOW.into())
+        .send_window(CONNECTION_SEND_WINDOW)
         .datagram_receive_buffer_size(Some(256 * 1024))
         .datagram_send_buffer_size(256 * 1024)
         .congestion_controller_factory(rate);

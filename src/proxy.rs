@@ -1,5 +1,5 @@
 use crate::{
-    config::{Inbound, User},
+    config::{Inbound, Optimisation, User},
     datagram::{Packet, dispatch},
     engine::{DEADLINE, Shared, UDP_IDLE},
     vless,
@@ -201,6 +201,9 @@ async fn reply(tcp: &mut TcpStream, status: u8, addr: SocketAddr) -> io::Result<
     tcp.write_all(&msg).await
 }
 async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> io::Result<()> {
+    if shared.optimisation() == Optimisation::Server {
+        tcp.set_nodelay(true)?;
+    }
     let (cmd, host, port) = timeout(DEADLINE, handshake(&mut tcp, &inbound.users)).await??;
     let zero = SocketAddr::from(([0, 0, 0, 0], 0));
     let owner_peer = Some(crate::process::Peer::tcp(

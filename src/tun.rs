@@ -11,7 +11,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicU16, AtomicU64, Ordering},
     },
 };
 use tokio::{sync::mpsc, task::JoinSet};
@@ -26,6 +26,53 @@ use crate::{
     engine::Shared,
     wire::{Target, invalid},
 };
+
+const UDP_FLOW_QUEUE: usize = 16;
+const UDP_LARGE_QUEUE: usize = 4;
+const UDP_SMALL_PAYLOAD: usize = 2048;
+
+#[derive(Default)]
+pub(crate) struct UdpQueueDrops {
+    input: AtomicU64,
+    to_flow: AtomicU64,
+    to_client: AtomicU64,
+    output: AtomicU64,
+}
+
+impl UdpQueueDrops {
+    fn count<T>(counter: &AtomicU64, error: mpsc::error::TrySendError<T>) {
+        if matches!(error, mpsc::error::TrySendError::Full(_)) {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn enqueue<T>(counter: &AtomicU64, sender: &mpsc::Sender<T>, packet: T, len: usize) {
+        // Each per-flow queue has one producer. Retain the four-packet cap
+        // for large datagrams, including reassembled IP packets.
+        if len > UDP_SMALL_PAYLOAD && sender.max_capacity() - sender.capacity() >= UDP_LARGE_QUEUE {
+            if !sender.is_closed() {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if let Err(error) = sender.try_send(packet) {
+            Self::count(counter, error);
+        }
+    }
+
+    pub fn reply(&self, sender: &mpsc::Sender<Packet>, packet: Packet) {
+        let len = packet.1.len();
+        Self::enqueue(&self.to_client, sender, packet, len);
+    }
+
+    pub fn report(&self) {
+        tracing::debug!(
+            input = self.input.load(Ordering::Relaxed),
+            to_flow = self.to_flow.load(Ordering::Relaxed),
+            to_client = self.to_client.load(Ordering::Relaxed),
+            output = self.output.load(Ordering::Relaxed),
+            "TUN UDP queue drops"
+        );
+    }
+}
 
 pub(crate) struct Prepared {
     control: Arc<Control>,
@@ -421,26 +468,29 @@ impl Prepared {
                         let Some((source, destination)) = meta.ports(packet) else {
                             continue;
                         };
-                        if let Ok(permit) = udp_input.try_reserve() {
-                            let data = packet[meta.header + 8..].to_vec();
-                            let bytes = packet[..packet.len().min(if meta.src.is_ipv4() {
-                                548
-                            } else {
-                                1232
-                            })]
-                                .to_vec();
-                            let can_fragment = fragmented || meta.src.is_ipv4() && !meta.df;
-                            permit.send((
-                                source,
-                                destination,
-                                (
-                                    data,
-                                    crate::sniff::IpQuote {
-                                        bytes,
-                                        can_fragment,
-                                    },
-                                ),
-                            ));
+                        match udp_input.try_reserve() {
+                            Ok(permit) => {
+                                let data = packet[meta.header + 8..].to_vec();
+                                let bytes = packet[..packet.len().min(if meta.src.is_ipv4() {
+                                    548
+                                } else {
+                                    1232
+                                })]
+                                    .to_vec();
+                                let can_fragment = fragmented || meta.src.is_ipv4() && !meta.df;
+                                permit.send((
+                                    source,
+                                    destination,
+                                    (
+                                        data,
+                                        crate::sniff::IpQuote {
+                                            bytes,
+                                            can_fragment,
+                                        },
+                                    ),
+                                ));
+                            }
+                            Err(error) => UdpQueueDrops::count(&owner.udp_queue_drops.input, error),
                         }
                         continue;
                     }
@@ -582,20 +632,26 @@ async fn udp_flows(
             packet=rx.recv()=>{
                 let Some((source,dest,data))=packet else{return Ok(())};
                 let key=(source,dest);
-                if let Some(s)=flows.get(&key).filter(|s|!s.is_closed()){let _=s.try_send(data);continue;}
+                if let Some(s)=flows.get(&key).filter(|s|!s.is_closed()){
+                    let len=data.0.len();
+                    UdpQueueDrops::enqueue(&owner.udp_queue_drops.to_flow,s,data,len);
+                    continue;
+                }
                 flows.retain(|_,s|!s.is_closed());
                 if flows.len()>=256{continue;}
                 let Ok(dst)=Target::new(&dest.ip().to_string(),dest.port()) else{continue};
-                let (s,r)=mpsc::channel(4);let _=s.try_send(data);flows.insert(key,s);
+                let (s,r)=mpsc::channel(UDP_FLOW_QUEUE);let _=s.try_send(data);flows.insert(key,s);
                 let back=back.clone();let ptb=ptb.clone();
                 let ctx=owner.clone();let tag=tag.to_owned();
                 jobs.spawn(async move{
                     let mut packets=crate::sniff::UdpPackets::tun(r);
                     let peer=crate::process::Peer{source,destination:dest,network:"udp"};
                     let Ok(flow)=ctx.flow_with(&tag,&dst,"udp",None,Some(peer),&mut packets).await else {return};
-                    let (s,mut replies)=mpsc::channel::<Packet>(4);
+                    let (s,mut replies)=mpsc::channel::<Packet>(UDP_FLOW_QUEUE);
                     let respond=async{
-                        while let Some((_,data))=replies.recv().await{let _=back.try_send((data,dest,source));}
+                        while let Some((_,data))=replies.recv().await{
+                            if let Err(error)=back.try_send((data,dest,source)){UdpQueueDrops::count(&ctx.udp_queue_drops.output,error);}
+                        }
                     };
                     tokio::select!{_=flow.cancel.cancelled()=>{},_=forward(&flow,&dst,packets,s,Some(ptb))=>{},_=respond=>{}}
                 });

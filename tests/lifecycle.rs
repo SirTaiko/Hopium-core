@@ -188,6 +188,41 @@ async fn urltest_uses_measured_member_and_forwards_payload() {
     }).await.unwrap()
 }
 
+#[tokio::test]
+async fn direct_large_transfer_preserves_half_close_and_counts_payload() {
+    timeout(Duration::from_secs(8), async {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = origin.local_addr().unwrap();
+        let payload: Vec<u8> = (0..768 * 1024).map(|i| (i % 251) as u8).collect();
+        let response = payload.iter().rev().copied().collect::<Vec<_>>();
+        let expected = payload.clone();
+        let reply = response.clone();
+        let service = tokio::spawn(async move {
+            let (mut peer, _) = origin.accept().await.unwrap();
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received, expected);
+            peer.write_all(&reply).await.unwrap();
+            peer.shutdown().await.unwrap();
+        });
+        let engine = Engine::start(cfg(false, false)).await.unwrap();
+        let mut client = connect(engine.listeners()[0].1, destination).await.unwrap();
+        client.write_all(&payload).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut actual = Vec::new();
+        client.read_to_end(&mut actual).await.unwrap();
+        assert_eq!(actual, response);
+        service.await.unwrap();
+        assert_eq!(
+            engine.transferred_bytes(),
+            (payload.len() as u64, response.len() as u64)
+        );
+        engine.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn check_rejects_special_and_oversized_dns_ca_files() {

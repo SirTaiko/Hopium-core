@@ -85,6 +85,8 @@ impl Reality {
     }
 }
 
+type ClientVision = VisionStream<VlessResponseStream<Carrier>>;
+
 pub async fn connect(
     tcp: TcpStream,
     cfg: &Reality,
@@ -101,6 +103,8 @@ pub async fn connect(
         .prepare_preconnected(&cfg.0, &peer)
         .map_err(|_| super::invalid("invalid REALITY configuration"))?
         .ok_or_else(|| io::Error::other("REALITY transport does not support a supplied socket"))?;
+    // Send short handshake and VLESS writes without waiting for delayed ACKs.
+    tcp.set_nodelay(true)?;
     let mut tls = handshake
         .complete(tcp)
         .await
@@ -117,11 +121,20 @@ pub async fn connect(
     .map_err(|_| super::invalid("invalid VLESS request destination"))?;
     tls.write_all(&header).await?;
     tls.flush().await?;
-    Ok(VisionStream::new(
+    let stream: ClientVision = VisionStream::new(
         VlessResponseStream::new(Carrier(tls)),
         *user,
         DEFAULT_VISION_SEED,
-    ))
+    );
+    Ok(stream)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn raw_read(stream: &mut dyn crate::engine::IoStream) -> xray_proxy::vless::RawRead<'_> {
+    let stream = stream as &mut dyn std::any::Any;
+    stream
+        .downcast_mut::<ClientVision>()
+        .map_or(xray_proxy::vless::RawRead::Never, ClientVision::raw_read)
 }
 
 pub(super) fn target(command: Command, host: &str, port: u16) -> io::Result<Target> {
@@ -237,6 +250,11 @@ impl AsyncWrite for Carrier {
     }
 }
 impl VisionStreamIo for Carrier {
+    #[cfg(target_os = "linux")]
+    fn raw_read_direct(&mut self) -> xray_proxy::vless::RawRead<'_> {
+        self.0.raw_read_direct()
+    }
+
     fn release_record_alignment(&mut self) {
         self.0.release_record_alignment()
     }

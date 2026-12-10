@@ -238,6 +238,12 @@ pub(crate) struct Replay<T> {
     inner: T,
     prefix: BytesMut,
 }
+#[cfg(target_os = "linux")]
+impl Replay<tokio::net::TcpStream> {
+    pub fn plain_socket(&self) -> Option<&tokio::net::TcpStream> {
+        self.prefix.is_empty().then_some(&self.inner)
+    }
+}
 impl<T: AsyncRead + Unpin> AsyncRead for Replay<T> {
     fn poll_read(
         mut self: Pin<&mut Self>,

@@ -68,10 +68,17 @@ pub(crate) async fn forward(
     send: mpsc::Sender<Packet>,
     ptb: Option<mpsc::Sender<(Vec<u8>, usize)>>,
 ) -> io::Result<()> {
+    let reply = |packet| {
+        if ptb.is_some() {
+            flow.shared.udp_queue_drops.reply(&send, packet);
+        } else {
+            let _ = send.try_send(packet);
+        }
+    };
     let Some(out) = flow.out() else {
         while let Some(q) = timeout(UDP_IDLE, recv.recv()).await? {
-            if let Ok(reply) = flow.context.dns_reply(&q, true).await {
-                let _ = send.try_send((dst.clone(), reply));
+            if let Ok(response) = flow.context.dns_reply(&q, true).await {
+                reply((dst.clone(), response));
             }
         }
         return Ok(());
@@ -138,7 +145,9 @@ pub(crate) async fn forward(
                     n=socket.recv(&mut buf)=>{
                         // A delayed error is not proof about a particular request.
                         if ptb.is_some() && n.as_ref().is_err_and(crate::tun::direct_mtu::too_large){continue;}
-                        let n=n?;flow.received(n);let _=send.try_send((source.clone(),buf[..n].to_vec()));}
+                        let n=n?;flow.received(n);
+                        reply((source.clone(),buf[..n].to_vec()));
+                    }
                 }
             }
         }
@@ -148,7 +157,10 @@ pub(crate) async fn forward(
                 tokio::select! {
                     _=tokio::time::sleep(UDP_IDLE)=>break,
                     dat=recv.recv()=>{let Some(d)=dat else{break};session.send(&dst.authority(),&d)?;flow.sent(d.len());}
-                    packet=session.recv()=>{let (src,d)=packet?;flow.received(d.len());let _=send.try_send((Target::parse(&src)?,d));}
+                    packet=session.recv()=>{
+                        let (src,d)=packet?;flow.received(d.len());
+                        reply((Target::parse(&src)?,d));
+                    }
                 }
             }
         }
@@ -188,7 +200,7 @@ pub(crate) async fn forward(
                         None => dst.clone(),
                     };
                     flow.received(bytes.len());
-                    let _ = send.try_send((source, bytes));
+                    reply((source, bytes));
                 }
             };
             tokio::select! {r=upload=>return r,r=download=>return r,_=idle.expired()=>return Ok(())}

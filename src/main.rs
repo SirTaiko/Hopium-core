@@ -171,7 +171,9 @@ async fn command() -> Result<(), Box<dyn std::error::Error>> {
                 .log_level()
                 .parse::<tracing::level_filters::LevelFilter>()?;
             use tracing_subscriber::{Layer as _, prelude::*};
-            let filter = tracing_subscriber::filter::Targets::new().with_target("mvpn_core", level);
+            let filter = tracing_subscriber::filter::Targets::new()
+                .with_target("mvpn_core", level)
+                .with_target("mvpn_hysteria2", level);
             let output = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
             let output = if no_color {
                 output.with_ansi(false)

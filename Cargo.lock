@@ -1926,6 +1926,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tracing",
  "webpki-roots",
 ]
 

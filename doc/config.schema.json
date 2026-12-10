@@ -6,6 +6,12 @@
     "$schema": {
       "type": "string"
     },
+    "optimisation": {
+      "description": "Trade-off between client resource use and server throughput. Currently controls TCP_NODELAY on accepted SOCKS5 connections.",
+      "type": "string",
+      "enum": ["client", "server"],
+      "default": "client"
+    },
     "log": {
       "$ref": "#/$defs/log"
     },

@@ -44,9 +44,9 @@ impl Diagnostics {
             }
         }
     }
-    pub fn sent(&self) {
+    pub fn sent(&self, count: usize) {
         if tracing::enabled!(tracing::Level::DEBUG) {
-            self.0.lock().unwrap().injected += 1;
+            self.0.lock().unwrap().injected += count as u64;
         }
     }
     pub fn drop_frame(&self, reason: DropReason) {

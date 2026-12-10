@@ -1200,6 +1200,21 @@ impl Engine {
     }
 
     fn hot_updates(&self, old: &Config, new: &Config) -> Option<Vec<TunUpdate>> {
+        #[cfg(target_os = "linux")]
+        if old.optimisation != new.optimisation
+            && old.inbounds.iter().any(|i| {
+                i.kind == "tun"
+                    && i.stack == "system"
+                    && self
+                        .tuns
+                        .get(&i.tag)
+                        .and_then(std::sync::Weak::upgrade)
+                        .is_some_and(|tun| !tun.is_external())
+            })
+        {
+            // Virtio framing is negotiated when we open the TUN descriptor.
+            return None;
+        }
         #[cfg(windows)]
         if old.optimisation != new.optimisation
             && self

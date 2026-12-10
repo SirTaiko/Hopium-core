@@ -229,7 +229,10 @@ impl System {
         self.diagnostics.receive(len, mtu);
     }
     pub fn sent(&self) {
-        self.diagnostics.sent();
+        self.sent_many(1);
+    }
+    pub fn sent_many(&self, count: usize) {
+        self.diagnostics.sent(count);
     }
     fn discard(&self, reason: DropReason) -> Action {
         self.diagnostics.drop_frame(reason);

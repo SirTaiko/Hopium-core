@@ -1,5 +1,7 @@
 pub(crate) mod direct_mtu;
 mod fragments;
+#[cfg(target_os = "linux")]
+mod gro;
 mod icmp;
 mod ip;
 use futures_util::{SinkExt, StreamExt};
@@ -91,13 +93,31 @@ pub(crate) struct Control {
     mtu: AtomicU16,
     external: bool,
     #[cfg(target_os = "linux")]
+    gro: bool,
+    #[cfg(target_os = "linux")]
     redirect: tokio::sync::watch::Sender<Option<Arc<crate::platform::Redirect>>>,
 }
 
 impl Control {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn is_external(&self) -> bool {
         self.external
+    }
+
+    async fn recv(&self, packet: &mut [u8]) -> io::Result<usize> {
+        #[cfg(target_os = "linux")]
+        if self.gro {
+            return gro::recv(&self.device, packet).await;
+        }
+        self.device.recv(packet).await
+    }
+
+    async fn send(&self, packet: &[u8]) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.gro {
+            return gro::send(&self.device, packet).await;
+        }
+        self.device.send(packet).await.map(|_| ())
     }
 
     pub fn can_update(&self, before: &Inbound, after: &Inbound) -> bool {
@@ -302,6 +322,8 @@ impl Prepared {
             .mtu(mtu)
             .build()?;
         let external = supplied.is_some();
+        #[cfg(target_os = "linux")]
+        let mut gro = false;
         let device = if let Some(device) = supplied {
             if device.mtu()? != cfg.mtu
                 || (!cfg.interface_name.is_empty() && device.name()? != cfg.interface_name)
@@ -322,6 +344,20 @@ impl Prepared {
             }
             device
         } else {
+            #[cfg(target_os = "linux")]
+            let device = if cfg.stack == "system" && optimisation == Optimisation::Server {
+                if let Some(device) = gro::open(&cfg.interface_name)? {
+                    gro = true;
+                    tracing::debug!("Linux TUN GRO enabled");
+                    device
+                } else {
+                    tracing::debug!("Linux TUN GRO unavailable");
+                    create_device(&cfg.interface_name, optimisation)?
+                }
+            } else {
+                create_device(&cfg.interface_name, optimisation)?
+            };
+            #[cfg(not(target_os = "linux"))]
             let device = create_device(&cfg.interface_name, optimisation)?;
             device.set_mtu(cfg.mtu)?;
             #[cfg(windows)]
@@ -364,6 +400,8 @@ impl Prepared {
                 mtu: AtomicU16::new(cfg.mtu),
                 external,
                 #[cfg(target_os = "linux")]
+                gro,
+                #[cfg(target_os = "linux")]
                 redirect,
             }),
             stack,
@@ -404,21 +442,28 @@ impl Prepared {
         // oversized frame. Never base a PTB on a truncated device read.
         let mut buf = vec![0; 65535 + 40];
         let upload = async {
+            let mut lookahead = None;
+            #[cfg(target_os = "linux")]
+            let mut batch = self.control.gro.then(gro::Batch::default);
             let mut sweep = tokio::time::interval(Duration::from_secs(1));
             sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                let n = tokio::select! {
-                    n=self.control.device.recv(&mut buf)=>n?,
-                    Some((quote,mtu))=ptb_rx.recv()=>{
-                        if let Some(reply)=controls.error(&quote,Some(mtu),Instant::now()){self.control.device.send(&reply).await?;}
-                        continue;
-                    }
-                    _=sweep.tick()=>{
-                        let now=Instant::now();
-                        for quote in assembler.expire(now){
-                            if let Some(reply)=controls.error(&quote,None,now){self.control.device.send(&reply).await?;}
+                let n = if let Some(len) = lookahead.take() {
+                    len
+                } else {
+                    tokio::select! {
+                        n=self.control.recv(&mut buf)=>n?,
+                        Some((quote,mtu))=ptb_rx.recv()=>{
+                            if let Some(reply)=controls.error(&quote,Some(mtu),Instant::now()){self.control.send(&reply).await?;}
+                            continue;
                         }
-                        continue;
+                        _=sweep.tick()=>{
+                            let now=Instant::now();
+                            for quote in assembler.expire(now){
+                                if let Some(reply)=controls.error(&quote,None,now){self.control.send(&reply).await?;}
+                            }
+                            continue;
+                        }
                     }
                 };
                 if n == 0 {
@@ -431,12 +476,7 @@ impl Prepared {
                 }
                 // Keep the normal TCP path allocation-free and retain its existing
                 // option/checksum validation. Other traffic needs L3 control processing.
-                let plain_tcp = n <= mtu
-                    && (n >= 20
-                        && packet[0] >> 4 == 4
-                        && packet[9] == 6
-                        && ip::u16be(&packet[6..8]) & 0x3fff == 0
-                        || n >= 40 && packet[0] >> 4 == 6 && packet[6] == 6);
+                let plain_tcp = is_plain_tcp(packet, mtu);
                 let mut assembled;
                 if !plain_tcp {
                     let Some(mut meta) = ip::Ip::parse(packet, false) else {
@@ -446,7 +486,7 @@ impl Prepared {
                     let now = Instant::now();
                     if n > mtu && (meta.df || meta.src.is_ipv6()) {
                         if let Some(reply) = controls.error(packet, Some(mtu), now) {
-                            self.control.device.send(&reply).await?;
+                            self.control.send(&reply).await?;
                         }
                         continue;
                     }
@@ -473,7 +513,7 @@ impl Prepared {
                             } else {
                                 mtu
                             };
-                            transmit(&self.control.device, &reply, limit, &id).await?;
+                            transmit(&self.control, &reply, limit, &id).await?;
                         }
                         continue;
                     }
@@ -514,7 +554,34 @@ impl Prepared {
                 if let Some(system) = &self.system {
                     match system.translate(packet) {
                         crate::system_stack::Action::Inject => {
-                            transmit(&self.control.device, packet, mtu, &id).await?;
+                            #[cfg(target_os = "linux")]
+                            if let Some(batch) = batch.as_mut().filter(|_| plain_tcp) {
+                                batch.push(packet);
+                                // Drain only packets already ready. Stop at a non-TCP
+                                // frame so it keeps the original control/UDP path.
+                                for _ in 1..gro::BATCH_SIZE {
+                                    match gro::try_recv(&self.control.device, &mut buf) {
+                                        Ok(n) if is_plain_tcp(&buf[..n], mtu) => {
+                                            system.receive(n, mtu);
+                                            if matches!(
+                                                system.translate(&mut buf[..n]),
+                                                crate::system_stack::Action::Inject
+                                            ) {
+                                                batch.push(&buf[..n]);
+                                            }
+                                        }
+                                        Ok(n) => {
+                                            lookahead = Some(n);
+                                            break;
+                                        }
+                                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                                        Err(e) => return Err(e),
+                                    }
+                                }
+                                system.sent_many(batch.flush(&self.control.device).await?);
+                                continue;
+                            }
+                            transmit(&self.control, packet, mtu, &id).await?;
                             system.sent();
                             continue;
                         }
@@ -533,14 +600,14 @@ impl Prepared {
                 tokio::select! {
                     packet=out.next(),if self.system.is_none()=>{
                         let Some(packet)=packet else{return Ok(())};
-                        transmit(&self.control.device,&packet?,self.control.mtu(),&id).await?;
+                        transmit(&self.control,&packet?,self.control.mtu(),&id).await?;
                     }
                     Some((data,source,destination))=udp_replies.recv()=>{
                         let Some(b)=ip::udp_packet(source,destination,&data)else{continue};
                         let Some(meta)=ip::Ip::parse(&b,false)else{continue};
                         let identification=id.fetch_add(1,Ordering::Relaxed);
                         let mtu=paths.lock().unwrap().sending(meta,&b,self.control.mtu(),identification,Instant::now());
-                        send_with_id(&self.control.device,&b,mtu,identification).await?;
+                        send_with_id(&self.control,&b,mtu,identification).await?;
                     }
                 }
             }
@@ -565,8 +632,18 @@ impl Prepared {
     }
 }
 
+fn is_plain_tcp(packet: &[u8], mtu: usize) -> bool {
+    let n = packet.len();
+    n <= mtu
+        && (n >= 20
+            && packet[0] >> 4 == 4
+            && packet[9] == 6
+            && ip::u16be(&packet[6..8]) & 0x3fff == 0
+            || n >= 40 && packet[0] >> 4 == 6 && packet[6] == 6)
+}
+
 async fn transmit(
-    device: &AsyncDevice,
+    device: &Control,
     b: &[u8],
     mtu: usize,
     id: &std::sync::atomic::AtomicU32,
@@ -584,7 +661,7 @@ async fn transmit(
     .await
 }
 
-async fn send_with_id(device: &AsyncDevice, b: &[u8], mtu: usize, id: u32) -> io::Result<()> {
+async fn send_with_id(device: &Control, b: &[u8], mtu: usize, id: u32) -> io::Result<()> {
     if b.len() <= mtu {
         device.send(b).await?;
     } else if let Some(packets) = fragments::split(b, mtu, id) {

@@ -1,0 +1,145 @@
+Сценарий,Метрика,Единицы,rust-box,Tachyon,Повторов,"Δ, %",Выгоднее,Эталон,Серия,Побед rust-box
+VLESS · SOCKS5 ↓ P1,Скорость,Мбит/с,7895.107298,8323.654804,8,-5.149,больше,beta,roll-vless-socks,0
+VLESS · SOCKS5 ↓ P1,CPU пары,с/ГиБ,1.44,1.486667,8,-3.139,меньше,beta,roll-vless-socks,8
+VLESS · SOCKS5 ↓ P1,CPU клиента,с/ГиБ,0.493333,0.56,8,-11.905,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↓ P1,CPU сервера,с/ГиБ,0.933333,0.926667,8,0.719,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↓ P1,Пик клиента,МиБ,10.746094,13.001953,8,-17.35,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↓ P1,Пик сервера,МиБ,9.384766,13.263672,8,-29.245,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↑ P1,Скорость,Мбит/с,5261.729266,5520.069811,8,-4.68,больше,beta,roll-vless-socks,1
+VLESS · SOCKS5 ↑ P1,CPU пары,с/ГиБ,1.786667,1.906667,8,-6.294,меньше,beta,roll-vless-socks,6
+VLESS · SOCKS5 ↑ P1,CPU клиента,с/ГиБ,0.86,1.066667,8,-19.375,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↑ P1,CPU сервера,с/ГиБ,0.933333,0.833333,8,12.0,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↑ P1,Пик клиента,МиБ,10.773438,13.085938,8,-17.672,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↑ P1,Пик сервера,МиБ,9.251953,13.201172,8,-29.916,меньше,beta,roll-vless-socks,
+VLESS · TUN ↓ P1,Скорость,Мбит/с,7616.365733,3071.897106,8,147.937,больше,beta,roll-vless-system,8
+VLESS · TUN ↓ P1,CPU пары,с/ГиБ,1.826667,3.46,8,-47.206,меньше,beta,roll-vless-system,8
+VLESS · TUN ↓ P1,CPU клиента,с/ГиБ,0.873333,2.72,8,-67.892,меньше,beta,roll-vless-system,
+VLESS · TUN ↓ P1,CPU сервера,с/ГиБ,0.953333,0.733333,8,30.0,меньше,beta,roll-vless-system,
+VLESS · TUN ↓ P1,Пик клиента,МиБ,11.566406,17.808594,8,-35.052,меньше,beta,roll-vless-system,
+VLESS · TUN ↓ P1,Пик сервера,МиБ,9.337891,13.292969,8,-29.753,меньше,beta,roll-vless-system,
+VLESS · TUN ↑ P1,Скорость,Мбит/с,5950.951499,4713.151375,8,26.263,больше,beta,roll-vless-system,8
+VLESS · TUN ↑ P1,CPU пары,с/ГиБ,2.093333,2.246667,8,-6.825,меньше,beta,roll-vless-system,8
+VLESS · TUN ↑ P1,CPU клиента,с/ГиБ,1.266667,1.633333,8,-22.449,меньше,beta,roll-vless-system,
+VLESS · TUN ↑ P1,CPU сервера,с/ГиБ,0.84,0.62,8,35.484,меньше,beta,roll-vless-system,
+VLESS · TUN ↑ P1,Пик клиента,МиБ,11.466797,20.316406,8,-43.559,меньше,beta,roll-vless-system,
+VLESS · TUN ↑ P1,Пик сервера,МиБ,9.261719,13.240234,8,-30.049,меньше,beta,roll-vless-system,
+Hysteria2 · SOCKS5 ↓ P1,Скорость,Мбит/с,5401.057104,5235.421407,8,3.164,больше,beta,early-beta-socks,6
+Hysteria2 · SOCKS5 ↓ P1,CPU пары,с/ГиБ,2.72,2.78,8,-2.158,меньше,beta,early-beta-socks,7
+Hysteria2 · SOCKS5 ↓ P1,CPU клиента,с/ГиБ,1.193333,1.186667,8,0.562,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↓ P1,CPU сервера,с/ГиБ,1.526667,1.6,8,-4.583,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↓ P1,Пик клиента,МиБ,12.71875,18.740234,8,-32.131,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↓ P1,Пик сервера,МиБ,12.193359,21.847656,8,-44.189,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↑ P1,Скорость,Мбит/с,2692.188028,2501.160506,8,7.638,больше,beta,early-beta-socks,8
+Hysteria2 · SOCKS5 ↑ P1,CPU пары,с/ГиБ,4.766667,4.946667,8,-3.639,меньше,beta,early-beta-socks,8
+Hysteria2 · SOCKS5 ↑ P1,CPU клиента,с/ГиБ,1.813333,1.926667,8,-5.882,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↑ P1,CPU сервера,с/ГиБ,2.953333,3.013333,8,-1.991,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↑ P1,Пик клиента,МиБ,13.228516,27.875,8,-52.543,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↑ P1,Пик сервера,МиБ,11.953125,20.25,8,-40.972,меньше,beta,early-beta-socks,
+Hysteria2 · TUN ↓ P1,Скорость,Мбит/с,5340.059449,2652.91679,8,101.29,больше,beta,roll-hy2-system,8
+Hysteria2 · TUN ↓ P1,CPU пары,с/ГиБ,2.966667,4.74,8,-37.412,меньше,beta,roll-hy2-system,8
+Hysteria2 · TUN ↓ P1,CPU клиента,с/ГиБ,1.433333,3.166667,8,-54.737,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↓ P1,CPU сервера,с/ГиБ,1.533333,1.56,8,-1.709,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↓ P1,Пик клиента,МиБ,13.855469,34.59375,8,-59.948,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↓ P1,Пик сервера,МиБ,12.042969,23.091797,8,-47.847,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↑ P1,Скорость,Мбит/с,2656.314603,1711.451753,8,55.208,больше,beta,roll-hy2-system,8
+Hysteria2 · TUN ↑ P1,CPU пары,с/ГиБ,5.033333,6.473333,8,-22.245,меньше,beta,roll-hy2-system,8
+Hysteria2 · TUN ↑ P1,CPU клиента,с/ГиБ,2.08,3.493333,8,-40.458,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↑ P1,CPU сервера,с/ГиБ,2.946667,2.986667,8,-1.339,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↑ P1,Пик клиента,МиБ,13.771484,40.408203,8,-65.919,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↑ P1,Пик сервера,МиБ,11.992188,22.072266,8,-45.669,меньше,beta,roll-hy2-system,
+VLESS · SOCKS5 ↓ P8,Скорость,Мбит/с,7879.290842,8319.199673,8,-5.288,больше,beta,roll-vless-socks,0
+VLESS · SOCKS5 ↓ P8,CPU пары,с/ГиБ,1.713333,1.56,8,9.829,меньше,beta,roll-vless-socks,2
+VLESS · SOCKS5 ↓ P8,CPU клиента,с/ГиБ,0.693333,0.6,8,15.556,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↓ P8,CPU сервера,с/ГиБ,1.006667,0.96,8,4.861,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↓ P8,Пик клиента,МиБ,11.625,14.625,8,-20.513,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↓ P8,Пик сервера,МиБ,9.978516,16.4375,8,-39.294,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↑ P8,Скорость,Мбит/с,6850.710406,6820.372305,8,0.445,больше,beta,roll-vless-socks,4
+VLESS · SOCKS5 ↑ P8,CPU пары,с/ГиБ,0.906667,1.4,8,-35.238,меньше,beta,roll-vless-socks,8
+VLESS · SOCKS5 ↑ P8,CPU клиента,с/ГиБ,0.526667,0.666667,8,-21.0,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↑ P8,CPU сервера,с/ГиБ,0.386667,0.74,8,-47.748,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↑ P8,Пик клиента,МиБ,11.625,16.375,8,-29.008,меньше,beta,roll-vless-socks,
+VLESS · SOCKS5 ↑ P8,Пик сервера,МиБ,10.125,16.25,8,-37.692,меньше,beta,roll-vless-socks,
+VLESS · TUN ↓ P8,Скорость,Мбит/с,7896.087398,2071.713154,8,281.138,больше,beta,roll-vless-system,8
+VLESS · TUN ↓ P8,CPU пары,с/ГиБ,1.893333,4.76,8,-60.224,меньше,beta,roll-vless-system,8
+VLESS · TUN ↓ P8,CPU клиента,с/ГиБ,0.946667,4.08,8,-76.797,меньше,beta,roll-vless-system,
+VLESS · TUN ↓ P8,CPU сервера,с/ГиБ,0.946667,0.68,8,39.216,меньше,beta,roll-vless-system,
+VLESS · TUN ↓ P8,Пик клиента,МиБ,12.5,51.875,8,-75.904,меньше,beta,roll-vless-system,
+VLESS · TUN ↓ P8,Пик сервера,МиБ,10.052734,16.75,8,-39.984,меньше,beta,roll-vless-system,
+VLESS · TUN ↑ P8,Скорость,Мбит/с,6537.968137,3562.427895,8,83.526,больше,beta,roll-vless-system,8
+VLESS · TUN ↑ P8,CPU пары,с/ГиБ,2.006667,3.08,8,-34.848,меньше,beta,roll-vless-system,8
+VLESS · TUN ↑ P8,CPU клиента,с/ГиБ,0.98,2.373333,8,-58.708,меньше,beta,roll-vless-system,
+VLESS · TUN ↑ P8,CPU сервера,с/ГиБ,1.026667,0.706667,8,45.283,меньше,beta,roll-vless-system,
+VLESS · TUN ↑ P8,Пик клиента,МиБ,12.646484,41.654297,8,-69.639,меньше,beta,roll-vless-system,
+VLESS · TUN ↑ P8,Пик сервера,МиБ,10.708984,15.25,8,-29.777,меньше,beta,roll-vless-system,
+Hysteria2 · SOCKS5 ↓ P8,Скорость,Мбит/с,5003.894205,5157.681691,8,-2.982,больше,beta,early-beta-socks,4
+Hysteria2 · SOCKS5 ↓ P8,CPU пары,с/ГиБ,3.08,2.953333,8,4.289,меньше,beta,early-beta-socks,3
+Hysteria2 · SOCKS5 ↓ P8,CPU клиента,с/ГиБ,1.4,1.32,8,6.061,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↓ P8,CPU сервера,с/ГиБ,1.673333,1.626667,8,2.869,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↓ P8,Пик клиента,МиБ,12.541016,19.730469,8,-36.438,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↓ P8,Пик сервера,МиБ,27.535156,23.298828,8,18.183,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↑ P8,Скорость,Мбит/с,2594.236808,2493.023997,8,4.06,больше,beta,early-beta-socks,8
+Hysteria2 · SOCKS5 ↑ P8,CPU пары,с/ГиБ,5.206667,5.186667,8,0.386,меньше,beta,early-beta-socks,3
+Hysteria2 · SOCKS5 ↑ P8,CPU клиента,с/ГиБ,2.033333,2.006667,8,1.329,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↑ P8,CPU сервера,с/ГиБ,3.166667,3.18,8,-0.419,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↑ P8,Пик клиента,МиБ,27.789062,25.875,8,7.397,меньше,beta,early-beta-socks,
+Hysteria2 · SOCKS5 ↑ P8,Пик сервера,МиБ,11.923828,21.466797,8,-44.455,меньше,beta,early-beta-socks,
+Hysteria2 · TUN ↓ P8,Скорость,Мбит/с,4934.955901,2143.653336,8,130.212,больше,beta,roll-hy2-system,8
+Hysteria2 · TUN ↓ P8,CPU пары,с/ГиБ,3.3,5.66,8,-41.696,меньше,beta,roll-hy2-system,8
+Hysteria2 · TUN ↓ P8,CPU клиента,с/ГиБ,1.64,3.98,8,-58.794,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↓ P8,CPU сервера,с/ГиБ,1.66,1.693333,8,-1.969,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↓ P8,Пик клиента,МиБ,13.78125,35.175781,8,-60.822,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↓ P8,Пик сервера,МиБ,29.181641,24.759766,8,17.859,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↑ P8,Скорость,Мбит/с,2557.371437,1656.608023,8,54.374,больше,beta,roll-hy2-system,8
+Hysteria2 · TUN ↑ P8,CPU пары,с/ГиБ,5.48,6.76,8,-18.935,меньше,beta,roll-hy2-system,8
+Hysteria2 · TUN ↑ P8,CPU клиента,с/ГиБ,2.32,3.66,8,-36.612,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↑ P8,CPU сервера,с/ГиБ,3.173333,3.1,8,2.366,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↑ P8,Пик клиента,МиБ,28.423828,84.556641,8,-66.385,меньше,beta,roll-hy2-system,
+Hysteria2 · TUN ↑ P8,Пик сервера,МиБ,11.935547,22.847656,8,-47.76,меньше,beta,roll-hy2-system,
+VLESS · SOCKS5 ↓ P1,Скорость,Мбит/с,7918.009561,8284.356899,4,-4.422,больше,stable,roll-stable-vless-socks,0
+VLESS · SOCKS5 ↓ P1,CPU пары,с/ГиБ,1.41,1.43,4,-1.399,меньше,stable,roll-stable-vless-socks,2
+VLESS · SOCKS5 ↓ P1,CPU клиента,с/ГиБ,0.48,0.51,4,-5.882,меньше,stable,roll-stable-vless-socks,
+VLESS · SOCKS5 ↓ P1,CPU сервера,с/ГиБ,0.93,0.92,4,1.087,меньше,stable,roll-stable-vless-socks,
+VLESS · SOCKS5 ↓ P1,Пик клиента,МиБ,10.816406,12.796875,4,-15.476,меньше,stable,roll-stable-vless-socks,
+VLESS · SOCKS5 ↓ P1,Пик сервера,МиБ,9.443359,13.292969,4,-28.96,меньше,stable,roll-stable-vless-socks,
+VLESS · SOCKS5 ↑ P1,Скорость,Мбит/с,5303.091568,5894.029572,4,-10.026,больше,stable,roll-stable-vless-socks,0
+VLESS · SOCKS5 ↑ P1,CPU пары,с/ГиБ,1.77,1.95,4,-9.231,меньше,stable,roll-stable-vless-socks,4
+VLESS · SOCKS5 ↑ P1,CPU клиента,с/ГиБ,0.85,1.15,4,-26.087,меньше,stable,roll-stable-vless-socks,
+VLESS · SOCKS5 ↑ P1,CPU сервера,с/ГиБ,0.93,0.77,4,20.779,меньше,stable,roll-stable-vless-socks,
+VLESS · SOCKS5 ↑ P1,Пик клиента,МиБ,10.751953,13.257812,4,-18.901,меньше,stable,roll-stable-vless-socks,
+VLESS · SOCKS5 ↑ P1,Пик сервера,МиБ,9.255859,13.533203,4,-31.606,меньше,stable,roll-stable-vless-socks,
+VLESS · TUN ↓ P1,Скорость,Мбит/с,7740.57468,3032.216907,4,155.278,больше,stable,roll-stable-vless-system,4
+VLESS · TUN ↓ P1,CPU пары,с/ГиБ,1.79,3.4,4,-47.353,меньше,stable,roll-stable-vless-system,4
+VLESS · TUN ↓ P1,CPU клиента,с/ГиБ,0.85,2.71,4,-68.635,меньше,stable,roll-stable-vless-system,
+VLESS · TUN ↓ P1,CPU сервера,с/ГиБ,0.95,0.72,4,31.944,меньше,stable,roll-stable-vless-system,
+VLESS · TUN ↓ P1,Пик клиента,МиБ,11.570312,17.902344,4,-35.37,меньше,stable,roll-stable-vless-system,
+VLESS · TUN ↓ P1,Пик сервера,МиБ,9.339844,13.28125,4,-29.676,меньше,stable,roll-stable-vless-system,
+VLESS · TUN ↑ P1,Скорость,Мбит/с,6226.730028,4647.336501,4,33.985,больше,stable,roll-stable-vless-system,4
+VLESS · TUN ↑ P1,CPU пары,с/ГиБ,1.99,2.18,4,-8.716,меньше,stable,roll-stable-vless-system,4
+VLESS · TUN ↑ P1,CPU клиента,с/ГиБ,1.17,1.63,4,-28.221,меньше,stable,roll-stable-vless-system,
+VLESS · TUN ↑ P1,CPU сервера,с/ГиБ,0.82,0.53,4,54.717,меньше,stable,roll-stable-vless-system,
+VLESS · TUN ↑ P1,Пик клиента,МиБ,11.601562,20.230469,4,-42.653,меньше,stable,roll-stable-vless-system,
+VLESS · TUN ↑ P1,Пик сервера,МиБ,9.255859,13.515625,4,-31.517,меньше,stable,roll-stable-vless-system,
+Hysteria2 · SOCKS5 ↓ P1,Скорость,Мбит/с,5360.6324,5168.673359,4,3.714,больше,stable,roll-stable-hy2-socks,3
+Hysteria2 · SOCKS5 ↓ P1,CPU пары,с/ГиБ,2.73,2.78,4,-1.799,меньше,stable,roll-stable-hy2-socks,3
+Hysteria2 · SOCKS5 ↓ P1,CPU клиента,с/ГиБ,1.2,1.17,4,2.564,меньше,stable,roll-stable-hy2-socks,
+Hysteria2 · SOCKS5 ↓ P1,CPU сервера,с/ГиБ,1.53,1.6,4,-4.375,меньше,stable,roll-stable-hy2-socks,
+Hysteria2 · SOCKS5 ↓ P1,Пик клиента,МиБ,12.253906,16.953125,4,-27.719,меньше,stable,roll-stable-hy2-socks,
+Hysteria2 · SOCKS5 ↓ P1,Пик сервера,МиБ,12.101562,21.449219,4,-43.58,меньше,stable,roll-stable-hy2-socks,
+Hysteria2 · SOCKS5 ↑ P1,Скорость,Мбит/с,2734.045237,2543.183869,4,7.505,больше,stable,roll-stable-hy2-socks,4
+Hysteria2 · SOCKS5 ↑ P1,CPU пары,с/ГиБ,4.73,4.95,4,-4.444,меньше,stable,roll-stable-hy2-socks,4
+Hysteria2 · SOCKS5 ↑ P1,CPU клиента,с/ГиБ,1.79,1.95,4,-8.205,меньше,stable,roll-stable-hy2-socks,
+Hysteria2 · SOCKS5 ↑ P1,CPU сервера,с/ГиБ,2.94,3.0,4,-2.0,меньше,stable,roll-stable-hy2-socks,
+Hysteria2 · SOCKS5 ↑ P1,Пик клиента,МиБ,13.089844,25.294922,4,-48.251,меньше,stable,roll-stable-hy2-socks,
+Hysteria2 · SOCKS5 ↑ P1,Пик сервера,МиБ,11.949219,17.757812,4,-32.71,меньше,stable,roll-stable-hy2-socks,
+Hysteria2 · TUN ↓ P1,Скорость,Мбит/с,5301.774291,2988.512388,4,77.405,больше,stable,roll-stable-hy2-system,4
+Hysteria2 · TUN ↓ P1,CPU пары,с/ГиБ,3.0,4.38,4,-31.507,меньше,stable,roll-stable-hy2-system,4
+Hysteria2 · TUN ↓ P1,CPU клиента,с/ГиБ,1.44,2.8,4,-48.571,меньше,stable,roll-stable-hy2-system,
+Hysteria2 · TUN ↓ P1,CPU сервера,с/ГиБ,1.54,1.58,4,-2.532,меньше,stable,roll-stable-hy2-system,
+Hysteria2 · TUN ↓ P1,Пик клиента,МиБ,15.289062,35.232422,4,-56.605,меньше,stable,roll-stable-hy2-system,
+Hysteria2 · TUN ↓ P1,Пик сервера,МиБ,12.199219,22.306641,4,-45.311,меньше,stable,roll-stable-hy2-system,
+Hysteria2 · TUN ↑ P1,Скорость,Мбит/с,2624.416555,1740.123764,4,50.818,больше,stable,roll-stable-hy2-system,4
+Hysteria2 · TUN ↑ P1,CPU пары,с/ГиБ,4.99,6.26,4,-20.288,меньше,stable,roll-stable-hy2-system,4
+Hysteria2 · TUN ↑ P1,CPU клиента,с/ГиБ,2.03,3.3,4,-38.485,меньше,stable,roll-stable-hy2-system,
+Hysteria2 · TUN ↑ P1,CPU сервера,с/ГиБ,2.94,2.96,4,-0.676,меньше,stable,roll-stable-hy2-system,
+Hysteria2 · TUN ↑ P1,Пик клиента,МиБ,13.8125,39.199219,4,-64.763,меньше,stable,roll-stable-hy2-system,
+Hysteria2 · TUN ↑ P1,Пик сервера,МиБ,11.919922,22.386719,4,-46.754,меньше,stable,roll-stable-hy2-system,

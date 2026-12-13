@@ -8,7 +8,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, watch},
+    sync::{Notify, watch},
     time::timeout,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -92,7 +92,7 @@ impl Snapshot {
                 .dns
                 .clone()
                 .or_else(|| egress.managed().then(crate::dns::DnsConfig::system))
-                .map(crate::dns::Resolver::new)
+                .map(|config| crate::dns::Resolver::new(config, cfg.optimisation))
                 .transpose()?,
             cfg,
             clients,
@@ -189,6 +189,7 @@ impl Outbound {
     }
 }
 impl Inbound {
+    #[cfg(feature = "vless-inbound")]
     pub(crate) fn reality_server(&self) -> io::Result<mvpn_reality_server::Server> {
         let keys = self
             .tls
@@ -206,6 +207,7 @@ impl Inbound {
             &keys.short_id,
         )
     }
+    #[cfg(feature = "hysteria2-inbound")]
     pub(crate) fn hy_server(&self) -> io::Result<hy::ServerConfig> {
         hy::ServerConfig::new(
             &self.tls.certificate.join("\n"),
@@ -334,6 +336,7 @@ struct Live {
     epoch: u64,
     mode: Mode,
     next: u64,
+    admitted: usize,
     connections: HashMap<u64, Active>,
 }
 impl Live {
@@ -372,7 +375,7 @@ impl Live {
                 flow.cancel.cancel();
             }
         }
-        #[cfg(windows)]
+        #[cfg(all(windows, feature = "tun"))]
         if (mode != self.mode || next.dns != previous.dns)
             && next
                 .inbounds
@@ -456,11 +459,21 @@ pub(crate) struct Shared {
     state: watch::Sender<Status>,
     pub stop: CancellationToken,
     pub tasks: TaskTracker,
-    pub slots: Arc<Semaphore>,
-    pub udp_queue_drops: crate::tun::UdpQueueDrops,
+    slot_available: Notify,
+    pub udp_queue_drops: crate::datagram::UdpQueueDrops,
     direct: Arc<Counters>,
     proxied: Arc<Counters>,
 }
+
+pub(crate) struct Slot(Arc<Shared>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.live.lock().unwrap().admitted -= 1;
+        self.0.slot_available.notify_one();
+    }
+}
+
 impl Shared {
     fn active(
         snapshot: Arc<Snapshot>,
@@ -481,6 +494,7 @@ impl Shared {
             epoch: 0,
             mode,
             next: 1,
+            admitted: 0,
             connections: HashMap::new(),
         };
         let shared = Arc::new(Self {
@@ -488,8 +502,8 @@ impl Shared {
             live: Mutex::new(live),
             stop: CancellationToken::new(),
             tasks,
-            slots: Arc::new(Semaphore::new(256)),
-            udp_queue_drops: crate::tun::UdpQueueDrops::default(),
+            slot_available: Notify::new(),
+            udp_queue_drops: crate::datagram::UdpQueueDrops::default(),
             direct: Arc::default(),
             proxied: Arc::default(),
         });
@@ -499,6 +513,30 @@ impl Shared {
         self.live.lock().unwrap().snapshot.cfg.optimisation
     }
 
+    pub(crate) fn try_slot(self: &Arc<Self>) -> Option<Slot> {
+        // Count existing admissions against the current profile, even across
+        // reloads. A lower limit drains naturally as sessions finish.
+        let mut live = self.live.lock().unwrap();
+        if live.admitted >= live.snapshot.cfg.optimisation.connection_slots() {
+            return None;
+        }
+        live.admitted += 1;
+        Some(Slot(self.clone()))
+    }
+
+    async fn acquire_slot(self: &Arc<Self>) -> Slot {
+        loop {
+            let available = self.slot_available.notified();
+            tokio::pin!(available);
+            available.as_mut().enable();
+            if let Some(slot) = self.try_slot() {
+                return slot;
+            }
+            available.await;
+        }
+    }
+
+    #[cfg(feature = "vless-inbound")]
     pub async fn cover_tcp(&self, host: &str, port: u16) -> io::Result<TcpStream> {
         let ctx = self.live.lock().unwrap().context();
         let ips = ctx.direct_ips(None, host).await?;
@@ -707,7 +745,7 @@ impl Shared {
             if self.stop.is_cancelled() {
                 return Err(io::Error::other("engine stopped"));
             }
-            if live.connections.len() >= 512 {
+            if live.connections.len() >= live.snapshot.cfg.optimisation.max_flows() {
                 return Err(io::Error::other("connection limit"));
             }
             if !Arc::ptr_eq(&ctx.snapshot, &live.snapshot) || ctx.epoch != live.epoch {
@@ -788,6 +826,13 @@ impl Flow {
         self.bytes.received(n);
     }
     pub async fn open_tcp(&self) -> io::Result<Stream> {
+        self.open_tcp_with_direct_setup(|_| Ok(())).await
+    }
+
+    pub async fn open_tcp_with_direct_setup(
+        &self,
+        setup: impl FnOnce(&TcpStream) -> io::Result<()>,
+    ) -> io::Result<Stream> {
         let dst = &self.target;
         let Some(out) = self.out() else {
             let (r, w) = tokio::io::duplex(65536);
@@ -809,9 +854,9 @@ impl Flow {
                     .into_iter()
                     .map(|ip| SocketAddr::new(ip, dst.port))
                     .collect();
-                return Ok(
-                    Box::new(self.snapshot.egress.tcp(&addrs, out.tcp_options).await?) as Stream,
-                );
+                let tcp = self.snapshot.egress.tcp(&addrs, out.tcp_options).await?;
+                setup(&tcp)?;
+                return Ok(Box::new(tcp) as Stream);
             }
             if self.addresses.is_empty() {
                 return crate::resolve::dial_proxy(&self.context, out, dst).await;
@@ -828,32 +873,71 @@ impl Flow {
         };
         tokio::select! { _=self.cancel.cancelled()=>Err(io::Error::other("connection cancelled")), r=timeout(DEADLINE.max(out.tcp_options.connect),dial)=>Ok(Box::new(Meter{stream:r??,totals:self.traffic().clone(),session:self.bytes.clone()}) as Stream) }
     }
+    #[cfg(target_os = "linux")]
+    async fn try_hysteria_relay(
+        &self,
+        incoming: &mut dyn IoStream,
+        outgoing: &mut dyn IoStream,
+    ) -> Option<io::Result<()>> {
+        use crate::sniff::Replay;
+        use std::any::Any;
+
+        let meter = (outgoing as &mut dyn Any).downcast_mut::<Meter>()?;
+        let source = incoming as &mut dyn Any;
+        match self.out()?.kind.as_str() {
+            "hysteria2" => {
+                let local = source.downcast_mut::<Replay<TcpStream>>()?;
+                let quic = (&mut *meter.stream as &mut dyn Any).downcast_mut::<hy::Stream>()?;
+                // This path bypasses Meter. Count accepted QUIC writes and
+                // ordered QUIC reads, including the sniffed TCP prefix.
+                let (input, output) = local.split_for_relay();
+                Some(
+                    quic.relay_tcp(input, output, |n| self.sent(n), |n| self.received(n))
+                        .await,
+                )
+            }
+            #[cfg(feature = "hysteria2-inbound")]
+            "direct" if self.snapshot.cfg.optimisation == Optimisation::Server => {
+                // A server-side sniff prefix must be replayed by the normal copy
+                // path. Do not start consuming QUIC a second time in that case.
+                let quic = source.downcast_mut::<Replay<hy::Stream>>()?.drained_mut()?;
+                let dst = (&mut *meter.stream as &mut dyn Any).downcast_mut::<TcpStream>()?;
+                if let Err(e) = dst.set_nodelay(true) {
+                    return Some(Err(e));
+                }
+                // Direct traffic is counted at the destination socket, including
+                // partial writes. Leave Meter in place for both directions.
+                let (input, output) = tokio::io::split(meter);
+                Some(quic.relay_tcp(input, output, |_| {}, |_| {}).await)
+            }
+            _ => None,
+        }
+    }
+
     pub async fn relay(&self, mut incoming: impl IoStream, mut outgoing: Stream) -> io::Result<()> {
         tokio::select! {
             _=self.cancel.cancelled()=>Ok(()),
             r=async {
                 #[cfg(target_os = "linux")]
-                if let Some(out) = self.out().filter(|out| matches!(out.kind.as_str(), "direct" | "vless")) {
-                    let incoming = &incoming as &dyn std::any::Any;
-                    let near = incoming.downcast_ref::<TcpStream>().or_else(|| {
-                        incoming.downcast_ref::<crate::sniff::Replay<TcpStream>>()
-                            .and_then(crate::sniff::Replay::plain_socket)
-                    });
-                    let meter = (&mut *outgoing as &mut dyn std::any::Any).downcast_mut::<Meter>();
-                    if let (Some(near), Some(meter)) = (near, meter) {
-                        let result = if out.kind == "direct" {
-                            if let Some(far) = (&*meter.stream as &dyn std::any::Any).downcast_ref::<TcpStream>() {
-                                crate::platform::splice::relay(self, near, far).await
-                            } else {
-                                None
-                            }
-                        } else {
-                            crate::platform::splice::relay_vision(self, near, meter).await
-                        };
-                        if let Some(result) = result {
-                            return result;
-                        }
-                    }
+                if let Some(result) = self.try_hysteria_relay(&mut incoming, &mut *outgoing).await {
+                    return result;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(result) = crate::platform::splice::try_relay(self, &mut incoming, &mut *outgoing).await {
+                    return result;
+                }
+                // Larger uploads on Windows. The reverse direction retains
+                // the default buffer to keep short responses inexpensive.
+                #[cfg(windows)]
+                if self.snapshot.cfg.optimisation == Optimisation::Client
+                    && self.out().is_some_and(|o| {
+                        o.kind == "hysteria2"
+                            || (o.kind == "vless" && o.flow == "xtls-rprx-vision")
+                    })
+                {
+                    return tokio::io::copy_bidirectional_with_sizes(
+                        &mut incoming, &mut outgoing, 32 * 1024, 8192,
+                    ).await.map(|_| ());
                 }
                 tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await.map(|_| ())
             }=>{
@@ -875,20 +959,30 @@ pub enum Apply {
     Applied(u64),
     RestartRequired,
 }
+#[cfg(feature = "tun")]
 struct TunUpdate {
     tun: Arc<crate::tun::Control>,
     before: Inbound,
     after: Inbound,
 }
+#[cfg(feature = "tun")]
+type ListenerUpdates = Vec<TunUpdate>;
+#[cfg(not(feature = "tun"))]
+type ListenerUpdates = ();
+
 pub struct Engine {
     pub(crate) shared: Arc<Shared>,
     listeners: Vec<(String, SocketAddr)>,
+    #[cfg(feature = "hysteria2-inbound")]
+    peer_limit: watch::Sender<usize>,
     tun_names: Vec<(String, String)>,
+    #[cfg(feature = "tun")]
     tuns: HashMap<String, std::sync::Weak<crate::tun::Control>>,
 }
 
 enum Listener {
     Tcp(TcpListener),
+    #[cfg(feature = "hysteria2-inbound")]
     Hy(hy::Server),
 }
 impl Engine {
@@ -898,9 +992,16 @@ impl Engine {
 
     /// Set the initial routing mode and selector overrides before admitting any traffic.
     pub async fn start_controlled(cfg: Config, control: Control) -> io::Result<Self> {
-        Self::start_inner(cfg, None, control).await
+        Self::start_inner(
+            cfg,
+            #[cfg(feature = "tun")]
+            None,
+            control,
+        )
+        .await
     }
 
+    #[cfg(feature = "tun")]
     /// Run with interfaces already configured by the host or a privileged helper.
     /// Each TUN tag must have exactly one handle. The provider owns OS policy and
     /// egress exceptions; configure manual routes and disabled OS DNS in this mode.
@@ -911,6 +1012,7 @@ impl Engine {
         Self::start_with_tun_controlled(cfg, devices, Control::default()).await
     }
 
+    #[cfg(feature = "tun")]
     pub async fn start_with_tun_controlled(
         cfg: Config,
         devices: HashMap<String, tun_rs::AsyncDevice>,
@@ -934,23 +1036,33 @@ impl Engine {
     }
     async fn start_inner(
         cfg: Config,
-        mut devices: Option<HashMap<String, tun_rs::AsyncDevice>>,
+        #[cfg(feature = "tun")] mut devices: Option<HashMap<String, tun_rs::AsyncDevice>>,
         control: Control,
     ) -> io::Result<Self> {
         validate_choices(&cfg, &control.selectors)?;
         let mode = control.mode.unwrap_or_default();
         let choices = Arc::new(control.selectors);
+        #[cfg(feature = "tun")]
         let mut tun_controls = HashMap::new();
-        let mut egress = if cfg.route.auto_detect_interface {
+        let egress = if cfg.route.auto_detect_interface {
             crate::platform::Egress::detected()
         } else {
             crate::platform::Egress::default()
         };
+        #[cfg(feature = "tun")]
+        let mut egress = egress;
+        #[cfg(not(feature = "tun"))]
+        let tun_names = Vec::new();
         let mut listeners = vec![];
+        #[cfg(feature = "hysteria2-inbound")]
+        let (peer_limit, limit) = watch::channel(cfg.optimisation.hysteria_peers());
         let mut bound = vec![];
+        #[cfg(feature = "tun")]
         let mut tuns = vec![];
+        #[cfg(feature = "tun")]
         let mut tun_names = vec![];
         for entry in &cfg.inbounds {
+            #[cfg(feature = "tun")]
             if entry.kind == "tun" {
                 let tun = crate::tun::Prepared::open(
                     entry,
@@ -966,14 +1078,22 @@ impl Engine {
                 tuns.push((entry.tag.clone(), tun));
                 continue;
             }
-            let (socket, addr) = if entry.kind == "hysteria2" {
-                let s = hy::Server::bind(entry.addr(), entry.hy_server()?)?;
-                let addr = s.local_addr()?;
-                (Listener::Hy(s), addr)
-            } else {
-                let s = TcpListener::bind(entry.addr()).await?;
-                let addr = s.local_addr()?;
-                (Listener::Tcp(s), addr)
+            let (socket, addr) = match entry.kind.as_str() {
+                #[cfg(feature = "hysteria2-inbound")]
+                "hysteria2" => {
+                    let s = hy::Server::bind_with_peer_limit(
+                        entry.addr(),
+                        entry.hy_server()?,
+                        limit.clone(),
+                    )?;
+                    let addr = s.local_addr()?;
+                    (Listener::Hy(s), addr)
+                }
+                _ => {
+                    let s = TcpListener::bind(entry.addr()).await?;
+                    let addr = s.local_addr()?;
+                    (Listener::Tcp(s), addr)
+                }
             };
             bound.push((entry.clone(), socket));
             listeners.push((entry.tag.clone(), addr));
@@ -990,11 +1110,12 @@ impl Engine {
             shared.tasks.spawn(async move {
                 let inbound=Arc::new(inbound);
                 loop {
-                    let permit=tokio::select!{_=owner.stop.cancelled()=>break,p=owner.slots.clone().acquire_owned()=>p.unwrap()};
+                    let permit=tokio::select!{_=owner.stop.cancelled()=>break,p=owner.acquire_slot()=>p};
                     let accepted=tokio::select!{
                         _=owner.stop.cancelled()=>break,
                         a=async { match &socket{
                             Listener::Tcp(s)=>s.accept().await.map(|(s,_)|crate::proxy::Accepted::Tcp(s)),
+                            #[cfg(feature = "hysteria2-inbound")]
                             Listener::Hy(s)=>s.accept().await.map(crate::proxy::Accepted::Hy)
                         }}=>a
                     };
@@ -1009,6 +1130,7 @@ impl Engine {
                 }
             });
         }
+        #[cfg(feature = "tun")]
         for (tag, tun) in tuns {
             let owner = shared.clone();
             shared.tasks.spawn(async move {
@@ -1022,7 +1144,10 @@ impl Engine {
         Ok(Self {
             shared,
             listeners,
+            #[cfg(feature = "hysteria2-inbound")]
+            peer_limit,
             tun_names,
+            #[cfg(feature = "tun")]
             tuns: tun_controls,
         })
     }
@@ -1199,8 +1324,8 @@ impl Engine {
         Ok(())
     }
 
-    fn hot_updates(&self, old: &Config, new: &Config) -> Option<Vec<TunUpdate>> {
-        #[cfg(target_os = "linux")]
+    fn hot_updates(&self, old: &Config, new: &Config) -> Option<ListenerUpdates> {
+        #[cfg(all(feature = "tun", target_os = "linux"))]
         if old.optimisation != new.optimisation
             && old.inbounds.iter().any(|i| {
                 i.kind == "tun"
@@ -1215,7 +1340,7 @@ impl Engine {
             // Virtio framing is negotiated when we open the TUN descriptor.
             return None;
         }
-        #[cfg(windows)]
+        #[cfg(all(feature = "tun", windows))]
         if old.optimisation != new.optimisation
             && self
                 .tuns
@@ -1236,22 +1361,27 @@ impl Engine {
         {
             return None;
         }
-        let mut updates = Vec::new();
-        for (before, after) in old.inbounds.iter().zip(&new.inbounds) {
-            if before == after {
-                continue;
+        #[cfg(not(feature = "tun"))]
+        return (new.inbounds == old.inbounds).then_some(());
+        #[cfg(feature = "tun")]
+        {
+            let mut updates = Vec::new();
+            for (before, after) in old.inbounds.iter().zip(&new.inbounds) {
+                if before == after {
+                    continue;
+                }
+                let tun = self.tuns.get(&before.tag)?.upgrade()?;
+                if !tun.can_update(before, after) {
+                    return None;
+                }
+                updates.push(TunUpdate {
+                    tun,
+                    before: before.clone(),
+                    after: after.clone(),
+                });
             }
-            let tun = self.tuns.get(&before.tag)?.upgrade()?;
-            if !tun.can_update(before, after) {
-                return None;
-            }
-            updates.push(TunUpdate {
-                tun,
-                before: before.clone(),
-                after: after.clone(),
-            });
+            Some(updates)
         }
-        Some(updates)
     }
     /// Atomically replace routing and outbound resources. A different listener needs a new engine.
     pub async fn apply(&self, cfg: Config) -> io::Result<Apply> {
@@ -1312,9 +1442,12 @@ impl Engine {
         let Some(updates) = self.hot_updates(&l.snapshot.cfg, &next.cfg) else {
             return Ok(Apply::RestartRequired);
         };
+        #[cfg(not(feature = "tun"))]
+        let () = updates;
         if !pending.is_empty() && changed.is_cancelled() {
             return Err(stale());
         }
+        #[cfg(feature = "tun")]
         for (i, update) in updates.iter().enumerate() {
             if let Err(e) = update.tun.update(&update.before, &update.after) {
                 self.rollback_tun(&updates[..i]);
@@ -1324,10 +1457,10 @@ impl Engine {
                 return Err(e);
             }
         }
-        if let Err(e) = next.sets.publish(pending) {
-            self.rollback_tun(&updates);
-            return Err(e);
-        }
+        let publication = next.sets.publish(pending);
+        #[cfg(feature = "tun")]
+        let publication = publication.inspect_err(|_| self.rollback_tun(&updates));
+        publication?;
         let choices = effective_choices(&next.cfg, &l.choices, &control.selectors);
         let mode = control.mode.unwrap_or(l.mode);
         l.change_controls(&next.cfg, choices, mode, control.close_connections, true);
@@ -1337,14 +1470,23 @@ impl Engine {
         l.snapshot.refresh_stop.cancel();
         l.advance_network();
         staged_dns.disarm();
+        #[cfg(feature = "hysteria2-inbound")]
+        self.peer_limit
+            .send_replace(next.cfg.optimisation.hysteria_peers());
+        let grew = next.cfg.optimisation.connection_slots()
+            > l.snapshot.cfg.optimisation.connection_slots();
         l.snapshot = next.clone();
         l.revision += 1;
         let revision = l.revision;
         self.shared.state.send_replace(l.status());
         drop(l);
+        if grew {
+            self.shared.slot_available.notify_waiters();
+        }
         self.shared.start_probes(&next, &probes);
         Ok(Apply::Applied(revision))
     }
+    #[cfg(feature = "tun")]
     fn rollback_tun(&self, updates: &[TunUpdate]) {
         for update in updates.iter().rev() {
             if update.tun.update(&update.after, &update.before).is_err() {
@@ -1403,5 +1545,34 @@ impl Drop for Engine {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tun", feature = "process", feature = "fakeip"))]
 mod profile_tests;
+
+#[tokio::test]
+async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {
+    let engine = Engine::start(Config::parse("{}").unwrap()).await.unwrap();
+    let mut slots: Vec<_> = (0..256)
+        .map(|_| engine.shared.try_slot().unwrap())
+        .collect();
+    assert!(engine.shared.try_slot().is_none());
+    let pending = engine.shared.acquire_slot();
+    tokio::pin!(pending);
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    engine
+        .apply(Config::parse(r#"{"optimisation":"server"}"#).unwrap())
+        .await
+        .unwrap();
+    let extra = timeout(Duration::from_secs(1), pending).await.unwrap();
+    #[cfg(feature = "hysteria2-inbound")]
+    assert_eq!(*engine.peer_limit.borrow(), 128);
+    engine.apply(Config::parse("{}").unwrap()).await.unwrap();
+    #[cfg(feature = "hysteria2-inbound")]
+    assert_eq!(*engine.peer_limit.borrow(), 32);
+    assert!(engine.shared.try_slot().is_none());
+    drop(extra);
+    assert!(engine.shared.try_slot().is_none());
+    slots.pop();
+    assert!(engine.shared.try_slot().is_some());
+    drop(slots);
+    engine.shutdown().await;
+}

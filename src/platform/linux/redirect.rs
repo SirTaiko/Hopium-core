@@ -132,7 +132,7 @@ impl Redirect {
             let Ok(target) = Target::new(&dest.ip().to_string(), dest.port()) else {
                 continue;
             };
-            let Ok(permit) = owner.slots.clone().try_acquire_owned() else {
+            let Some(permit) = owner.try_slot() else {
                 continue;
             };
             let ctx = owner.clone();

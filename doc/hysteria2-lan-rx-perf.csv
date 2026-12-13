@@ -1,0 +1,241 @@
+operation,client,server,role,rank,share_pct,layer,dso,function
+get,rust-box,rust-box,клиент,1,6.7,Процесс,rust,ring_core_0_17_14__aes_gcm_dec_update_vaes_avx2
+get,rust-box,rust-box,клиент,2,4.78,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+get,rust-box,rust-box,клиент,3,4.64,Linux,[kernel.kallsyms],iowrite16
+get,rust-box,rust-box,клиент,4,3.95,Linux,[kernel.kallsyms],_copy_to_iter
+get,rust-box,rust-box,клиент,5,3.03,Linux,[kernel.kallsyms],_copy_from_iter
+get,rust-box,rust-box,клиент,6,2.53,Процесс,libc.so.6,memcpy/memmove + 0x11
+get,rust-box,rust-box,клиент,7,1.97,Процесс,rust,ring::aead::aes_gcm::open
+get,rust-box,rust-box,клиент,8,1.56,Linux,[kernel.kallsyms],clear_page_erms
+get,rust-box,rust-box,клиент,9,1.52,Процесс,libc.so.6,memcpy/memmove + 0x307
+get,rust-box,rust-box,клиент,10,1.47,Процесс,rust,ring_core_0_17_14__aes_hw_ctr32_encrypt_blocks
+get,rust-box,rust-box,клиент,11,1.47,Процесс,rust,ring_core_0_17_14__gcm_ghash_vpclmulqdq_avx2_1
+get,rust-box,rust-box,клиент,12,1.42,Процесс,rust,<quinn_proto::connection::Connection>::process_payload
+get,rust-box,rust-box,клиент,13,1.38,Процесс,rust,<quinn_proto::endpoint::Endpoint>::handle
+get,rust-box,rust-box,клиент,14,1.06,Linux,[kernel.kallsyms],__skb_datagram_iter
+get,rust-box,rust-box,клиент,15,0.96,Процесс,rust,<alloc::collections::binary_heap::PeekMut<quinn_proto::connection::assembler::Buffer>>::pop
+get,rust-box,rust-box,клиент,16,0.92,Процесс,rust,<quinn_proto::packet::PartialDecode>::new::<quinn_proto::packet::FixedLengthConnectionIdParser>
+get,rust-box,rust-box,клиент,17,0.83,Процесс,rust,<quinn_proto::packet::PartialDecode>::finish
+get,rust-box,rust-box,клиент,18,0.83,Процесс,rust,<quinn_proto::connection::streams::state::StreamsState>::received
+get,rust-box,rust-box,клиент,19,0.69,Linux,[kernel.kallsyms],__virt_addr_valid
+get,rust-box,rust-box,клиент,20,0.64,Процесс,rust,<quinn_proto::varint::VarInt as quinn_proto::coding::Codec>::decode::<bytes::bytes::Bytes>
+get,rust-box,rust-box,клиент,21,0.64,Процесс,rust,<quinn_proto::connection::Connection>::handle_event
+get,rust-box,rust-box,клиент,22,0.64,Процесс,rust,<quinn_proto::connection::Connection>::poll_transmit
+get,rust-box,rust-box,клиент,23,0.6,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+get,rust-box,rust-box,клиент,24,0.6,Linux,[kernel.kallsyms],check_heap_object
+get,rust-box,rust-box,клиент,25,0.6,Процесс,libc.so.6,memcpy/memmove + 0xe9
+get,rust-box,rust-box,клиент,26,0.6,Процесс,rust,<bytes::bytes_mut::BytesMut>::split_to
+get,rust-box,rust-box,клиент,27,0.55,Linux,[kernel.kallsyms],__check_object_size.part.0
+get,rust-box,rust-box,клиент,28,0.55,Linux,[kernel.kallsyms],mod_memcg_state
+get,rust-box,rust-box,клиент,29,0.55,Процесс,rust,<quinn::connection::ConnectionDriver as core::future::future::Future>::poll
+get,rust-box,rust-box,клиент,30,0.51,Процесс,rust,<tokio::sync::mpsc::unbounded::UnboundedSender<quinn::ConnectionEvent>>::send
+get,rust-box,rust-box,сервер,1,6.05,Процесс,peer,ring_core_0_17_14__aes_gcm_enc_update_vaes_avx2
+get,rust-box,rust-box,сервер,2,5.52,Linux,[kernel.kallsyms],_copy_to_iter
+get,rust-box,rust-box,сервер,3,5.2,Linux,[kernel.kallsyms],iowrite16
+get,rust-box,rust-box,сервер,4,2.78,Процесс,peer,<quinn_proto::connection::Connection>::poll_transmit
+get,rust-box,rust-box,сервер,5,2.63,Linux,[kernel.kallsyms],__memset
+get,rust-box,rust-box,сервер,6,2.31,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+get,rust-box,rust-box,сервер,7,2.24,Процесс,peer,<quinn_proto::connection::streams::state::StreamsState>::write_stream_frames
+get,rust-box,rust-box,сервер,8,2.14,Linux,[kernel.kallsyms],virtqueue_add_split
+get,rust-box,rust-box,сервер,9,2.03,Linux,[kernel.kallsyms],skb_segment
+get,rust-box,rust-box,сервер,10,1.99,Linux,[kernel.kallsyms],handle_softirqs
+get,rust-box,rust-box,сервер,11,1.92,Процесс,peer,ring::aead::aes_gcm::seal
+get,rust-box,rust-box,сервер,12,1.78,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+get,rust-box,rust-box,сервер,13,1.6,Linux,[kernel.kallsyms],__alloc_skb
+get,rust-box,rust-box,сервер,14,1.42,Linux,[kernel.kallsyms],check_heap_object
+get,rust-box,rust-box,сервер,15,1.39,Linux,[kernel.kallsyms],__pv_queued_spin_lock_slowpath
+get,rust-box,rust-box,сервер,16,1.39,Linux,[kernel.kallsyms],clear_page_erms
+get,rust-box,rust-box,сервер,17,1.28,Linux,[kernel.kallsyms],_copy_from_iter
+get,rust-box,rust-box,сервер,18,1.17,Linux,[kernel.kallsyms],free_old_xmit_skbs
+get,rust-box,rust-box,сервер,19,1.14,Процесс,peer,"<core::iter::adapters::chain::Chain<core::option::Iter<quinn_proto::connection::streams::PendingStream>, alloc::collections::binary_heap::Iter<quinn_proto::connection::streams::PendingStream>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::any::check<&quinn_proto::connection::streams::PendingStream, <quinn_proto::connection::streams::state::StreamsState>::can_send_stream_data::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>"
+get,rust-box,rust-box,сервер,20,1.03,Процесс,peer,ring_core_0_17_14__gcm_ghash_vpclmulqdq_avx2_1
+get,rust-box,rust-box,сервер,21,1.0,Linux,[kernel.kallsyms],start_xmit
+get,rust-box,rust-box,сервер,22,0.96,Процесс,peer,<quinn_proto::connection::Connection>::pto_time_and_space
+get,rust-box,rust-box,сервер,23,0.89,Linux,[kernel.kallsyms],skb_release_data
+get,rust-box,rust-box,сервер,24,0.89,Linux,[kernel.kallsyms],xmit_skb
+get,rust-box,rust-box,сервер,25,0.78,Процесс,peer,<quinn_proto::connection::packet_builder::PacketBuilder>::new
+get,rust-box,rust-box,сервер,26,0.75,Процесс,peer,ring_core_0_17_14__aes_hw_ctr32_encrypt_blocks
+get,rust-box,rust-box,сервер,27,0.71,Процесс,peer,"<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, u64, quinn_proto::connection::spaces::SentPacket, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::insert_recursing::<alloc::alloc::Global, <alloc::collections::btree::map::entry::VacantEntry<u64, quinn_proto::connection::spaces::SentPacket>>::insert_entry::{closure#0}>"
+get,rust-box,rust-box,сервер,28,0.64,Linux,[kernel.kallsyms],__slab_free
+get,rust-box,rust-box,сервер,29,0.64,Linux,[kernel.kallsyms],kfree
+get,rust-box,rust-box,сервер,30,0.57,Linux,[kernel.kallsyms],__kmalloc
+get,Tachyon beta,rust-box,клиент,1,5.79,Linux,[kernel.kallsyms],iowrite16
+get,Tachyon beta,rust-box,клиент,2,4.75,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+get,Tachyon beta,rust-box,клиент,3,4.43,Linux,[kernel.kallsyms],_copy_to_iter
+get,Tachyon beta,rust-box,клиент,4,3.77,Linux,[kernel.kallsyms],_copy_from_iter
+get,Tachyon beta,rust-box,клиент,5,1.26,Linux,[kernel.kallsyms],clear_page_erms
+get,Tachyon beta,rust-box,клиент,6,1.04,Linux,[kernel.kallsyms],check_heap_object
+get,Tachyon beta,rust-box,клиент,7,0.87,Процесс,beta,Без имени
+get,Tachyon beta,rust-box,клиент,8,0.77,Процесс,beta,Без имени
+get,Tachyon beta,rust-box,клиент,9,0.71,Linux,[kernel.kallsyms],__virt_addr_valid
+get,Tachyon beta,rust-box,клиент,10,0.71,Linux,[kernel.kallsyms],skb_release_data
+get,Tachyon beta,rust-box,клиент,11,0.6,Linux,[kernel.kallsyms],__check_object_size
+get,Tachyon beta,rust-box,клиент,12,0.6,Linux,[kernel.kallsyms],__skb_datagram_iter
+get,Tachyon beta,rust-box,клиент,13,0.6,Linux,[kernel.kallsyms],do_syscall_64
+get,Tachyon beta,rust-box,клиент,14,0.6,Linux,[kernel.kallsyms],simple_copy_to_iter
+get,Tachyon beta,rust-box,клиент,15,0.6,Процесс,libc.so.6,memcpy/memmove + 0x114
+get,Tachyon beta,rust-box,клиент,16,0.55,Linux,[kernel.kallsyms],udp_recvmsg
+get,Tachyon beta,rust-box,клиент,17,0.49,Linux,[kernel.kallsyms],__tcp_transmit_skb
+get,Tachyon beta,rust-box,клиент,18,0.49,Linux,[kernel.kallsyms],finish_task_switch.isra.0
+get,Tachyon beta,rust-box,клиент,19,0.44,Linux,[kernel.kallsyms],free_unref_page_prepare
+get,Tachyon beta,rust-box,клиент,20,0.44,Linux,[kernel.kallsyms],ip_output
+get,Tachyon beta,rust-box,клиент,21,0.44,Linux,[kernel.kallsyms],mod_memcg_state
+get,Tachyon beta,rust-box,клиент,22,0.44,Linux,[kernel.kallsyms],put_cmsg
+get,Tachyon beta,rust-box,клиент,23,0.44,Linux,[kernel.kallsyms],start_xmit
+get,Tachyon beta,rust-box,клиент,24,0.44,Процесс,beta,Без имени
+get,Tachyon beta,rust-box,клиент,25,0.44,Процесс,libc.so.6,memcpy/memmove + 0x11f
+get,Tachyon beta,rust-box,клиент,26,0.38,Linux,[kernel.kallsyms],__sk_mem_raise_allocated
+get,Tachyon beta,rust-box,клиент,27,0.38,Linux,[kernel.kallsyms],aa_inet_msg_perm
+get,Tachyon beta,rust-box,клиент,28,0.38,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+get,Tachyon beta,rust-box,клиент,29,0.38,Процесс,beta,Без имени
+get,Tachyon beta,rust-box,клиент,30,0.38,Процесс,libc.so.6,clock_gettime
+get,Tachyon beta,rust-box,сервер,1,6.51,Процесс,peer,ring_core_0_17_14__aes_gcm_enc_update_vaes_avx2
+get,Tachyon beta,rust-box,сервер,2,5.01,Linux,[kernel.kallsyms],_copy_to_iter
+get,Tachyon beta,rust-box,сервер,3,3.64,Linux,[kernel.kallsyms],iowrite16
+get,Tachyon beta,rust-box,сервер,4,2.99,Linux,[kernel.kallsyms],__memset
+get,Tachyon beta,rust-box,сервер,5,2.75,Процесс,peer,<quinn_proto::connection::Connection>::poll_transmit
+get,Tachyon beta,rust-box,сервер,6,2.43,Linux,[kernel.kallsyms],virtqueue_add_split
+get,Tachyon beta,rust-box,сервер,7,2.06,Процесс,peer,<quinn_proto::connection::streams::state::StreamsState>::write_stream_frames
+get,Tachyon beta,rust-box,сервер,8,1.86,Процесс,peer,ring::aead::aes_gcm::seal
+get,Tachyon beta,rust-box,сервер,9,1.82,Linux,[kernel.kallsyms],check_heap_object
+get,Tachyon beta,rust-box,сервер,10,1.82,Linux,[kernel.kallsyms],clear_page_erms
+get,Tachyon beta,rust-box,сервер,11,1.82,Linux,[kernel.kallsyms],skb_segment
+get,Tachyon beta,rust-box,сервер,12,1.78,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+get,Tachyon beta,rust-box,сервер,13,1.58,Linux,[kernel.kallsyms],__alloc_skb
+get,Tachyon beta,rust-box,сервер,14,1.5,Linux,[kernel.kallsyms],free_old_xmit_skbs
+get,Tachyon beta,rust-box,сервер,15,1.5,Linux,[kernel.kallsyms],handle_softirqs
+get,Tachyon beta,rust-box,сервер,16,1.5,Процесс,peer,ring_core_0_17_14__gcm_ghash_vpclmulqdq_avx2_1
+get,Tachyon beta,rust-box,сервер,17,1.41,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+get,Tachyon beta,rust-box,сервер,18,1.37,Процесс,peer,<quinn_proto::connection::Connection>::pto_time_and_space
+get,Tachyon beta,rust-box,сервер,19,1.33,Linux,[kernel.kallsyms],_copy_from_iter
+get,Tachyon beta,rust-box,сервер,20,1.25,Linux,[kernel.kallsyms],__kmalloc
+get,Tachyon beta,rust-box,сервер,21,1.25,Linux,[kernel.kallsyms],start_xmit
+get,Tachyon beta,rust-box,сервер,22,1.21,Процесс,peer,<quinn_proto::connection::packet_builder::PacketBuilder>::new
+get,Tachyon beta,rust-box,сервер,23,1.17,Процесс,peer,<quinn_proto::connection::paths::PathData>::sent
+get,Tachyon beta,rust-box,сервер,24,1.01,Linux,[kernel.kallsyms],sock_wfree
+get,Tachyon beta,rust-box,сервер,25,0.97,Linux,[kernel.kallsyms],__slab_free
+get,Tachyon beta,rust-box,сервер,26,0.97,Процесс,peer,"<core::iter::adapters::chain::Chain<core::option::Iter<quinn_proto::connection::streams::PendingStream>, alloc::collections::binary_heap::Iter<quinn_proto::connection::streams::PendingStream>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::any::check<&quinn_proto::connection::streams::PendingStream, <quinn_proto::connection::streams::state::StreamsState>::can_send_stream_data::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>"
+get,Tachyon beta,rust-box,сервер,27,0.89,Linux,[kernel.kallsyms],xmit_skb
+get,Tachyon beta,rust-box,сервер,28,0.85,Linux,[kernel.kallsyms],skb_release_data
+get,Tachyon beta,rust-box,сервер,29,0.73,Linux,[kernel.kallsyms],kfree
+get,Tachyon beta,rust-box,сервер,30,0.65,Linux,[kernel.kallsyms],__pv_queued_spin_lock_slowpath
+get,rust-box,Tachyon beta,клиент,1,8.83,Процесс,rust,ring_core_0_17_14__aes_gcm_dec_update_vaes_avx2
+get,rust-box,Tachyon beta,клиент,2,4.04,Linux,[kernel.kallsyms],iowrite16
+get,rust-box,Tachyon beta,клиент,3,3.89,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+get,rust-box,Tachyon beta,клиент,4,3.62,Linux,[kernel.kallsyms],_copy_to_iter
+get,rust-box,Tachyon beta,клиент,5,3.3,Linux,[kernel.kallsyms],_copy_from_iter
+get,rust-box,Tachyon beta,клиент,6,2.71,Процесс,libc.so.6,memcpy/memmove + 0x11
+get,rust-box,Tachyon beta,клиент,7,2.39,Процесс,rust,ring::aead::aes_gcm::open
+get,rust-box,Tachyon beta,клиент,8,2.18,Процесс,rust,ring_core_0_17_14__gcm_ghash_vpclmulqdq_avx2_1
+get,rust-box,Tachyon beta,клиент,9,1.92,Процесс,rust,<quinn_proto::endpoint::Endpoint>::handle
+get,rust-box,Tachyon beta,клиент,10,1.81,Linux,[kernel.kallsyms],clear_page_erms
+get,rust-box,Tachyon beta,клиент,11,1.81,Процесс,libc.so.6,memcpy/memmove + 0x307
+get,rust-box,Tachyon beta,клиент,12,1.6,Процесс,rust,<quinn_proto::connection::Connection>::process_payload
+get,rust-box,Tachyon beta,клиент,13,1.49,Процесс,rust,ring_core_0_17_14__aes_hw_ctr32_encrypt_blocks
+get,rust-box,Tachyon beta,клиент,14,1.28,Процесс,libc.so.6,memcpy/memmove + 0xe9
+get,rust-box,Tachyon beta,клиент,15,1.28,Процесс,rust,<alloc::collections::binary_heap::PeekMut<quinn_proto::connection::assembler::Buffer>>::pop
+get,rust-box,Tachyon beta,клиент,16,1.12,Linux,[kernel.kallsyms],check_heap_object
+get,rust-box,Tachyon beta,клиент,17,0.96,Процесс,rust,<quinn_proto::varint::VarInt as quinn_proto::coding::Codec>::decode::<bytes::bytes::Bytes>
+get,rust-box,Tachyon beta,клиент,18,0.85,Linux,[kernel.kallsyms],__skb_datagram_iter
+get,rust-box,Tachyon beta,клиент,19,0.85,Процесс,rust,<quinn_proto::packet::PartialDecode>::finish
+get,rust-box,Tachyon beta,клиент,20,0.85,Процесс,rust,<quinn_proto::connection::streams::state::StreamsState>::received
+get,rust-box,Tachyon beta,клиент,21,0.8,Процесс,rust,<quinn_proto::packet::PartialDecode>::new::<quinn_proto::packet::FixedLengthConnectionIdParser>
+get,rust-box,Tachyon beta,клиент,22,0.75,Процесс,rust,<quinn_proto::connection::Connection>::handle_event
+get,rust-box,Tachyon beta,клиент,23,0.69,Linux,[kernel.kallsyms],__virt_addr_valid
+get,rust-box,Tachyon beta,клиент,24,0.69,Процесс,rust,<alloc::collections::binary_heap::BinaryHeap<quinn_proto::connection::assembler::Buffer>>::push
+get,rust-box,Tachyon beta,клиент,25,0.64,Linux,[kernel.kallsyms],tcp_sendmsg_locked
+get,rust-box,Tachyon beta,клиент,26,0.64,Процесс,rust,<quinn_proto::connection::Connection>::handle_decode
+get,rust-box,Tachyon beta,клиент,27,0.64,Процесс,rust,quinn_proto::connection::packet_crypto::unprotect_header
+get,rust-box,Tachyon beta,клиент,28,0.59,Linux,[kernel.kallsyms],free_unref_page_prepare
+get,rust-box,Tachyon beta,клиент,29,0.59,Linux,[kernel.kallsyms],put_cmsg
+get,rust-box,Tachyon beta,клиент,30,0.59,Процесс,rust,<quinn_proto::connection::Connection>::poll_transmit
+get,rust-box,Tachyon beta,сервер,1,7.56,Linux,[kernel.kallsyms],_copy_to_iter
+get,rust-box,Tachyon beta,сервер,2,3.14,Linux,[kernel.kallsyms],iowrite16
+get,rust-box,Tachyon beta,сервер,3,2.77,Linux,[kernel.kallsyms],__memset
+get,rust-box,Tachyon beta,сервер,4,2.73,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+get,rust-box,Tachyon beta,сервер,5,2.45,Linux,[kernel.kallsyms],virtqueue_add_split
+get,rust-box,Tachyon beta,сервер,6,2.05,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+get,rust-box,Tachyon beta,сервер,7,1.97,Linux,[kernel.kallsyms],skb_segment
+get,rust-box,Tachyon beta,сервер,8,1.77,Linux,[kernel.kallsyms],check_heap_object
+get,rust-box,Tachyon beta,сервер,9,1.61,Linux,[kernel.kallsyms],__alloc_skb
+get,rust-box,Tachyon beta,сервер,10,1.53,Процесс,libc.so.6,memcpy/memmove + 0x171
+get,rust-box,Tachyon beta,сервер,11,1.41,Linux,[kernel.kallsyms],start_xmit
+get,rust-box,Tachyon beta,сервер,12,1.37,Linux,[kernel.kallsyms],free_old_xmit_skbs
+get,rust-box,Tachyon beta,сервер,13,1.25,Linux,[kernel.kallsyms],_copy_from_iter
+get,rust-box,Tachyon beta,сервер,14,1.25,Linux,[kernel.kallsyms],clear_page_erms
+get,rust-box,Tachyon beta,сервер,15,1.09,Linux,[kernel.kallsyms],sock_wfree
+get,rust-box,Tachyon beta,сервер,16,0.96,Linux,[kernel.kallsyms],handle_softirqs
+get,rust-box,Tachyon beta,сервер,17,0.92,Linux,[kernel.kallsyms],xmit_skb
+get,rust-box,Tachyon beta,сервер,18,0.88,Linux,[kernel.kallsyms],virtqueue_get_buf_ctx_split
+get,rust-box,Tachyon beta,сервер,19,0.84,Linux,[kernel.kallsyms],__kmalloc
+get,rust-box,Tachyon beta,сервер,20,0.84,Linux,[kernel.kallsyms],__slab_free
+get,rust-box,Tachyon beta,сервер,21,0.76,Linux,[kernel.kallsyms],kfree
+get,rust-box,Tachyon beta,сервер,22,0.72,Linux,[kernel.kallsyms],__pv_queued_spin_lock_slowpath
+get,rust-box,Tachyon beta,сервер,23,0.72,Процесс,peer,Без имени
+get,rust-box,Tachyon beta,сервер,24,0.68,Linux,[kernel.kallsyms],skb_release_data
+get,rust-box,Tachyon beta,сервер,25,0.64,Процесс,peer,Без имени
+get,rust-box,Tachyon beta,сервер,26,0.6,Процесс,libc.so.6,memcpy/memmove + 0x1ea
+get,rust-box,Tachyon beta,сервер,27,0.56,Linux,[kernel.kallsyms],virtqueue_get_buf
+get,rust-box,Tachyon beta,сервер,28,0.56,Процесс,peer,Без имени
+get,rust-box,Tachyon beta,сервер,29,0.56,Процесс,peer,Без имени
+get,rust-box,Tachyon beta,сервер,30,0.52,Linux,[kernel.kallsyms],__memcpy
+get,Tachyon beta,Tachyon beta,клиент,1,5.35,Linux,[kernel.kallsyms],iowrite16
+get,Tachyon beta,Tachyon beta,клиент,2,4.33,Linux,[kernel.kallsyms],_copy_from_iter
+get,Tachyon beta,Tachyon beta,клиент,3,4.33,Linux,[kernel.kallsyms],_copy_to_iter
+get,Tachyon beta,Tachyon beta,клиент,4,4.22,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+get,Tachyon beta,Tachyon beta,клиент,5,1.69,Linux,[kernel.kallsyms],clear_page_erms
+get,Tachyon beta,Tachyon beta,клиент,6,1.35,Linux,[kernel.kallsyms],check_heap_object
+get,Tachyon beta,Tachyon beta,клиент,7,1.07,Процесс,beta,Без имени
+get,Tachyon beta,Tachyon beta,клиент,8,0.9,Linux,[kernel.kallsyms],__skb_datagram_iter
+get,Tachyon beta,Tachyon beta,клиент,9,0.9,Linux,[kernel.kallsyms],free_unref_page_prepare
+get,Tachyon beta,Tachyon beta,клиент,10,0.68,Linux,[kernel.kallsyms],__virt_addr_valid
+get,Tachyon beta,Tachyon beta,клиент,11,0.62,Linux,[kernel.kallsyms],__check_object_size.part.0
+get,Tachyon beta,Tachyon beta,клиент,12,0.62,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+get,Tachyon beta,Tachyon beta,клиент,13,0.62,Linux,[kernel.kallsyms],do_recvmmsg
+get,Tachyon beta,Tachyon beta,клиент,14,0.56,Linux,[kernel.kallsyms],simple_copy_to_iter
+get,Tachyon beta,Tachyon beta,клиент,15,0.56,Процесс,beta,Без имени
+get,Tachyon beta,Tachyon beta,клиент,16,0.51,Linux,[kernel.kallsyms],__tcp_transmit_skb
+get,Tachyon beta,Tachyon beta,клиент,17,0.51,Linux,[kernel.kallsyms],aa_inet_msg_perm
+get,Tachyon beta,Tachyon beta,клиент,18,0.51,Linux,[kernel.kallsyms],do_syscall_64
+get,Tachyon beta,Tachyon beta,клиент,19,0.51,Linux,[kernel.kallsyms],tcp_sendmsg_locked
+get,Tachyon beta,Tachyon beta,клиент,20,0.51,Процесс,beta,Без имени
+get,Tachyon beta,Tachyon beta,клиент,21,0.45,Linux,[kernel.kallsyms],__check_object_size
+get,Tachyon beta,Tachyon beta,клиент,22,0.45,Linux,[kernel.kallsyms],fib_rules_lookup
+get,Tachyon beta,Tachyon beta,клиент,23,0.45,Процесс,beta,Без имени
+get,Tachyon beta,Tachyon beta,клиент,24,0.39,Linux,[kernel.kallsyms],__dev_queue_xmit
+get,Tachyon beta,Tachyon beta,клиент,25,0.39,Linux,[kernel.kallsyms],__tcp_push_pending_frames
+get,Tachyon beta,Tachyon beta,клиент,26,0.39,Linux,[kernel.kallsyms],put_cmsg
+get,Tachyon beta,Tachyon beta,клиент,27,0.39,Linux,[kernel.kallsyms],rmqueue
+get,Tachyon beta,Tachyon beta,клиент,28,0.39,Процесс,beta,Без имени
+get,Tachyon beta,Tachyon beta,клиент,29,0.39,Процесс,beta,Без имени
+get,Tachyon beta,Tachyon beta,клиент,30,0.39,Процесс,beta,Без имени
+get,Tachyon beta,Tachyon beta,сервер,1,7.2,Linux,[kernel.kallsyms],_copy_to_iter
+get,Tachyon beta,Tachyon beta,сервер,2,3.09,Linux,[kernel.kallsyms],__memset
+get,Tachyon beta,Tachyon beta,сервер,3,3.0,Linux,[kernel.kallsyms],iowrite16
+get,Tachyon beta,Tachyon beta,сервер,4,2.59,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+get,Tachyon beta,Tachyon beta,сервер,5,2.43,Linux,[kernel.kallsyms],clear_page_erms
+get,Tachyon beta,Tachyon beta,сервер,6,2.26,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+get,Tachyon beta,Tachyon beta,сервер,7,2.1,Linux,[kernel.kallsyms],virtqueue_add_split
+get,Tachyon beta,Tachyon beta,сервер,8,1.81,Linux,[kernel.kallsyms],skb_segment
+get,Tachyon beta,Tachyon beta,сервер,9,1.77,Linux,[kernel.kallsyms],__alloc_skb
+get,Tachyon beta,Tachyon beta,сервер,10,1.69,Linux,[kernel.kallsyms],start_xmit
+get,Tachyon beta,Tachyon beta,сервер,11,1.56,Linux,[kernel.kallsyms],check_heap_object
+get,Tachyon beta,Tachyon beta,сервер,12,1.48,Linux,[kernel.kallsyms],_copy_from_iter
+get,Tachyon beta,Tachyon beta,сервер,13,1.44,Linux,[kernel.kallsyms],free_old_xmit_skbs
+get,Tachyon beta,Tachyon beta,сервер,14,1.4,Linux,[kernel.kallsyms],handle_softirqs
+get,Tachyon beta,Tachyon beta,сервер,15,1.23,Процесс,libc.so.6,memcpy/memmove + 0x171
+get,Tachyon beta,Tachyon beta,сервер,16,1.15,Linux,[kernel.kallsyms],__slab_free
+get,Tachyon beta,Tachyon beta,сервер,17,1.15,Linux,[kernel.kallsyms],skb_release_data
+get,Tachyon beta,Tachyon beta,сервер,18,1.07,Linux,[kernel.kallsyms],__kmalloc
+get,Tachyon beta,Tachyon beta,сервер,19,0.82,Linux,[kernel.kallsyms],kfree
+get,Tachyon beta,Tachyon beta,сервер,20,0.74,Linux,[kernel.kallsyms],virtqueue_get_buf_ctx_split
+get,Tachyon beta,Tachyon beta,сервер,21,0.7,Linux,[kernel.kallsyms],sock_wfree
+get,Tachyon beta,Tachyon beta,сервер,22,0.66,Linux,[kernel.kallsyms],xmit_skb
+get,Tachyon beta,Tachyon beta,сервер,23,0.53,Linux,[kernel.kallsyms],__pv_queued_spin_lock_slowpath
+get,Tachyon beta,Tachyon beta,сервер,24,0.53,Linux,[kernel.kallsyms],detach_buf_split
+get,Tachyon beta,Tachyon beta,сервер,25,0.53,Процесс,libc.so.6,memcpy/memmove + 0x1a4
+get,Tachyon beta,Tachyon beta,сервер,26,0.49,Linux,[kernel.kallsyms],fib_table_lookup
+get,Tachyon beta,Tachyon beta,сервер,27,0.49,Linux,[kernel.kallsyms],kmem_cache_free
+get,Tachyon beta,Tachyon beta,сервер,28,0.49,Linux,[kernel.kallsyms],virtqueue_get_buf
+get,Tachyon beta,Tachyon beta,сервер,29,0.49,Процесс,libc.so.6,memcpy/memmove + 0x1a9
+get,Tachyon beta,Tachyon beta,сервер,30,0.49,Процесс,peer,Без имени

@@ -1,10 +1,14 @@
+#[cfg(feature = "hysteria2-inbound")]
+use crate::datagram::{UDP_FLOW_QUEUE, UdpQueueDrops};
+#[cfg(feature = "vless-inbound")]
+use crate::vless;
 use crate::{
     config::{Inbound, Optimisation, User},
     datagram::{Packet, dispatch},
     engine::{DEADLINE, Shared, UDP_IDLE},
-    vless,
     wire::{Target, encode_addr, invalid, read_addr},
 };
+use bytes::Bytes;
 use std::{
     io,
     net::{IpAddr, SocketAddr},
@@ -20,6 +24,7 @@ use tokio::{
 
 pub(crate) enum Accepted {
     Tcp(TcpStream),
+    #[cfg(feature = "hysteria2-inbound")]
     Hy(mvpn_hysteria2::Request),
 }
 
@@ -35,11 +40,7 @@ pub(crate) async fn serve(
     accepted: Accepted,
 ) -> io::Result<()> {
     match accepted {
-        Accepted::Tcp(mut tcp) => {
-            let peer = Some(crate::process::Peer::tcp(
-                tcp.peer_addr()?,
-                tcp.local_addr()?,
-            ));
+        Accepted::Tcp(tcp) => {
             let kind = if inbound.kind == "mixed" {
                 let mut first = [0];
                 if timeout(DEADLINE, tcp.peek(&mut first)).await?? == 0 {
@@ -52,22 +53,18 @@ pub(crate) async fn serve(
             match kind {
                 "http" => crate::http::serve(shared.clone(), inbound.clone(), tcp).await,
                 "socks" => socks(shared, inbound, tcp).await,
+                #[cfg(feature = "vless-inbound")]
                 "vless" => {
-                    if inbound.tls.reality.is_some() {
-                        return vless::server::serve(
-                            shared,
-                            inbound,
-                            tcp,
-                            &inbound.reality_server()?,
-                        )
-                        .await;
+                    if let Some(server) = &inbound.vless_reality {
+                        return vless::server::serve(shared, inbound, tcp, server).await;
                     }
-                    let users = inbound
-                        .users
-                        .iter()
-                        .map(|u| vless::parse_uuid(&u.uuid))
-                        .collect::<io::Result<Vec<_>>>()?;
-                    let req = timeout(DEADLINE, vless::accept(&mut tcp, &users)).await??;
+                    let mut tcp = tcp;
+                    let peer = Some(crate::process::Peer::tcp(
+                        tcp.peer_addr()?,
+                        tcp.local_addr()?,
+                    ));
+                    let req =
+                        timeout(DEADLINE, vless::accept(&mut tcp, &inbound.vless_users)).await??;
                     let dst = Target::new(&req.host, req.port)?;
                     match req.command {
                         vless::Command::Tcp => {
@@ -91,7 +88,7 @@ pub(crate) async fn serve(
                                 loop {
                                     let d = vless::read_packet(&mut r).await?;
                                     idle.record_packet();
-                                    tx.send((dst.clone(), d))
+                                    tx.send((dst.clone(), d.into()))
                                         .await
                                         .map_err(|_| invalid("UDP handler closed"))?;
                                 }
@@ -110,6 +107,7 @@ pub(crate) async fn serve(
                 _ => Err(invalid("unknown inbound")),
             }
         }
+        #[cfg(feature = "hysteria2-inbound")]
         Accepted::Hy(mvpn_hysteria2::Request::Tcp(req)) => {
             let dst = Target::parse(req.destination())?;
             let mut pending = Some(req);
@@ -134,14 +132,20 @@ pub(crate) async fn serve(
                 }
             }
         }
+        #[cfg(feature = "hysteria2-inbound")]
         Accepted::Hy(mvpn_hysteria2::Request::Udp(mut session)) => {
-            let (tx, rx) = mpsc::channel(4);
-            let (back, mut result) = mpsc::channel::<Packet>(4);
+            let (tx, rx) = mpsc::channel(UDP_FLOW_QUEUE);
+            let (back, mut result) = mpsc::channel::<Packet>(UDP_FLOW_QUEUE);
             let io = async {
                 loop {
                     tokio::select! {
                         _=tokio::time::sleep(UDP_IDLE)=>return Ok(()),
-                        got=session.recv()=>{let (a,d)=got?;let _=tx.try_send((Target::parse(&a)?,d));}
+                        got=session.recv_bytes()=>{
+                            let (address, data) = got?;
+                            let len = data.len();
+                            let target = Target::parse(&address)?;
+                            UdpQueueDrops::enqueue(&shared.udp_queue_drops.hy_input, &tx, (target, data), len);
+                        }
                         resp=result.recv()=>{let Some((a,d))=resp else{return Ok(())};session.send(&a.authority(),&d)?;}
                     }
                 }
@@ -228,7 +232,21 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
             }
             .await;
             match result {
-                Ok((flow, stream)) => flow.relay(payload.replay().await?, stream).await,
+                Ok((flow, stream)) => {
+                    let local = payload.replay().await?;
+                    // A QUIC read or the next fragment of a Vision handshake
+                    // can otherwise wait for a delayed ACK on the SOCKS socket.
+                    #[cfg(target_os = "linux")]
+                    if flow.snapshot.cfg.optimisation == Optimisation::Client
+                        && flow.out().is_some_and(|out| {
+                            out.kind == "hysteria2"
+                                || (out.kind == "vless" && out.flow == "xtls-rprx-vision")
+                        })
+                    {
+                        local.enable_nodelay()?;
+                    }
+                    flow.relay(local, stream).await
+                }
                 Err(e) => {
                     drop(payload);
                     if let Some(mut tcp) = pending {
@@ -273,11 +291,11 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
                             if from.ip()!=peer || client.is_some_and(|c|c!=from) || !buf[..n].starts_with(&[0,0,0]) {continue;}
                             let mut data=&buf[3..n];let Ok((host,port))=read_addr(&mut data).await else {continue};
                             let Ok(dst)=Target::new(&host,port) else {continue};
-                            client=Some(from);let _=tx.try_send((dst,data.to_vec()));
+                            client=Some(from);let _=tx.try_send((dst,Bytes::copy_from_slice(data)));
                         }
                         packet=result.recv()=>{
                             let Some((src,data))=packet else{return Ok(())};let Some(peer)=client else{continue};
-                            let mut reply=vec![0,0,0];encode_addr(&src.host,src.port,&mut reply)?;reply.extend(data);
+                            let mut reply=vec![0,0,0];encode_addr(&src.host,src.port,&mut reply)?;reply.extend_from_slice(&data);
                             if reply.len()<=65_507 {socket.send_to(&reply,peer).await?;}
                         }
                     }

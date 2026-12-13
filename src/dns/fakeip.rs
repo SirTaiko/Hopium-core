@@ -1,11 +1,14 @@
 //! IPv4 assignments are append-only. A pool is either a source of native
 //! mappings or quarantined legacy space of uncertain history. Only one native
 //! range issues new addresses at a time.
+#[cfg(feature = "fakeip")]
 mod storage;
 use crate::config::ConfigError;
 use ipnet::Ipv4Net;
+#[cfg(feature = "fakeip")]
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
+#[cfg(feature = "fakeip")]
 use std::{
     io,
     net::{IpAddr, Ipv4Addr},
@@ -64,13 +67,16 @@ impl Migration {
 fn overlaps(a: Ipv4Net, b: Ipv4Net) -> bool {
     a.contains(&b.network()) || b.contains(&a.network())
 }
+#[cfg(feature = "fakeip")]
 fn bad(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
+#[cfg(feature = "fakeip")]
 fn sql(_: rusqlite::Error) -> io::Error {
     io::Error::other("FakeIP database operation failed")
 }
 
+#[cfg(feature = "fakeip")]
 pub(super) struct FakeIp {
     db: Mutex<Connection>,
     marker: PathBuf,
@@ -78,6 +84,7 @@ pub(super) struct FakeIp {
     policy: i64,
     gate: Arc<tokio::sync::Semaphore>,
 }
+#[cfg(feature = "fakeip")]
 impl FakeIp {
     pub fn open(path: &Path, pool: Ipv4Net, migration: &Migration) -> io::Result<Self> {
         let (db, marker, policy) = storage::open(path, pool, migration)?;
@@ -204,4 +211,5 @@ impl FakeIp {
 }
 
 #[cfg(test)]
+#[cfg(feature = "fakeip")]
 mod tests;

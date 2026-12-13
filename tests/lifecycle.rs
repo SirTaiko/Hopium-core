@@ -223,6 +223,84 @@ async fn direct_large_transfer_preserves_half_close_and_counts_payload() {
     .unwrap();
 }
 
+#[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
+#[tokio::test]
+async fn hysteria2_download_preserves_sniffed_bytes_half_close_and_counts() {
+    async fn transfer(from: &mut TcpStream, to: &mut TcpStream, data: &[u8], already_sent: usize) {
+        let mut received = Vec::new();
+        let send = async {
+            from.write_all(&data[already_sent..]).await.unwrap();
+            from.shutdown().await.unwrap();
+        };
+        let ((), count) = tokio::join!(send, to.read_to_end(&mut received));
+        assert_eq!(count.unwrap(), data.len());
+        assert!(received == data);
+    }
+
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+    let now = rcgen::date_time_ymd(1970, 1, 1) + std::time::UNIX_EPOCH.elapsed().unwrap();
+    params.not_before = now - Duration::from_secs(60);
+    params.not_after = now + Duration::from_secs(600);
+    let cert = params.self_signed(&key).unwrap().pem();
+    let password = getrandom::u64().unwrap().to_string();
+    let parse = |value: serde_json::Value| Config::parse(&value.to_string()).unwrap();
+
+    timeout(Duration::from_secs(15), async {
+        let server = Engine::start(parse(json!({
+            "optimisation":"server",
+            "inbounds":[{"type":"hysteria2","tag":"wire","listen":"127.0.0.1","listen_port":0,
+                "users":[{"password":password}],
+                "tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()}}]
+        })))
+        .await
+        .unwrap();
+        let client = Engine::start(parse(json!({
+            "inbounds":[{"type":"socks","tag":"plain"},{"type":"socks","tag":"inspect"}],
+            "outbounds":[{"type":"hysteria2","tag":"hy","server":"127.0.0.1",
+                "server_port":server.listeners()[0].1.port(),"password":password,
+                "tls":{"enabled":true,"server_name":"localhost","certificate":cert}},
+                {"type":"block","tag":"deny"}],
+            "route":{"rules":[{"inbound":"plain","outbound":"hy"},
+                {"action":"sniff","sniffer":["http"]},{"protocol":"http","outbound":"hy"}],
+                "final":"deny"}
+        })))
+        .await
+        .unwrap();
+
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let header = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65537\r\n\r\n";
+        let mut request = header.to_vec();
+        request.resize(header.len() + 65537, 0);
+        getrandom::fill(&mut request[header.len()..]).unwrap();
+        let mut reply = vec![0; 1024 * 1024 + 17];
+        getrandom::fill(&mut reply).unwrap();
+        let mut totals = (0, 0);
+        for (tag, proxy) in client.listeners() {
+            let mut socket = connect(*proxy, origin.local_addr().unwrap()).await.unwrap();
+            socket.write_all(header).await.unwrap();
+            let (mut peer, _) = origin.accept().await.unwrap();
+            // Reverse the FIN order on the sniffed path. The sender of the
+            // first FIN must still receive the complete opposite direction.
+            if tag == "plain" {
+                transfer(&mut socket, &mut peer, &request, header.len()).await;
+                transfer(&mut peer, &mut socket, &reply, 0).await;
+            } else {
+                transfer(&mut peer, &mut socket, &reply, 0).await;
+                transfer(&mut socket, &mut peer, &request, header.len()).await;
+            }
+            totals.0 += request.len() as u64;
+            totals.1 += reply.len() as u64;
+            assert_eq!(client.transferred_bytes(), totals);
+            assert_eq!(server.transferred_bytes(), totals);
+        }
+        client.shutdown().await;
+        server.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn check_rejects_special_and_oversized_dns_ca_files() {
@@ -246,6 +324,7 @@ fn check_rejects_special_and_oversized_dns_ca_files() {
     );
 }
 
+#[cfg(feature = "vless-inbound")]
 #[tokio::test]
 async fn atomic_controls_and_traffic_after_close() {
     use mvpn_core::{Control, RouteTraffic};

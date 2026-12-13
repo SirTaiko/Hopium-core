@@ -29,6 +29,8 @@ pub(super) struct Segment {
     pub ip_negative_zero: bool,
     pub tcp_negative_zero: bool,
     offset: usize,
+    #[cfg(target_os = "linux")]
+    partial: bool,
 }
 
 // A source route or mobile home-address option can replace an address in the TCP
@@ -77,8 +79,30 @@ fn checksum_valid(computed: u16, wire: u16) -> bool {
     wire == computed || (computed == 0 && wire == u16::MAX)
 }
 
+// CHECKSUM_PARTIAL carries the uncomplemented TCP pseudo-header sum.
+// TCP length excludes any IPv6 extension headers preceding the TCP header.
+#[cfg(target_os = "linux")]
+pub(crate) fn tcp_seed(bytes: &[u8], start: usize) -> u16 {
+    let addresses = if bytes[0] >> 4 == 4 {
+        &bytes[12..20]
+    } else {
+        &bytes[8..40]
+    };
+    tun_rs::checksum(addresses, (bytes.len() - start) as u64 + 6)
+}
+
+pub(super) enum TcpChecksum {
+    Full,
+    #[cfg(target_os = "linux")]
+    Partial(usize),
+}
+
 impl Frame {
     pub fn parse(bytes: &[u8]) -> Self {
+        Self::parse_tcp(bytes, TcpChecksum::Full)
+    }
+
+    pub(super) fn parse_tcp(bytes: &[u8], checksum_mode: TcpChecksum) -> Self {
         let Ok(ip) = IpSlice::from_slice(bytes) else {
             return Self::Drop(DropReason::Malformed);
         };
@@ -125,20 +149,37 @@ impl Frame {
         let Ok(tcp) = TcpSlice::from_slice(payload.payload) else {
             return Self::Drop(DropReason::Malformed);
         };
-        let checksum = match &ip {
-            IpSlice::Ipv4(v) => tcp
-                .calc_checksum_ipv4(v.header().source(), v.header().destination())
-                .ok(),
-            IpSlice::Ipv6(v) => tcp
-                .calc_checksum_ipv6(v.header().source(), v.header().destination())
-                .ok(),
+        let offset = bytes.len() - payload.payload.len();
+        let tcp_negative_zero = match checksum_mode {
+            #[cfg(target_os = "linux")]
+            TcpChecksum::Partial(start) => {
+                if start != offset {
+                    return Self::Drop(DropReason::Malformed);
+                }
+                let seed = tcp_seed(bytes, start);
+                if seed != tcp.checksum() && !(seed == u16::MAX && tcp.checksum() == 0) {
+                    return Self::Drop(DropReason::TcpChecksum);
+                }
+                false
+            }
+            TcpChecksum::Full => {
+                let checksum = match &ip {
+                    IpSlice::Ipv4(v) => tcp
+                        .calc_checksum_ipv4(v.header().source(), v.header().destination())
+                        .ok(),
+                    IpSlice::Ipv6(v) => tcp
+                        .calc_checksum_ipv6(v.header().source(), v.header().destination())
+                        .ok(),
+                };
+                let Some(expected) = checksum else {
+                    return Self::Drop(DropReason::Malformed);
+                };
+                if !checksum_valid(expected, tcp.checksum()) {
+                    return Self::Drop(DropReason::TcpChecksum);
+                }
+                expected != tcp.checksum()
+            }
         };
-        let Some(expected) = checksum else {
-            return Self::Drop(DropReason::Malformed);
-        };
-        if !checksum_valid(expected, tcp.checksum()) {
-            return Self::Drop(DropReason::TcpChecksum);
-        }
         let source = SocketAddr::new(ip.source_addr(), tcp.source_port());
         let destination = SocketAddr::new(ip.destination_addr(), tcp.destination_port());
         if [source, destination].iter().any(|a| {
@@ -156,9 +197,11 @@ impl Frame {
             },
             sequence: tcp.sequence_number(),
             ip_negative_zero,
-            tcp_negative_zero: expected != tcp.checksum(),
+            tcp_negative_zero,
+            #[cfg(target_os = "linux")]
+            partial: matches!(checksum_mode, TcpChecksum::Partial(_)),
             initial: tcp.syn() && !tcp.ack() && !tcp.rst() && !tcp.fin(),
-            offset: bytes.len() - payload.payload.len(),
+            offset,
         })
     }
 }
@@ -168,7 +211,7 @@ impl Segment {
         let (src, dst) = (tuple.source, tuple.destination);
         bytes[self.offset..self.offset + 2].copy_from_slice(&src.port().to_be_bytes());
         bytes[self.offset + 2..self.offset + 4].copy_from_slice(&dst.port().to_be_bytes());
-        let checksum = match (src.ip(), dst.ip()) {
+        match (src.ip(), dst.ip()) {
             (IpAddr::V4(src), IpAddr::V4(dst)) => {
                 bytes[12..16].copy_from_slice(&src.octets());
                 bytes[16..20].copy_from_slice(&dst.octets());
@@ -177,16 +220,28 @@ impl Segment {
                 };
                 let checksum = ip.to_header().calc_header_checksum();
                 bytes[10..12].copy_from_slice(&checksum.to_be_bytes());
-                TcpSlice::from_slice(&bytes[self.offset..])
-                    .ok()
-                    .and_then(|tcp| tcp.calc_checksum_ipv4(src.octets(), dst.octets()).ok())
             }
             (IpAddr::V6(src), IpAddr::V6(dst)) => {
                 bytes[8..24].copy_from_slice(&src.octets());
                 bytes[24..40].copy_from_slice(&dst.octets());
-                TcpSlice::from_slice(&bytes[self.offset..])
-                    .ok()
-                    .and_then(|tcp| tcp.calc_checksum_ipv6(src.octets(), dst.octets()).ok())
+            }
+            _ => return false,
+        }
+        #[cfg(target_os = "linux")]
+        if self.partial {
+            let seed = tcp_seed(bytes, self.offset);
+            bytes[self.offset + 16..self.offset + 18].copy_from_slice(&seed.to_be_bytes());
+            return true;
+        }
+        let Ok(tcp) = TcpSlice::from_slice(&bytes[self.offset..]) else {
+            return false;
+        };
+        let checksum = match (src.ip(), dst.ip()) {
+            (IpAddr::V4(src), IpAddr::V4(dst)) => {
+                tcp.calc_checksum_ipv4(src.octets(), dst.octets()).ok()
+            }
+            (IpAddr::V6(src), IpAddr::V6(dst)) => {
+                tcp.calc_checksum_ipv6(src.octets(), dst.octets()).ok()
             }
             _ => return false,
         };
@@ -236,6 +291,52 @@ mod tests {
             .to_header()
             .calc_header_checksum();
         buf[10..12].copy_from_slice(&sum.to_be_bytes());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gso_checks_seed_and_transport_offset_before_nat() {
+        let mut v6 = ipv6();
+        v6.splice(40..40, [6, 0, 1, 4, 0, 0, 0, 0]); // Hop-by-hop padding
+        v6[6] = 0;
+        let payload = (v6.len() - 40) as u16;
+        v6[4..6].copy_from_slice(&payload.to_be_bytes());
+        for (mut packet, start, source, destination) in [
+            (ipv4(), 20, "192.0.2.2:50100", "192.0.2.1:61000"),
+            (v6, 48, "[fd00:ab::2]:50100", "[fd00:ab::1]:61000"),
+        ] {
+            let at = start + 16;
+            let seed = tcp_seed(&packet, start);
+            packet[at..at + 2].copy_from_slice(&seed.to_be_bytes());
+            assert!(matches!(
+                Frame::parse(&packet),
+                Frame::Drop(DropReason::TcpChecksum)
+            ));
+            assert!(matches!(
+                Frame::parse_tcp(&packet, TcpChecksum::Partial(start - 1)),
+                Frame::Drop(DropReason::Malformed)
+            ));
+            packet[at] ^= 1;
+            assert!(matches!(
+                Frame::parse_tcp(&packet, TcpChecksum::Partial(start)),
+                Frame::Drop(DropReason::TcpChecksum)
+            ));
+            packet[at] ^= 1;
+            let Frame::Tcp(seg) = Frame::parse_tcp(&packet, TcpChecksum::Partial(start)) else {
+                panic!("valid seed");
+            };
+            let tuple = Tuple {
+                source: source.parse().unwrap(),
+                destination: destination.parse().unwrap(),
+            };
+            assert!(seg.rewrite(&mut packet, tuple));
+            let completed = !tun_rs::checksum(&packet[start..], 0);
+            packet[at..at + 2].copy_from_slice(&completed.to_be_bytes());
+            let Frame::Tcp(translated) = Frame::parse(&packet) else {
+                panic!("invalid translated checksum");
+            };
+            assert_eq!(translated.tuple, tuple);
+        }
     }
 
     #[test]

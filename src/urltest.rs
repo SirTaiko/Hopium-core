@@ -180,7 +180,10 @@ impl Group {
                     .and_then(Result::ok)
                     .map(|duration| (name, duration))
             })
-            .buffer_unordered(8)
+            .buffer_unordered(match ctx.snapshot.cfg.optimisation {
+                crate::config::Optimisation::Client => 8,
+                crate::config::Optimisation::Server => 16,
+            })
             .filter_map(std::future::ready)
             .collect()
             .await

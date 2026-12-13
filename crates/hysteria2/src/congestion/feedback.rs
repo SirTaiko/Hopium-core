@@ -5,6 +5,7 @@ use crate::{BbrProfile, bbr::Sender};
 /// both halves together. Data packet numbers preceding activation belong to the handshake.
 #[derive(Clone)]
 pub(crate) struct Feedback {
+    pub(super) probe: Option<Box<super::startup::Probe>>,
     pub(crate) sender: Sender,
     first_number: Option<u64>,
     flight: u64,
@@ -18,6 +19,7 @@ impl Feedback {
     pub fn new(profile: BbrProfile, mtu: u16) -> Self {
         Self {
             sender: Sender::new(profile, mtu),
+            probe: None,
             first_number: None,
             flight: 0,
             time: None,
@@ -74,6 +76,11 @@ impl Feedback {
                 &self.acked,
                 &self.lost,
             );
+        }
+        if let Some(probe) = self.probe.take_if(|p| p.complete())
+            && self.lost.is_empty()
+        {
+            probe.apply(&mut self.sender);
         }
         self.flight = after_ack.saturating_sub(lost_bytes);
         if limited {

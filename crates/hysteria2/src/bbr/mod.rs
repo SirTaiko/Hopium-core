@@ -88,6 +88,7 @@ pub(super) struct Sender {
     round_bytes_lost: u64,
     mtu: u64,
     cwnd: u64,
+    upload_window: u64,
     pacing_bps: u64,
     pacing_gain: f64,
     cwnd_gain: f64,
@@ -127,6 +128,7 @@ impl Sender {
             round_bytes_lost: 0,
             mtu,
             cwnd: 32 * mtu,
+            upload_window: 0,
             pacing_bps: 0,
             pacing_gain: tuning.startup_pacing,
             cwnd_gain: tuning.startup_window,
@@ -143,6 +145,41 @@ impl Sender {
             draws: Default::default(),
         }
     }
+    pub(crate) fn can_start_upload(&self) -> bool {
+        self.phase == Phase::Startup
+            && self.recovery == Recovery::Off
+            && self.sampler.total_acked < self.mtu * 64
+    }
+
+    // The sample only seeds the sender's initial budget. Normal delivery
+    // samples still determine when Startup ends and the long-term rate.
+    pub(crate) fn start_upload(&mut self, bps: u64) {
+        let Some(rtt) = self.transport_min_rtt else {
+            return;
+        };
+        let initial = bytes_for(bps, rtt).min(1024 * self.mtu);
+        if self.can_start_upload() && initial > self.cwnd {
+            self.cwnd = initial;
+            self.upload_window = initial;
+            self.pacing_bps = self.pacing_bps.max(rate(initial, rtt));
+        }
+    }
+
+    pub(crate) fn cancel_upload_start(&mut self) {
+        if self.upload_window == 0 {
+            return;
+        }
+        self.upload_window = 0;
+        // Withdraw only the unconfirmed estimate. Keep the delivery rate
+        // that was already measured by the ordinary BBR sampler.
+        let base = 32 * self.mtu;
+        self.cwnd = self.cwnd.min(self.target(self.cwnd_gain).max(base));
+        let target = (self.pacing_gain * self.max_bw.best() as f64) as u64;
+        self.pacing_bps = self
+            .pacing_bps
+            .min(target.max(rate(base, self.rtt_value())));
+    }
+
     pub fn sent(&mut self, now: u64, prior_flight: u64, number: u64, size: u16) {
         if prior_flight == 0 && self.sampler.limited_until.is_some() {
             self.from_idle = true;
@@ -370,6 +407,7 @@ impl Sender {
             }
         }
         if !losses.is_empty() {
+            self.cancel_upload_start();
             self.round_loss_events += 1;
             self.round_bytes_lost += delivery.lost;
         }
@@ -409,11 +447,18 @@ impl Sender {
                 if self.profile == Profile::Aggressive {
                     target += delivery.extra_acked;
                 }
-                if self.cwnd < target || self.sampler.total_acked < self.mtu * 32 {
+                // Grow with actual ACKs until the first measured flight is delivered.
+                if self.cwnd < target
+                    || self.sampler.total_acked < (self.mtu * 32).max(self.upload_window)
+                {
                     self.cwnd += delivery.acked;
                 }
             }
             self.cwnd = self.cwnd.clamp(4 * self.mtu, 20_000 * self.mtu);
+        }
+        if self.upload_window != 0 && (self.sampler.total_acked >= self.upload_window || self.full)
+        {
+            self.upload_window = 0;
         }
         self.recovery_budget(flight, delivery.acked, delivery.lost);
         if round_start {

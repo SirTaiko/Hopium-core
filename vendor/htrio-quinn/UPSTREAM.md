@@ -1,0 +1,41 @@
+# Upstream provenance
+
+Derived from quinn-rs/quinn, package `quinn` version `0.11.12`.
+The upstream MIT and Apache-2.0 licenses are preserved.
+
+```json
+{
+  "git": {
+    "sha1": "eaec0db4bcb698f76df736d89938743c88a2ad5f"
+  },
+  "path_in_vcs": "quinn"
+}
+```
+
+## Local maintenance
+
+The package is named `htrio-quinn`; its Rust library name is unchanged.
+Sibling path dependencies keep protocol and UDP types consistent for downstream
+Git/path consumers. Changes are maintained and pushed with htrio.
+
+- Expose connection handshake state and stream priority updates for HTTP/3
+  early-data policy and request reprioritization.
+- Grow receive buffers when rebinding to a socket with a larger GRO capacity,
+  retaining the largest allocation across rebinds so the previous socket can
+  continue delivering complete GRO trains.
+
+## rust-box changes
+
+Vendored from the published htrio-quinn 0.11.19 package, upstream revision
+[99ac9e20e75f65a042f79d3d5440d221995b5912](https://github.com/nowledge-co/htrio/tree/99ac9e20e75f65a042f79d3d5440d221995b5912/crates/htrio-quinn).
+The SHA-256 of the original .crate archive is
+`71d37f1eaeccae41a8914ba5461cc7ede3988cc171d0b2c847d29715ad33cd64`.
+The library source and licenses are preserved. The manifest omits standalone
+example, benchmark and integration targets.
+
+The local change in src/connection.rs raises the Linux GSO and Windows USO
+segment cap from 10 to 44. The socket limit and a size bound of 65,487 bytes
+per UDP payload still apply. The 20-datagram scheduling threshold is checked
+after a complete transmit, so a single batch can exceed it. Other targets
+keep the upstream cap. The QUIC protocol implementation stays at the pinned
+registry version.

@@ -10,15 +10,21 @@ use std::{
 };
 use tokio::sync::mpsc;
 
-use crate::{Request, client, invalid, wire};
+#[cfg(feature = "server")]
+use crate::Request;
+use crate::{client, invalid, wire};
 
-const MAX_SESSIONS: usize = 32;
+const MAX_OUTGOING_SESSIONS: usize = 128;
+// Dropping a local UDP association sends no close frame. Allow one
+// generation of replacement IDs while the previous ones age out.
+#[cfg(feature = "server")]
+const MAX_INCOMING_SESSIONS: usize = 2 * MAX_OUTGOING_SESSIONS;
 const MAX_PAYLOAD: usize = 65_507;
 const RECEIVE_QUEUE: usize = 16;
 const LARGE_QUEUE: usize = 4;
 const SMALL_PAYLOAD: usize = 2048;
 const IDLE: Duration = Duration::from_secs(60);
-type Packet = (String, Vec<u8>);
+type Packet = (String, Bytes);
 
 struct Fragment {
     session: u32,
@@ -103,7 +109,7 @@ impl Slot {
         self.active = Instant::now();
         if f.count == 1 {
             if let Some(permit) = self.reserve(f.data.len()) {
-                permit.send((f.address, f.data.to_vec()));
+                permit.send((f.address, f.data));
             }
             return;
         }
@@ -149,7 +155,7 @@ impl Slot {
         for part in p.parts.into_iter().flatten() {
             data.extend_from_slice(&part);
         }
-        permit.send((p.address, data));
+        permit.send((p.address, Bytes::from(data)));
     }
 }
 
@@ -202,7 +208,7 @@ impl Router {
             return Err(invalid("Hysteria2 connection closed"));
         }
         let mut table = self.table.lock().unwrap();
-        if table.len() >= MAX_SESSIONS {
+        if table.len() >= MAX_OUTGOING_SESSIONS {
             return Err(invalid("Hysteria2 UDP session limit"));
         }
         let id = loop {
@@ -216,7 +222,14 @@ impl Router {
         Ok(session)
     }
 
-    pub(crate) async fn run(self: Arc<Self>, inbound: Option<mpsc::Sender<Request>>) {
+    pub(crate) async fn run(
+        self: Arc<Self>,
+        #[cfg(feature = "server")] inbound: Option<mpsc::Sender<Request>>,
+    ) {
+        #[cfg(feature = "server")]
+        let accept = inbound.is_some();
+        #[cfg(not(feature = "server"))]
+        let accept = false;
         let mut clock = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
@@ -224,9 +237,10 @@ impl Router {
                     let Ok(bytes) = packet else { break };
                     let Some(f) = Fragment::parse(bytes) else { continue };
                     let mut table = self.table.lock().unwrap();
+                    #[cfg(feature = "server")]
                     if !table.contains_key(&f.session) {
                         let Some(sender) = inbound.as_ref() else { continue };
-                        if table.len() >= MAX_SESSIONS { continue; }
+                        if table.len() >= MAX_INCOMING_SESSIONS { continue; }
                         // Reserve the queue slot before creating the session; dropping it
                         // under this lock would attempt to remove the same entry.
                         let Ok(permit) = sender.try_reserve() else { continue };
@@ -235,7 +249,7 @@ impl Router {
                     }
                     if let Some(slot) = table.get_mut(&f.session) { slot.push(f); }
                 }
-                _ = clock.tick(), if inbound.is_some() => {
+                _ = clock.tick(), if accept => {
                     self.table.lock().unwrap().retain(|_, entry| entry.active.elapsed() < IDLE);
                 }
             }
@@ -303,7 +317,13 @@ impl UdpSession {
         Ok(())
     }
 
-    pub async fn recv(&mut self) -> io::Result<Packet> {
+    pub async fn recv(&mut self) -> io::Result<(String, Vec<u8>)> {
+        let (address, data) = self.recv_bytes().await?;
+        Ok((address, data.into()))
+    }
+
+    /// Receives a datagram while retaining the QUIC buffer for unfragmented payloads.
+    pub async fn recv_bytes(&mut self) -> io::Result<(String, Bytes)> {
         tokio::select! {
             p = self.receiver.recv() => p.ok_or_else(|| invalid("Hysteria2 UDP session expired")),
             _ = self.conn.closed() => Err(invalid("Hysteria2 connection closed")),
@@ -365,7 +385,7 @@ mod tests {
         slot.push(fragment(0, b"first"));
         assert_eq!(
             receiver.try_recv().unwrap(),
-            ("example.org:53".into(), b"firstsecond".to_vec())
+            ("example.org:53".into(), Bytes::from_static(b"firstsecond"))
         );
         let mut huge = fragment(0, b"");
         huge.data = Bytes::from(vec![0; MAX_PAYLOAD]);
@@ -401,16 +421,38 @@ mod tests {
         for _ in 0..LARGE_QUEUE {
             slot.reserve(large)
                 .unwrap()
-                .send((String::new(), vec![0; large]));
+                .send((String::new(), Bytes::from(vec![0; large])));
         }
         assert!(slot.reserve(large).is_none());
         for _ in LARGE_QUEUE..RECEIVE_QUEUE {
-            slot.reserve(1).unwrap().send((String::new(), vec![0]));
+            slot.reserve(1)
+                .unwrap()
+                .send((String::new(), Bytes::from_static(&[0])));
         }
         assert!(slot.reserve(1).is_none());
         assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 2);
         receiver.close();
         assert!(slot.reserve(1).is_none());
         assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn unfragmented_payload_keeps_the_quic_buffer() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let mut slot = Slot {
+            sender,
+            generation: Arc::new(()),
+            queue_drops: Arc::default(),
+            pending: Vec::new(),
+            active: Instant::now(),
+        };
+        let mut packet = fragment(0, b"");
+        packet.count = 1;
+        packet.data = Bytes::from(vec![7; 160]);
+        let original = packet.data.clone();
+        slot.push(packet);
+        let (_, payload) = receiver.try_recv().unwrap();
+        assert_eq!(payload, original);
+        assert_eq!(payload.as_ptr(), original.as_ptr());
     }
 }

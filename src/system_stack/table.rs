@@ -6,7 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_FLOWS: usize = 4096;
 const SYN_TIMEOUT: Duration = Duration::from_secs(30);
 const TIME_WAIT: Duration = Duration::from_secs(120);
 
@@ -24,6 +23,7 @@ enum State {
 }
 
 pub(super) struct Table {
+    max_flows: usize,
     by_tuple: HashMap<Tuple, u16>,
     by_port: HashMap<u16, Entry>,
     next: u16,
@@ -31,8 +31,9 @@ pub(super) struct Table {
 }
 
 impl Table {
-    pub fn new() -> Self {
+    pub fn new(max_flows: usize) -> Self {
         Self {
+            max_flows,
             by_tuple: HashMap::new(),
             by_port: HashMap::new(),
             next: 1024,
@@ -75,7 +76,7 @@ impl Table {
             // A new SYN after close has a fresh synthetic 4-tuple. Leave the old
             // port quarantined so delayed kernel packets cannot enter its replacement.
         }
-        if !initial || self.by_port.len() >= MAX_FLOWS {
+        if !initial || self.by_port.len() >= self.max_flows {
             return None;
         }
         loop {
@@ -157,7 +158,7 @@ mod tests {
             source: "192.0.2.1:50000".parse().unwrap(),
             destination: "198.51.100.40:80".parse().unwrap(),
         };
-        let state = Arc::new(Mutex::new(Table::new()));
+        let state = Arc::new(Mutex::new(Table::new(2)));
         let mut table = state.lock().unwrap();
         assert_eq!(table.forward(tuple, false, 1, start), None);
         let port = table.forward(tuple, true, 1, start).unwrap();
@@ -170,6 +171,7 @@ mod tests {
         let mut table = state.lock().unwrap();
         let replacement = table.forward(tuple, true, 2, start).unwrap();
         assert_ne!(replacement, port);
+        assert!(table.forward(tuple, true, 3, start).is_none());
         assert!(table.reverse(port).is_none());
         assert_eq!(
             table.reverse(replacement).unwrap().source,

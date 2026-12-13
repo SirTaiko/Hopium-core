@@ -1,8 +1,9 @@
 [patch.crates-io]
+htrio-quinn = { path = "vendor/htrio-quinn" }
 shaped-rustls = { path = "vendor/shaped-rustls" }
 
 [workspace]
-exclude = ["vendor/shaped-rustls"]
+exclude = ["vendor/shaped-rustls", "vendor/htrio-quinn"]
 resolver = "3"
 members = [".", "crates/hysteria2", "crates/reality-server"]
 
@@ -16,33 +17,40 @@ publish = false
 description = "Embeddable network proxy engine"
 
 [features]
-default = ["cli-api"]
+default = ["cli-api", "client", "server"]
+client = ["tun", "fakeip", "process"]
+tun = ["dep:tun-rs", "dep:netconfig-rs", "dep:netstack-smoltcp", "dep:etherparse"]
+process = ["dep:netstat2"]
+fakeip = ["dep:rusqlite"]
+server = ["vless-inbound", "hysteria2-inbound"]
+hysteria2-inbound = ["mvpn-hysteria2/server"]
+vless-inbound = ["dep:mvpn-reality-server"]
 cli-api = ["dep:prost", "dep:tokio-stream", "dep:tonic", "dep:tonic-build", "dep:tonic-prost"]
 
 [dependencies]
 # Require the HRR-capable backend even when built in a separate workspace.
 shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["mvpn-reality-hrr"] }
-etherparse = "0.16.1"
+etherparse = { version = "0.16.1", optional = true }
 async-trait = "0.1"
 httparse = "1"
 flate2 = "1"
 sha2 = "0.11"
 tempfile = "3"
-netconfig-rs = "0.1.7"
+netconfig-rs = { version = "0.1.7", optional = true }
 socket2 = { version = "0.6", features = ["all"] }
 regex = "1"
-rusqlite = { version = "0.39", features = ["bundled"] }
-mvpn-reality-server = {path = "crates/reality-server"}
+rusqlite = { version = "0.39", features = ["bundled"], optional = true }
+mvpn-reality-server = {path = "crates/reality-server", optional = true}
 bytes = "1"
 getrandom = "0.4"
 hickory-proto = { version = "0.25", default-features = false, features = ["std"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "aws_lc_rs", "tls12"] }
 webpki-roots = "1"
 futures-util = {version = "0.3",features = ["sink"]}
-netstack-smoltcp = "0.2.5"
-tun-rs = {version = "2.8.20",features = ["async_tokio"]}
+netstack-smoltcp = { version = "0.2.5", optional = true }
+tun-rs = { version = "2.8.20", features = ["async_tokio"], optional = true }
 libc = "0.2"
-mvpn-hysteria2 = { path = "crates/hysteria2" }
+mvpn-hysteria2 = { path = "crates/hysteria2", default-features = false }
 base64 = "0.22"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
@@ -51,7 +59,7 @@ subtle = "2.6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 ipnet = { version = "2", features = ["serde"] }
-jsonschema = { version = "0.46", default-features = false }
+jsonschema = { version = "=0.66.0", default-features = false, features = ["macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -79,11 +87,23 @@ netlink-packet-route = "0.33"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_System_Rpc", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-netstat2 = "0.11.2"
+netstat2 = { version = "0.11.2", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+
+[[example]]
+name = "inherited_tun"
+required-features = ["tun"]
+
+[[test]]
+name = "windows_reload"
+required-features = ["tun", "vless-inbound"]
+
+[[test]]
+name = "dns_route"
+required-features = ["fakeip"]
 
 [profile.dev]
 debug = 0

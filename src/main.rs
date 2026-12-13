@@ -104,9 +104,8 @@ fn read_plan(
 }
 
 const USAGE: &str = "Usage: mvpn-core [--disable-color] [-D DIR] <check|format|run> [-c FILE] [-C DIR]\n       mvpn-core version [--name]";
-#[tokio::main]
-async fn main() -> ExitCode {
-    match command().await {
+fn main() -> ExitCode {
+    match command() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -114,7 +113,7 @@ async fn main() -> ExitCode {
         }
     }
 }
-async fn command() -> Result<(), Box<dyn std::error::Error>> {
+fn command() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mut op = "";
     let mut files = Vec::new();
@@ -166,94 +165,117 @@ async fn command() -> Result<(), Box<dyn std::error::Error>> {
         "check" => println!("configuration OK"),
         "format" => println!("{}", serde_json::to_string_pretty(&document.json)?),
         "run" => {
-            let cfg = document.config;
-            let level = cfg
-                .log_level()
-                .parse::<tracing::level_filters::LevelFilter>()?;
-            use tracing_subscriber::{Layer as _, prelude::*};
-            let filter = tracing_subscriber::filter::Targets::new()
-                .with_target("mvpn_core", level)
-                .with_target("mvpn_hysteria2", level);
-            let output = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
-            let output = if no_color {
-                output.with_ansi(false)
-            } else {
-                output
-            };
-            if cfg.log_timestamp() {
-                tracing_subscriber::registry()
-                    .with(output.with_filter(filter))
-                    .init();
-            } else {
-                tracing_subscriber::registry()
-                    .with(output.without_time().with_filter(filter))
-                    .init();
-            }
-            #[cfg(feature = "cli-api")]
-            let (engine, api) = {
-                let source =
-                    (files.len() == 1 && directories.is_empty()).then(|| files[0].as_path());
-                let api = control_api::Prepared::bind(&document.json, source).await?;
-                let control = control_api::initial_control(&document.json);
-                let engine = Arc::new(Engine::start_controlled(cfg, control).await?);
-                let api = api.map(|api| api.start(engine.clone(), document.digest));
-                (engine, api)
-            };
-            #[cfg(not(feature = "cli-api"))]
-            let engine = Engine::start(cfg).await?;
-            tracing::info!(listeners = engine.listeners().len(), "proxy ready");
-            #[cfg(unix)]
+            let mut runtime = tokio::runtime::Builder::new_multi_thread();
+            if document.json["optimisation"].as_str() != Some("server")
+                && std::env::var_os("TOKIO_WORKER_THREADS").is_none()
             {
-                use tokio::signal::unix::{SignalKind, signal};
-                let mut hup = signal(SignalKind::hangup())?;
-                let mut term = signal(SignalKind::terminate())?;
-                loop {
-                    tokio::select! {
-                        _=engine.wait_stopped()=>return Err("engine stopped unexpectedly".into()),
-                        _=term.recv()=>break,
-                        _=tokio::signal::ctrl_c()=>break,
-                        _=hup.recv()=>match read_plan(&files, &directories){
-                            Err(e)=>eprintln!("reload rejected: {e}"),
-                            Ok(next)=>{
-                                #[cfg(feature = "cli-api")]
-                                let result = if let Some(api) = &api {
-                                    api.reload(next).await
-                                } else if next.json["services"].get(0).is_some() {
-                                    Ok(mvpn_core::Apply::RestartRequired)
-                                } else {
-                                    engine.apply(next.config).await
-                                };
-                                #[cfg(not(feature = "cli-api"))]
-                                let result = engine.apply(next.config).await;
-                                match result {
-                                    Ok(mvpn_core::Apply::Applied(rev))=>tracing::info!(revision=rev,"configuration applied"),
-                                    Ok(mvpn_core::Apply::RestartRequired)=>eprintln!("reload needs a restart; previous revision active"),
-                                    Err(_)=>eprintln!("reload failed; previous revision active"),
-                                }
-                            }
+                let available = std::thread::available_parallelism().map_or(1, usize::from);
+                runtime.worker_threads(available.min(2));
+            }
+            runtime.enable_all().build()?.block_on(run(
+                document,
+                &files,
+                &directories,
+                no_color,
+            ))?;
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+async fn run(
+    document: Document,
+    files: &[PathBuf],
+    directories: &[PathBuf],
+    no_color: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(any(unix, feature = "cli-api")))]
+    let _ = (files, directories);
+    let cfg = document.config;
+    let level = cfg
+        .log_level()
+        .parse::<tracing::level_filters::LevelFilter>()?;
+    use tracing_subscriber::{Layer as _, prelude::*};
+    let filter = tracing_subscriber::filter::Targets::new()
+        .with_target("mvpn_core", level)
+        .with_target("mvpn_hysteria2", level);
+    let output = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    let output = if no_color {
+        output.with_ansi(false)
+    } else {
+        output
+    };
+    if cfg.log_timestamp() {
+        tracing_subscriber::registry()
+            .with(output.with_filter(filter))
+            .init();
+    } else {
+        tracing_subscriber::registry()
+            .with(output.without_time().with_filter(filter))
+            .init();
+    }
+    #[cfg(feature = "cli-api")]
+    let (engine, api) = {
+        let source = (files.len() == 1 && directories.is_empty()).then(|| files[0].as_path());
+        let api = control_api::Prepared::bind(&document.json, source).await?;
+        let control = control_api::initial_control(&document.json);
+        let engine = Arc::new(Engine::start_controlled(cfg, control).await?);
+        let api = api.map(|api| api.start(engine.clone(), document.digest));
+        (engine, api)
+    };
+    #[cfg(not(feature = "cli-api"))]
+    let engine = Engine::start(cfg).await?;
+    tracing::info!(listeners = engine.listeners().len(), "proxy ready");
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut hup = signal(SignalKind::hangup())?;
+        let mut term = signal(SignalKind::terminate())?;
+        loop {
+            tokio::select! {
+                _=engine.wait_stopped()=>return Err("engine stopped unexpectedly".into()),
+                _=term.recv()=>break,
+                _=tokio::signal::ctrl_c()=>break,
+                _=hup.recv()=>match read_plan(files, directories){
+                    Err(e)=>eprintln!("reload rejected: {e}"),
+                    Ok(next)=>{
+                        #[cfg(feature = "cli-api")]
+                        let result = if let Some(api) = &api {
+                            api.reload(next).await
+                        } else if next.json["services"].get(0).is_some() {
+                            Ok(mvpn_core::Apply::RestartRequired)
+                        } else {
+                            engine.apply(next.config).await
+                        };
+                        #[cfg(not(feature = "cli-api"))]
+                        let result = engine.apply(next.config).await;
+                        match result {
+                            Ok(mvpn_core::Apply::Applied(rev))=>tracing::info!(revision=rev,"configuration applied"),
+                            Ok(mvpn_core::Apply::RestartRequired)=>eprintln!("reload needs a restart; previous revision active"),
+                            Err(_)=>eprintln!("reload failed; previous revision active"),
                         }
                     }
                 }
             }
-            #[cfg(windows)]
-            {
-                let mut interrupt = tokio::signal::windows::ctrl_c()?;
-                let mut control_break = tokio::signal::windows::ctrl_break()?;
-                tokio::select! {
-                    _ = engine.wait_stopped() => return Err("engine stopped unexpectedly".into()),
-                    _ = interrupt.recv() => {},
-                    _ = control_break.recv() => {},
-                }
-            }
-            #[cfg(not(any(unix, windows)))]
-            tokio::select! {_=engine.wait_stopped()=>return Err("engine stopped unexpectedly".into()),result=tokio::signal::ctrl_c()=>result?};
-            engine.shutdown().await;
-            #[cfg(feature = "cli-api")]
-            if let Some(api) = api {
-                api.stop().await?;
-            }
         }
-        _ => return Err(USAGE.into()),
+    }
+    #[cfg(windows)]
+    {
+        let mut interrupt = tokio::signal::windows::ctrl_c()?;
+        let mut control_break = tokio::signal::windows::ctrl_break()?;
+        tokio::select! {
+            _ = engine.wait_stopped() => return Err("engine stopped unexpectedly".into()),
+            _ = interrupt.recv() => {},
+            _ = control_break.recv() => {},
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    tokio::select! {_=engine.wait_stopped()=>return Err("engine stopped unexpectedly".into()),result=tokio::signal::ctrl_c()=>result?};
+    engine.shutdown().await;
+    #[cfg(feature = "cli-api")]
+    if let Some(api) = api {
+        api.stop().await?;
     }
     Ok(())
 }

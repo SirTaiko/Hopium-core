@@ -2,7 +2,7 @@
 //! when evaluation actually reaches a matching `sniff` action.
 mod quic;
 use crate::wire::valid_host;
-use bytes::{Buf, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use hickory_proto::op::{Message, MessageType, OpCode};
 use std::{
     collections::VecDeque,
@@ -238,8 +238,29 @@ pub(crate) struct Replay<T> {
     inner: T,
     prefix: BytesMut,
 }
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "vless-inbound", feature = "hysteria2-inbound")
+))]
+impl<T> Replay<T> {
+    pub fn drained_mut(&mut self) -> Option<&mut T> {
+        self.prefix.is_empty().then_some(&mut self.inner)
+    }
+}
 #[cfg(target_os = "linux")]
 impl Replay<tokio::net::TcpStream> {
+    pub fn split_for_relay(
+        &mut self,
+    ) -> (impl AsyncRead + Unpin + '_, tokio::net::tcp::WriteHalf<'_>) {
+        let (input, output) = self.inner.split();
+        let prefix = io::Cursor::new(std::mem::take(&mut self.prefix));
+        (AsyncReadExt::chain(prefix, input), output)
+    }
+
+    pub fn enable_nodelay(&self) -> io::Result<()> {
+        self.inner.set_nodelay(true)
+    }
+
     pub fn plain_socket(&self) -> Option<&tokio::net::TcpStream> {
         self.prefix.is_empty().then_some(&self.inner)
     }
@@ -276,36 +297,42 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Replay<T> {
 }
 /// The capture accompanies the exact datagram through sniff lookahead and replay.
 pub(crate) struct IpQuote {
+    #[cfg(feature = "tun")]
     pub bytes: Vec<u8>,
+    #[cfg(feature = "tun")]
     pub can_fragment: bool,
 }
-pub(crate) type Captured = (Vec<u8>, IpQuote);
+#[cfg(feature = "tun")]
+pub(crate) type Captured = (Bytes, IpQuote);
 enum UdpInput {
-    Proxy(mpsc::Receiver<Vec<u8>>),
+    Proxy(mpsc::Receiver<Bytes>),
+    #[cfg(feature = "tun")]
     Tun(mpsc::Receiver<Captured>),
 }
 impl UdpInput {
-    async fn receive(&mut self) -> Option<(Vec<u8>, Option<IpQuote>)> {
+    async fn receive(&mut self) -> Option<(Bytes, Option<IpQuote>)> {
         match self {
             Self::Proxy(rx) => rx.recv().await.map(|p| (p, None)),
+            #[cfg(feature = "tun")]
             Self::Tun(rx) => rx.recv().await.map(|(p, q)| (p, Some(q))),
         }
     }
 }
 
 pub(crate) struct UdpPackets {
-    prefix: VecDeque<Vec<u8>>,
+    prefix: VecDeque<Bytes>,
     quotes: VecDeque<IpQuote>,
     rx: UdpInput,
 }
 impl UdpPackets {
-    pub fn new(rx: mpsc::Receiver<Vec<u8>>) -> Self {
+    pub fn new(rx: mpsc::Receiver<Bytes>) -> Self {
         Self {
             prefix: VecDeque::new(),
             quotes: VecDeque::new(),
             rx: UdpInput::Proxy(rx),
         }
     }
+    #[cfg(feature = "tun")]
     pub fn tun(rx: mpsc::Receiver<Captured>) -> Self {
         Self {
             prefix: VecDeque::new(),
@@ -313,14 +340,14 @@ impl UdpPackets {
             rx: UdpInput::Tun(rx),
         }
     }
-    pub async fn recv_record(&mut self) -> Option<(Vec<u8>, Option<IpQuote>)> {
+    pub async fn recv_record(&mut self) -> Option<(Bytes, Option<IpQuote>)> {
         if let Some(p) = self.prefix.pop_front() {
             Some((p, self.quotes.pop_front()))
         } else {
             self.rx.receive().await
         }
     }
-    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+    pub async fn recv(&mut self) -> Option<Bytes> {
         self.recv_record().await.map(|(p, _)| p)
     }
 }
@@ -346,7 +373,7 @@ impl Source for UdpPackets {
                     Check::More => {}
                 }
             }
-            if self.prefix.len() >= 8 || self.prefix.iter().map(Vec::len).sum::<usize>() >= MAX {
+            if self.prefix.len() >= 8 || self.prefix.iter().map(Bytes::len).sum::<usize>() >= MAX {
                 break;
             }
             match timeout_at(deadline, self.rx.receive()).await {

@@ -7,7 +7,7 @@
       "type": "string"
     },
     "optimisation": {
-      "description": "Controls accepted SOCKS5 TCP_NODELAY, owned Wintun ring capacity (8 MiB for client, 16 MiB for server), and Linux system TUN GRO (server only).",
+      "description": "Selects resource and throughput settings for connection limits, SOCKS5, Wintun, Linux TUN GRO, Vision, UDP, DNS cache, URLTest and CLI workers. The profile is independent of the compiled features.",
       "type": "string",
       "enum": ["client", "server"],
       "default": "client"

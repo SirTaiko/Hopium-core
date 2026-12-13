@@ -1,0 +1,186 @@
+stage,case,result,details
+Hysteria2 unittests src/lib.rs,congestion::startup::tests::a_single_ack_or_a_slow_path_cannot_raise_the_window,ok,
+Hysteria2 unittests src/lib.rs,congestion::startup::tests::a_stall_between_the_halves_invalidates_the_fast_estimate,ok,
+Hysteria2 unittests src/lib.rs,congestion::startup::tests::ack_compression_cannot_exceed_the_rate_of_transmission,ok,
+Hysteria2 unittests src/lib.rs,congestion::startup::tests::only_a_dense_flight_of_full_size_packets_is_eligible,ok,
+Hysteria2 unittests src/lib.rs,congestion::tests::loss_ecn_or_path_change_cancels_the_sample,ok,
+Hysteria2 unittests src/lib.rs,congestion::tests::pacing_is_independent_of_window_and_compensates_observed_packet_loss,ok,
+Hysteria2 unittests src/lib.rs,congestion::tests::upload_start_is_not_active_for_listeners_or_explicit_rates,ok,
+Hysteria2 unittests src/lib.rs,congestion::tests::unconfirmed_upload_estimate_does_not_survive_congestion_or_migration,ok,
+Hysteria2 unittests src/lib.rs,server::tests::an_active_stream_recovers_the_full_window_when_rtt_increases,ok,
+Hysteria2 unittests src/lib.rs,server::tests::only_a_single_low_latency_sender_uses_the_compact_window,ok,
+Hysteria2 unittests src/lib.rs,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+Hysteria2 unittests src/lib.rs,udp::tests::receive_queue_accepts_small_bursts_and_limits_large_packets,ok,
+Hysteria2 unittests src/lib.rs,udp::tests::rejects_truncated_and_impossible_datagrams,ok,
+Hysteria2 unittests src/lib.rs,udp::tests::unfragmented_payload_keeps_the_quic_buffer,ok,
+Hysteria2 unittests src/lib.rs,udp::tests::reorder_duplicates_and_conflicting_destination,ok,
+Hysteria2 unittests src/lib.rs,bbr::tests::sing_quic_reference_trace,ok,
+workspace unittests src/lib.rs,datagram::tests::small_bursts_leave_large_replies_bounded,ok,
+workspace unittests src/lib.rs,datagram::tests::activity_postpones_the_existing_timer_then_real_inactivity_expires,ok,
+workspace unittests src/lib.rs,datagram::tests::direct_udp_reuse_preserves_queued_packets_and_lengths,ok,
+workspace unittests src/lib.rs,dns::fakeip::tests::missing_mismatched_truncated_or_foreign_store_fails_closed,ok,
+workspace unittests src/lib.rs,dns::fakeip::tests::automatic_reserves_fill_in_order_without_rebinding_or_restarting,ok,
+workspace unittests src/lib.rs,dns::tests::domain_roles_cache_context_and_failed_detour,ok,
+workspace unittests src/lib.rs,dns::fakeip::tests::previous_native_schema_preserves_old_bindings_and_quarantine_has_priority,ok,
+workspace unittests src/lib.rs,dns::tests::fakeip_survives_reload_without_reassigning_live_addresses,ok,
+workspace unittests src/lib.rs,dns::tests::logical_inversion_and_regex_route_to_explicit_system_dns,ok,
+workspace unittests src/lib.rs,dns::fakeip::tests::checkpoint_loss_blocks_existing_readers_and_busy_commit_is_recoverable,ok,
+workspace unittests src/lib.rs,dns::fakeip::tests::full_pool_remains_injective_across_concurrent_writers_and_rotation,ok,
+workspace unittests src/lib.rs,engine::reloading_profile_wakes_waiters_and_counts_existing_slots,ok,
+workspace unittests src/lib.rs,ruleset::srs::tests::original_compiler_and_matcher_agree_on_range_edges,ignored,
+workspace unittests src/lib.rs,system_stack::packet::tests::both_encodings_of_zero_verify_without_accepting_other_values,ok,
+workspace unittests src/lib.rs,system_stack::packet::tests::checksums_and_options_survive_tuple_rewrite,ok,
+workspace unittests src/lib.rs,system_stack::packet::tests::gso_checks_seed_and_transport_offset_before_nat,ok,
+workspace unittests src/lib.rs,system_stack::packet::tests::rejects_bad_checksums_fragments_and_inconsistent_lengths,ok,
+workspace unittests src/lib.rs,system_stack::table::tests::reuse_quarantine_and_timeouts,ok,
+workspace unittests src/lib.rs,system_stack::tests::chooses_only_an_unassigned_unicast_peer_in_the_same_prefix,ok,
+workspace unittests src/lib.rs,tun::gro::tests::gso_survives_translation_and_mtu_decrease,ok,
+workspace unittests src/lib.rs,tun::gro::tests::offload_rejects_bad_metadata_and_preserves_wire_checksums,ok,
+workspace unittests src/lib.rs,tun::gro::tests::partial_udp_maps_checksum_zero_to_all_ones,ok,
+workspace unittests src/lib.rs,tun::gro::tests::single_segment_and_mtu_fallback_complete_partial_sums,ok,
+workspace unittests src/lib.rs,tun::tests::bounded_queues_expire_from_first_fragment_without_refresh,ok,
+workspace unittests src/lib.rs,tun::tests::overlaps_poison_one_id_atomic_packets_bypass_that_state,ok,
+workspace unittests src/lib.rs,tun::tests::reverse_order_reassembly_at_ip_limits_and_empty_udp,ok,
+workspace unittests src/lib.rs,tun::tests::udp_ptb_admits_only_recent_matching_wire_quote_and_valid_mtu,ok,
+workspace unittests src/lib.rs,tun::tests::validates_copied_v4_options_and_v6_extension_chain,ok,
+workspace unittests src/lib.rs,dns::tests::dot_and_both_doh_versions_verify_tls_and_send_payloads,ok,
+workspace unittests src/lib.rs,engine::profile_tests::generated_profiles_select_dns_exit_and_mode_with_both_ip_strategies,ok,
+workspace unittests src/lib.rs,dns::transport::tests::physical_dns_reuses_fallback_and_recovers_when_tcp_stops,ok,
+workspace tests/bootstrap.rs,dns_transport_and_outbound_cycles_are_rejected_before_io,ok,
+workspace tests/bootstrap.rs,named_peer_and_dns_use_the_selected_bootstrap_and_refresh_expired_answers,ok,
+workspace tests/cli_control.rs,desktop_api_authenticates_and_applies_mode_and_staged_revision,ok,
+workspace tests/dns_route.rs,fakeip_reverse_and_named_resolve_feed_the_cidr_route,ok,
+workspace tests/dns_sing_box.rs,native_udp_and_tcp_dns_against_sing_box,ignored,
+workspace tests/lifecycle.rs,check_rejects_special_and_oversized_dns_ca_files,ok,
+workspace tests/lifecycle.rs,failed_start_releases_earlier_listeners,ok,
+workspace tests/lifecycle.rs,invalid_config_paths_and_redaction,ok,
+workspace tests/lifecycle.rs,reload_selector_preserve_interrupt_and_stale_revisions,ok,
+workspace tests/lifecycle.rs,atomic_controls_and_traffic_after_close,ok,
+workspace tests/lifecycle.rs,direct_large_transfer_preserves_half_close_and_counts_payload,ok,
+workspace tests/lifecycle.rs,urltest_uses_measured_member_and_forwards_payload,ok,
+workspace tests/lifecycle.rs,hysteria2_download_preserves_sniffed_bytes_half_close_and_counts,ok,
+workspace tests/split_route.rs,invalid_srs_and_references_are_rejected_offline,ok,
+workspace tests/split_route.rs,new_rule_set_cannot_use_an_old_selector_member,ok,
+workspace tests/split_route.rs,sniff_at_matching_action_replays_all_http_bytes_and_respects_rule_order,ok,
+workspace tests/split_route.rs,superseded_rule_set_preparations_cancel_io_and_leave_no_cache,ok,
+workspace tests/split_route.rs,remote_srs_uses_its_detour_and_keeps_last_verified_data_across_restarts,ok,
+workspace tests/vless_framing.rs,client_can_send_before_a_fragmented_response_and_half_close,ok,
+workspace tests/vless_framing.rs,xudp_amount_is_bounded_and_empty_reply_is_preserved,ok,
+workspace tests/vless_framing.rs,request_is_authenticated_before_any_destination_is_read,ok,
+workspace tests/vless_framing.rs,udp_preserves_empty_and_large_datagrams_and_rejects_overflow,ok,
+workspace unittests src/lib.rs,congestion::startup::tests::a_stall_between_the_halves_invalidates_the_fast_estimate,ok,
+workspace unittests src/lib.rs,congestion::startup::tests::a_single_ack_or_a_slow_path_cannot_raise_the_window,ok,
+workspace unittests src/lib.rs,congestion::startup::tests::ack_compression_cannot_exceed_the_rate_of_transmission,ok,
+workspace unittests src/lib.rs,congestion::tests::loss_ecn_or_path_change_cancels_the_sample,ok,
+workspace unittests src/lib.rs,congestion::startup::tests::only_a_dense_flight_of_full_size_packets_is_eligible,ok,
+workspace unittests src/lib.rs,congestion::tests::pacing_is_independent_of_window_and_compensates_observed_packet_loss,ok,
+workspace unittests src/lib.rs,congestion::tests::unconfirmed_upload_estimate_does_not_survive_congestion_or_migration,ok,
+workspace unittests src/lib.rs,congestion::tests::upload_start_is_not_active_for_listeners_or_explicit_rates,ok,
+workspace unittests src/lib.rs,server::tests::an_active_stream_recovers_the_full_window_when_rtt_increases,ok,
+workspace unittests src/lib.rs,server::tests::only_a_single_low_latency_sender_uses_the_compact_window,ok,
+workspace unittests src/lib.rs,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+workspace unittests src/lib.rs,udp::tests::receive_queue_accepts_small_bursts_and_limits_large_packets,ok,
+workspace unittests src/lib.rs,udp::tests::rejects_truncated_and_impossible_datagrams,ok,
+workspace unittests src/lib.rs,udp::tests::reorder_duplicates_and_conflicting_destination,ok,
+workspace unittests src/lib.rs,udp::tests::unfragmented_payload_keeps_the_quic_buffer,ok,
+workspace unittests src/lib.rs,bbr::tests::sing_quic_reference_trace,ok,
+workspace tests/sing_box.rs,command_line_both_directions,ignored,
+workspace tests/sing_box.rs,rust_client_sing_box_server,ignored,
+workspace tests/sing_box.rs,sing_box_client_rust_server,ignored,
+Сборка,Rustfmt,ok,fmt.log
+Сборка,Clippy,ok,clippy.log
+Сборка,Independent consumer,ok,consumer.log
+Loopback,pending A: four B callers shared one QUIC socket in 0.01s; late A closed without replacing B,ok,
+Loopback,DNS rotation: new TCP/UDP use B; independent old TCP/UDP still use A,ok,
+Loopback,fresh TCP/UDP after abrupt peer restart in 8.01s,ok,
+Loopback,previous SOCKS UDP_ASSOCIATE resumed; previous TCP terminated,ok,
+Loopback,silent first DNS address: independent peer transferred TCP and UDP in 0.26s,ok,
+Network namespaces,DNS and gateway change: new and existing TCP/UDP correct; previous QUIC sockets released,ok,
+Network namespaces,350ms packet loss: existing TCP and UDP continued,ok,
+Network namespaces,fresh TCP/UDP after abrupt peer restart in 8.01s,ok,
+Network namespaces,previous SOCKS UDP_ASSOCIATE resumed; previous TCP terminated,ok,
+Network namespaces,silent first DNS address: independent peer transferred TCP and UDP in 0.26s,ok,
+TUN,hot-client-1400,ok,IPv4/IPv6 TCP survived live TUN MTU changes
+TUN,hot-client-1400,ok,"Linux TUN system TCP/UDP echo, interface preserved on reload, cleanup passed"
+TUN,hot-client-1500,ok,IPv4/IPv6 TCP survived live TUN MTU changes
+TUN,hot-client-1500,ok,"Linux TUN system TCP/UDP echo, interface preserved on reload, cleanup passed"
+TUN,hot-server-1400,ok,IPv4/IPv6 TCP survived live TUN MTU changes
+TUN,hot-server-1400,ok,"Linux TUN system TCP/UDP echo, interface preserved on reload, cleanup passed"
+TUN,hot-server-1500,ok,IPv4/IPv6 TCP survived live TUN MTU changes
+TUN,hot-server-1500,ok,"Linux TUN system TCP/UDP echo, interface preserved on reload, cleanup passed"
+TUN,linux_pmtu-selected,ok,"IPv4/IPv6: TCP flows survived 1500 -> 1280, both kernel listeners report PMTU 1280"
+TUN,linux_tun-selected,ok,"Linux TUN system TCP/UDP echo, interface preserved on reload, cleanup passed"
+Hysteria2 hy-relay-20261212,fixed-beta-client,FAILED,Проверка отказа при RX=0
+Hysteria2 hy-relay-20261212,fixed-beta-current,FAILED,"Лимит 1 Мбит/с, 128 КиБ быстрее 650 мс"
+Hysteria2 hy-relay-20261212,fixed-beta-previous,FAILED,"Лимит 1 Мбит/с, 128 КиБ быстрее 650 мс"
+Hysteria2 hy-relay-20261212,fixed-beta-server,ok,
+Hysteria2 hy-relay-20261212,fixed-native-client,ok,
+Hysteria2 hy-relay-20261212,fixed-native-current,ok,
+Hysteria2 hy-relay-20261212,fixed-native-previous,ok,
+Hysteria2 hy-relay-20261212,fixed-native-server,ok,
+Hysteria2 hy-relay-20261212,fixed-stable-client,FAILED,Проверка отказа при RX=0
+Hysteria2 hy-relay-20261212,fixed-stable-current,FAILED,"Лимит 1 Мбит/с, 128 КиБ быстрее 650 мс"
+Hysteria2 hy-relay-20261212,fixed-stable-previous,FAILED,"Лимит 1 Мбит/с, 128 КиБ быстрее 650 мс"
+Hysteria2 hy-relay-20261212,fixed-stable-server,ok,
+Стенд VM104 и VM107,baseline-socks-alt-match,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,baseline-socks-match,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,batch-socks-alt-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,batch-socks-p8-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,batch-tun-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,batch48-socks-alt-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,batch48-socks-p8-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,batch48-tun-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,cgu-both-socks,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,cgu-both-tun,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,cgu-socks,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,cgu-socks-alt,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,client-rx-socks-alt-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,client-rx-socks-p8-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,client-rx-tun-get,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,counts-batch,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,counts-batch48,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,counts-peer-base,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,counts-tachyon,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,counts-wide,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,latest-socks-alt-match,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,latest-socks-match,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,latest-tun-alt-match,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,latest-tun-match,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,latest-udp,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,latest-wan,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,rx-fresh,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,rx-udp,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,sample-stock-server,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,sample-tachyon,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-aes-rust-p8,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-aes-rust-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-aes-rust-tun,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-aes-tach,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-batchsrv-rust-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-batchsrv-rust-tun-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-batchsrv-tach-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-cgu-server-rust-p8,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-cgu-server-rust-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-cgu-server-tach,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-peer-base-tach-repeat-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-rx-rust,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-rx-rust-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-rx-rust-tun-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-rx-tach,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-rx-tach-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-thin-server-rust-p8,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-thin-server-rust-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-thin-server-tach,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-tx-rust-p8,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-tx-rust-tun,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,server-tx-tach,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,thin-both-socks,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,thin-both-tun,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,thin-socks,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,thin-socks-alt,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,wide-socks-alt-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,wide-socks-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM104 и VM107,wide-tun-put,ok,"Маршруты и правила IPv4/IPv6 совпали, очистка подтверждена"
+Стенд VM105 и VM107,win-base,ok,"Проверены хеши, снимки сети и очистка"
+Стенд VM105 и VM107,win-final,ok,"Проверены хеши, снимки сети и очистка"
+Подготовка стенда,server-rx-rust-put,FAILED,До запуска нагрузки отсутствовал аргумент профилирования. Стенд очищен и запуск повторён.

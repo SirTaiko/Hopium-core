@@ -20,7 +20,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Server {
     sni: String,
     cover: (String, u16),

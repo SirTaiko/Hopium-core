@@ -6,8 +6,9 @@ use hickory_proto::{
     rr::{RData, Record},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     io,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,15 +21,35 @@ pub(crate) struct RequestKey {
 pub(super) struct Cached {
     reply: Message,
     expires: Instant,
-    refreshing: bool,
     sequence: u64,
     bytes: usize,
 }
 #[derive(Default)]
 pub(super) struct WireCache {
-    entries: HashMap<RequestKey, Cached>,
+    entries: HashMap<Arc<RequestKey>, Cached>,
+    expirations: BTreeMap<(Instant, u64), Arc<RequestKey>>,
+    refreshing: HashSet<RequestKey>,
     bytes: usize,
     sequence: u64,
+}
+
+impl WireCache {
+    fn remove(&mut self, key: &RequestKey) {
+        if let Some(previous) = self.entries.remove(key) {
+            self.expirations
+                .remove(&(previous.expires, previous.sequence));
+            self.bytes -= previous.bytes;
+        }
+    }
+
+    fn insert(&mut self, key: RequestKey, entry: Cached) {
+        let key = Arc::new(key);
+        // The sequence distinguishes replies with identical expiration times.
+        self.expirations
+            .insert((entry.expires, entry.sequence), key.clone());
+        self.bytes += entry.bytes;
+        self.entries.insert(key, entry);
+    }
 }
 
 fn ttl(reply: &Message) -> u32 {
@@ -91,20 +112,26 @@ impl Resolver {
         let now = Instant::now();
         if !self.config.disable_cache {
             let mut cache = self.cache.lock().unwrap();
-            let busy = cache.entries.values().filter(|e| e.refreshing).count();
-            if let Some(entry) = cache.entries.get_mut(&key) {
+            if let Some(entry) = cache.entries.get(&key) {
                 let fresh = entry.expires > now;
                 let stale = now.saturating_duration_since(entry.expires) < self.config.stale_window;
                 if fresh || stale {
-                    if !fresh && !entry.refreshing && busy < 64 {
-                        entry.refreshing = dial.refresh(key.clone());
-                    }
+                    let expires = entry.expires;
                     let mut reply = entry.reply.clone();
+                    // Track in-flight work independently of cache eviction.
+                    if !fresh
+                        && cache.refreshing.len() < 64
+                        && !cache.refreshing.contains(&key)
+                        && dial.refresh(key.clone())
+                    {
+                        cache.refreshing.insert(key);
+                    }
+                    drop(cache);
                     reply.set_id(request.id());
                     retime(
                         &mut reply,
                         if fresh {
-                            entry.expires.saturating_duration_since(now).as_secs() as u32
+                            expires.saturating_duration_since(now).as_secs() as u32
                         } else {
                             1
                         },
@@ -120,9 +147,7 @@ impl Resolver {
 
     pub(crate) async fn refresh_wire(&self, key: RequestKey, dial: &impl DnsDial) {
         let _ = self.fetch_wire(&key, dial).await;
-        if let Some(entry) = self.cache.lock().unwrap().entries.get_mut(&key) {
-            entry.refreshing = false;
-        }
+        self.cache.lock().unwrap().refreshing.remove(&key);
     }
     async fn fetch_wire(&self, key: &RequestKey, dial: &impl DnsDial) -> io::Result<Message> {
         let sequence = {
@@ -173,29 +198,20 @@ impl Resolver {
         if c.entries.get(key).is_some_and(|e| e.sequence > sequence) {
             return Ok(reply);
         }
-        if let Some(previous) = c.entries.remove(key) {
-            c.bytes -= previous.bytes;
-        }
+        c.remove(key);
         if lifetime > 0 {
-            while c.entries.len() >= 1024 || c.bytes + size > 8 * 1024 * 1024 {
-                let Some(old) = c
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, e)| e.expires)
-                    .map(|(k, _)| k.clone())
-                else {
+            while c.entries.len() >= self.max_entries || c.bytes + size > 8 * 1024 * 1024 {
+                let Some((_, key)) = c.expirations.pop_first() else {
                     break;
                 };
-                let old = c.entries.remove(&old).unwrap();
+                let old = c.entries.remove(&key).unwrap();
                 c.bytes -= old.bytes;
             }
-            c.bytes += size;
-            c.entries.insert(
+            c.insert(
                 key.clone(),
                 Cached {
                     reply: reply.clone(),
                     expires: now + Duration::from_secs(lifetime.into()),
-                    refreshing: false,
                     bytes: size,
                     sequence,
                 },
@@ -205,7 +221,7 @@ impl Resolver {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tun", feature = "process", feature = "fakeip"))]
 impl Resolver {
     /// A complete synthetic answer in each transport context makes a router's
     /// choice observable without querying infrastructure named in a profile.
@@ -252,17 +268,18 @@ impl Resolver {
                     .set_message_type(MessageType::Response)
                     .add_answer(Record::from_rdata(n, 300, answer));
                 let bytes = key.query.len() + query.to_vec().unwrap().len();
-                let previous = cache.entries.insert(
+                cache.remove(&key);
+                cache.sequence += 1;
+                let sequence = cache.sequence;
+                cache.insert(
                     key,
                     Cached {
                         reply: query,
                         expires: Instant::now() + Duration::from_secs(300),
-                        sequence: 0,
+                        sequence,
                         bytes,
-                        refreshing: false,
                     },
                 );
-                cache.bytes = cache.bytes + bytes - previous.map_or(0, |p| p.bytes);
             }
         }
         labels

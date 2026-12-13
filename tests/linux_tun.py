@@ -73,7 +73,33 @@ def check_upload_only():
     print("72 upload-only UDP packets retained one source endpoint through TUN")
 
 
-def test(native, reference, mtu=None, stack=None, upload_only=False):
+def check_live_mtu(proc, path, config, port, index, initial):
+    def current_mtu():
+        info = subprocess.check_output(["ip", "-json", "link", "show", "dev", "coretest0"])
+        return json.loads(info)[0]["mtu"]
+
+    # Hold both translated flows open across a decrease and an increase.
+    with contextlib.ExitStack() as stack:
+        streams = []
+        for address in ("198.51.100.40", "2001:db8:2::10"):
+            s = stack.enter_context(socket.create_connection((address, port), timeout=5))
+            streams.append((s, stack.enter_context(s.makefile("rb"))))
+        alternate = 1400 if initial == 1500 else 1500
+        for mtu in (initial, alternate, initial):
+            if config["inbounds"][0]["mtu"] != mtu:
+                config["inbounds"][0]["mtu"] = mtu
+                path.write_text(json.dumps(config))
+                proc.send_signal(signal.SIGHUP)
+                wait_for(lambda: current_mtu() == mtu)
+                assert socket.if_nametoindex("coretest0") == index
+            for s, reader in streams:
+                data = os.urandom(96 * 1024 + 19)
+                s.sendall(data)
+                assert reader.read(len(data)) == data
+    print("IPv4/IPv6 TCP survived live TUN MTU changes")
+
+
+def test(native, reference, mtu=None, stack=None, upload_only=False, optimisation=None):
     interfaces = {name for _, name in socket.if_nameindex()}
     if interfaces != {"lo"} or os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"):
         raise RuntimeError("requires a fresh network namespace")
@@ -96,6 +122,8 @@ def test(native, reference, mtu=None, stack=None, upload_only=False):
                                 "address": ["192.0.2.1/30"], "auto_route": False}],
                   "outbounds": [{"type": "vless", "tag": "remote", "server": "127.0.0.1", "server_port": reference_port,
                                  "uuid": user, "packet_encoding": ""}]}
+        if optimisation:
+            config["optimisation"] = optimisation
         if stack:
             config["inbounds"][0]["stack"] = stack
         if stack == "system":
@@ -168,6 +196,8 @@ def test(native, reference, mtu=None, stack=None, upload_only=False):
                         c.sendall(data); c.shutdown(socket.SHUT_WR)
                         with c.makefile("rb") as r: assert r.read() == data
             verify()
+            if stack == "system" and mtu in (1400, 1500):
+                check_live_mtu(proc, path, config, tcp.getsockname()[1], index, mtu)
             if upload_only:
                 check_upload_only()
             config.setdefault("route", {"rules": []})["rules"].insert(0, {"port": 1, "action": "reject"})
@@ -189,6 +219,7 @@ if __name__ == "__main__":
     p.add_argument("sing_box", type=Path)
     p.add_argument("--mtu", type=int, help="Omit to test the sing-box default of 65535")
     p.add_argument("--stack", choices=["system","smoltcp"])
+    p.add_argument("--optimisation", choices=["client", "server"])
     p.add_argument("--upload-only", action="store_true", help="Check an active one-way UDP flow for 72 seconds")
     a = p.parse_args()
-    test(a.native.resolve(), a.sing_box.resolve(), a.mtu, a.stack, a.upload_only)
+    test(a.native.resolve(), a.sing_box.resolve(), a.mtu, a.stack, a.upload_only, a.optimisation)

@@ -190,9 +190,21 @@ impl ClientConfig {
     }
 
     async fn connect_endpoint(&self, peer: SocketAddr, endpoint: Endpoint) -> io::Result<Client> {
-        let rate_switch = Arc::new(crate::congestion::Rate::new(self.bbr_profile));
+        let rate_switch = Arc::new(crate::congestion::Rate::for_upload(
+            self.bbr_profile,
+            self.transmit_bytes_per_second,
+        ));
         let mut quic_config = self.config.clone();
         let mut transport = transport(rate_switch.clone());
+        #[cfg(any(target_os = "linux", windows))]
+        if self.transmit_bytes_per_second == 0 {
+            // Request fewer ACK frames on bulk uploads when the peer negotiated
+            // ACK_FREQUENCY. Keep delayed ACKs short for interactive traffic.
+            let mut ack = quinn::AckFrequencyConfig::default();
+            ack.ack_eliciting_threshold(3u32.into())
+                .max_ack_delay(Some(std::time::Duration::from_millis(2)));
+            transport.ack_frequency_config(Some(ack));
+        }
         // Keep quiet, live TCP streams usable and bound detection of a peer
         // which vanished without sending a QUIC CONNECTION_CLOSE.
         transport.keep_alive_interval(Some(std::time::Duration::from_secs(2)));
@@ -246,20 +258,37 @@ impl ClientConfig {
             });
         }
         let router = Router::new(conn.clone());
-        let datagrams = udp.then(|| tokio::spawn(router.clone().run(None)));
+        let datagrams = udp.then(|| {
+            tokio::spawn(router.clone().run(
+                #[cfg(feature = "server")]
+                None,
+            ))
+        });
+        let congestion = rate_switch.control();
+        #[cfg(target_os = "linux")]
+        let upload = crate::send_window::Upload::new(&conn, congestion);
+        #[cfg(target_os = "linux")]
+        let monitor = upload.clone();
         let h3 = tokio::spawn(async move {
             let _sender = sender;
+            #[cfg(target_os = "linux")]
+            if let Some(window) = monitor {
+                crate::send_window::drive(driver.wait_idle(), window.monitor()).await;
+                return;
+            }
             driver.wait_idle().await;
         });
         Ok(Client {
             lifetime: Arc::new(Lifetime {
                 conn,
                 _endpoint: endpoint,
+                #[cfg(target_os = "linux")]
+                upload,
                 h3,
                 datagrams,
             }),
             router,
-            congestion: rate_switch.control(),
+            congestion,
             udp,
         })
     }
@@ -268,6 +297,8 @@ impl ClientConfig {
 pub(crate) struct Lifetime {
     conn: Connection,
     _endpoint: Endpoint,
+    #[cfg(target_os = "linux")]
+    upload: Option<Arc<crate::send_window::Upload>>,
     h3: JoinHandle<()>,
     datagrams: Option<JoinHandle<()>>,
 }
@@ -309,6 +340,10 @@ impl Client {
                 .open_bi()
                 .await
                 .map_err(io::Error::other)?;
+            #[cfg(target_os = "linux")]
+            if let Some(window) = &self.lifetime.upload {
+                window.opened(&send);
+            }
             let mut header = Vec::new();
             wire::put_number(0x401, &mut header);
             wire::put_number(destination.len(), &mut header);

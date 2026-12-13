@@ -20,8 +20,9 @@ edition = "2024"
 publish = false
 [dependencies]
 tokio = { version = "1", features = ["macros","rt"] }
-mvpn-core = { path = """ + json.dumps(str(root)) + """, default-features = false }
+mvpn-core = { path = """ + json.dumps(str(root)) + """, default-features = false, features = ["client"] }
 [patch.crates-io]
+htrio-quinn = { path = """ + json.dumps(str(root / "vendor/htrio-quinn")) + """ }
 shaped-rustls = { path = """ + json.dumps(str(root / "vendor/shaped-rustls")) + """ }
 [profile.dev]
 incremental = false
@@ -45,6 +46,15 @@ async fn main() {
         ["cargo", "metadata", "--offline", "--format-version=1"], cwd=work, env=env,
     ))
     assert not any(p["name"].startswith("tonic") for p in metadata["packages"])
+    names = {p["name"] for p in metadata["packages"]}
+    assert {"tun-rs", "rusqlite"} <= names
+    assert "mvpn-reality-server" not in names
+    hy = next(p for p in metadata["packages"] if p["name"] == "mvpn-hysteria2")
+    hy_node = next(n for n in metadata["resolve"]["nodes"] if n["id"] == hy["id"])
+    assert "server" not in hy_node["features"]
+    [quinn] = [p for p in metadata["packages"] if p["name"] == "htrio-quinn"]
+    assert Path(quinn["manifest_path"]).resolve() == root / "vendor/htrio-quinn/Cargo.toml"
+    assert quinn["id"] in hy_node["dependencies"]
     [tls] = [p for p in metadata["packages"] if p["name"] == "shaped-rustls"]
     assert Path(tls["manifest_path"]).resolve() == root / "vendor/shaped-rustls/Cargo.toml"
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}

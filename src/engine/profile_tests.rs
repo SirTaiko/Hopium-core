@@ -73,12 +73,16 @@ fn admission_engine(cfg: Config) -> Engine {
         Arc::new(Snapshot::new(cfg, crate::platform::Egress::default(), tasks.clone()).unwrap());
     let (shared, _) = Shared::active(snap, tasks, Mode::Rule, Arc::default());
     Engine {
+        #[cfg(feature = "hysteria2-inbound")]
+        peer_limit: watch::channel(shared.optimisation().hysteria_peers()).0,
         shared,
         listeners: vec![],
         tun_names: vec![],
+        #[cfg(feature = "tun")]
         tuns: HashMap::new(),
     }
 }
+
 async fn admit(engine: &Engine, host: &str, process: Option<Peer>) -> Flow {
     engine
         .shared

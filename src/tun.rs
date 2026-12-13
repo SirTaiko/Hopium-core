@@ -4,6 +4,7 @@ mod fragments;
 mod gro;
 mod icmp;
 mod ip;
+use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use ipnet::IpNet;
 use netstack_smoltcp::{Runner, Stack, StackBuilder, TcpListener};
@@ -13,7 +14,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU16, AtomicU64, Ordering},
+        atomic::{AtomicU16, Ordering},
     },
 };
 use tokio::{sync::mpsc, task::JoinSet};
@@ -24,57 +25,10 @@ mod tests;
 
 use crate::{
     config::{Inbound, Optimisation},
-    datagram::{Packet, forward},
+    datagram::{Packet, UDP_FLOW_QUEUE, UdpQueueDrops, forward},
     engine::Shared,
     wire::{Target, invalid},
 };
-
-const UDP_FLOW_QUEUE: usize = 16;
-const UDP_LARGE_QUEUE: usize = 4;
-const UDP_SMALL_PAYLOAD: usize = 2048;
-
-#[derive(Default)]
-pub(crate) struct UdpQueueDrops {
-    input: AtomicU64,
-    to_flow: AtomicU64,
-    to_client: AtomicU64,
-    output: AtomicU64,
-}
-
-impl UdpQueueDrops {
-    fn count<T>(counter: &AtomicU64, error: mpsc::error::TrySendError<T>) {
-        if matches!(error, mpsc::error::TrySendError::Full(_)) {
-            counter.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    fn enqueue<T>(counter: &AtomicU64, sender: &mpsc::Sender<T>, packet: T, len: usize) {
-        // Each per-flow queue has one producer. Retain the four-packet cap
-        // for large datagrams, including reassembled IP packets.
-        if len > UDP_SMALL_PAYLOAD && sender.max_capacity() - sender.capacity() >= UDP_LARGE_QUEUE {
-            if !sender.is_closed() {
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
-        } else if let Err(error) = sender.try_send(packet) {
-            Self::count(counter, error);
-        }
-    }
-
-    pub fn reply(&self, sender: &mpsc::Sender<Packet>, packet: Packet) {
-        let len = packet.1.len();
-        Self::enqueue(&self.to_client, sender, packet, len);
-    }
-
-    pub fn report(&self) {
-        tracing::debug!(
-            input = self.input.load(Ordering::Relaxed),
-            to_flow = self.to_flow.load(Ordering::Relaxed),
-            to_client = self.to_client.load(Ordering::Relaxed),
-            output = self.output.load(Ordering::Relaxed),
-            "TUN UDP queue drops"
-        );
-    }
-}
 
 pub(crate) struct Prepared {
     control: Arc<Control>,
@@ -93,9 +47,25 @@ pub(crate) struct Control {
     mtu: AtomicU16,
     external: bool,
     #[cfg(target_os = "linux")]
-    gro: bool,
+    offload: Option<Optimisation>,
     #[cfg(target_os = "linux")]
     redirect: tokio::sync::watch::Sender<Option<Arc<crate::platform::Redirect>>>,
+}
+
+struct Received {
+    len: usize,
+    #[cfg(target_os = "linux")]
+    gso: Option<gro::TcpGso>,
+}
+
+impl Received {
+    fn plain(len: usize) -> Self {
+        Self {
+            len,
+            #[cfg(target_os = "linux")]
+            gso: None,
+        }
+    }
 }
 
 impl Control {
@@ -104,17 +74,17 @@ impl Control {
         self.external
     }
 
-    async fn recv(&self, packet: &mut [u8]) -> io::Result<usize> {
+    async fn recv(&self, packet: &mut [u8]) -> io::Result<Received> {
         #[cfg(target_os = "linux")]
-        if self.gro {
+        if self.offload.is_some() {
             return gro::recv(&self.device, packet).await;
         }
-        self.device.recv(packet).await
+        self.device.recv(packet).await.map(Received::plain)
     }
 
     async fn send(&self, packet: &[u8]) -> io::Result<()> {
         #[cfg(target_os = "linux")]
-        if self.gro {
+        if self.offload.is_some() {
             return gro::send(&self.device, packet).await;
         }
         self.device.send(packet).await.map(|_| ())
@@ -323,7 +293,7 @@ impl Prepared {
             .build()?;
         let external = supplied.is_some();
         #[cfg(target_os = "linux")]
-        let mut gro = false;
+        let mut offload = None;
         let device = if let Some(device) = supplied {
             if device.mtu()? != cfg.mtu
                 || (!cfg.interface_name.is_empty() && device.name()? != cfg.interface_name)
@@ -345,13 +315,16 @@ impl Prepared {
             device
         } else {
             #[cfg(target_os = "linux")]
-            let device = if cfg.stack == "system" && optimisation == Optimisation::Server {
+            let device = if cfg.stack == "system" {
                 if let Some(device) = gro::open(&cfg.interface_name)? {
-                    gro = true;
-                    tracing::debug!("Linux TUN GRO enabled");
+                    offload = Some(optimisation);
+                    tracing::debug!(
+                        gro = optimisation == Optimisation::Server,
+                        "Linux TUN TCP GSO enabled"
+                    );
                     device
                 } else {
-                    tracing::debug!("Linux TUN GRO unavailable");
+                    tracing::debug!("Linux TUN offload unavailable");
                     create_device(&cfg.interface_name, optimisation)?
                 }
             } else {
@@ -379,6 +352,10 @@ impl Prepared {
                     &cfg.address,
                     &device.name()?,
                     device.if_index()?,
+                    match optimisation {
+                        Optimisation::Client => 4096,
+                        Optimisation::Server => 16_384,
+                    },
                 )
                 .await?,
             )
@@ -400,7 +377,7 @@ impl Prepared {
                 mtu: AtomicU16::new(cfg.mtu),
                 external,
                 #[cfg(target_os = "linux")]
-                gro,
+                offload,
                 #[cfg(target_os = "linux")]
                 redirect,
             }),
@@ -434,7 +411,7 @@ impl Prepared {
         let id = AtomicU32::new(RandomState::new().hash_one(tag) as u32);
         let paths = Mutex::new(icmp::UdpPaths::default());
         let (udp_input, udp_rx) = mpsc::channel(64);
-        let (udp_output, mut udp_replies) = mpsc::channel::<(Vec<u8>, SocketAddr, SocketAddr)>(32);
+        let (udp_output, mut udp_replies) = mpsc::channel::<(Bytes, SocketAddr, SocketAddr)>(32);
         let (ptb_output, mut ptb_rx) = mpsc::channel::<(Vec<u8>, usize)>(32);
         let mut controls = icmp::Controls::new(&self.addresses);
         let mut assembler = fragments::Reassembly::default();
@@ -444,12 +421,13 @@ impl Prepared {
         let upload = async {
             let mut lookahead = None;
             #[cfg(target_os = "linux")]
-            let mut batch = self.control.gro.then(gro::Batch::default);
+            let mut batch =
+                (self.control.offload == Some(Optimisation::Server)).then(gro::Batch::default);
             let mut sweep = tokio::time::interval(Duration::from_secs(1));
             sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                let n = if let Some(len) = lookahead.take() {
-                    len
+                let received = if let Some(frame) = lookahead.take() {
+                    frame
                 } else {
                     tokio::select! {
                         n=self.control.recv(&mut buf)=>n?,
@@ -466,12 +444,27 @@ impl Prepared {
                         }
                     }
                 };
+                let n = received.len;
                 if n == 0 {
                     continue;
                 }
                 let mtu = self.control.mtu();
                 let mut packet = &mut buf[..n];
                 if let Some(system) = &self.system {
+                    #[cfg(target_os = "linux")]
+                    if let Some(gso) = received.gso.and_then(|gso| gso.fit_mtu(packet, mtu)) {
+                        system.receive_gso(n);
+                        // This is a set of TCP segments, not an oversized IP packet.
+                        // Preserve the usual address, mapping and checksum checks.
+                        if matches!(
+                            system.translate_gso(packet, gso.partial_start()),
+                            crate::system_stack::Action::Inject
+                        ) {
+                            gso.send(&self.control.device, packet).await?;
+                            system.sent();
+                        }
+                        continue;
+                    }
                     system.receive(n, mtu);
                 }
                 // Keep the normal TCP path allocation-free and retain its existing
@@ -526,7 +519,7 @@ impl Prepared {
                         };
                         match udp_input.try_reserve() {
                             Ok(permit) => {
-                                let data = packet[meta.header + 8..].to_vec();
+                                let data = Bytes::copy_from_slice(&packet[meta.header + 8..]);
                                 let bytes = packet[..packet.len().min(if meta.src.is_ipv4() {
                                     548
                                 } else {
@@ -561,7 +554,11 @@ impl Prepared {
                                 // frame so it keeps the original control/UDP path.
                                 for _ in 1..gro::BATCH_SIZE {
                                     match gro::try_recv(&self.control.device, &mut buf) {
-                                        Ok(n) if is_plain_tcp(&buf[..n], mtu) => {
+                                        Ok(frame)
+                                            if frame.gso.is_none()
+                                                && is_plain_tcp(&buf[..frame.len], mtu) =>
+                                        {
+                                            let n = frame.len;
                                             system.receive(n, mtu);
                                             if matches!(
                                                 system.translate(&mut buf[..n]),
@@ -570,8 +567,8 @@ impl Prepared {
                                                 batch.push(&buf[..n]);
                                             }
                                         }
-                                        Ok(n) => {
-                                            lookahead = Some(n);
+                                        Ok(frame) => {
+                                            lookahead = Some(frame);
                                             break;
                                         }
                                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -683,7 +680,7 @@ pub(crate) fn spawn_tcp(
     let Ok(target) = Target::new(&dest.ip().to_string(), dest.port()) else {
         return;
     };
-    let Ok(slot) = owner.slots.clone().try_acquire_owned() else {
+    let Some(slot) = owner.try_slot() else {
         return;
     };
     let ctx = owner.clone();
@@ -711,7 +708,7 @@ pub(crate) fn spawn_tcp(
 }
 async fn udp_flows(
     mut rx: mpsc::Receiver<(SocketAddr, SocketAddr, crate::sniff::Captured)>,
-    back: mpsc::Sender<(Vec<u8>, SocketAddr, SocketAddr)>,
+    back: mpsc::Sender<(Bytes, SocketAddr, SocketAddr)>,
     ptb: mpsc::Sender<(Vec<u8>, usize)>,
     owner: &Arc<Shared>,
     tag: &str,
@@ -733,7 +730,11 @@ async fn udp_flows(
                 flows.retain(|_,s|!s.is_closed());
                 if flows.len()>=256{continue;}
                 let Ok(dst)=Target::new(&dest.ip().to_string(),dest.port()) else{continue};
-                let (s,r)=mpsc::channel(UDP_FLOW_QUEUE);let _=s.try_send(data);flows.insert(key,s);
+                let capacity = match owner.optimisation() {
+                    Optimisation::Client => UDP_FLOW_QUEUE,
+                    Optimisation::Server => 32,
+                };
+                let (s,r)=mpsc::channel(capacity);let _=s.try_send(data);flows.insert(key,s);
                 let back=back.clone();let ptb=ptb.clone();
                 let ctx=owner.clone();let tag=tag.to_owned();
                 jobs.spawn(async move{

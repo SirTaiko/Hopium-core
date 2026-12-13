@@ -151,6 +151,12 @@ impl Predicate {
         if depth >= 16 {
             return Err(err("rules".into(), "logical rule nesting exceeds limit"));
         }
+        if !cfg!(feature = "process") && !self.process_name.is_empty() {
+            return Err(err(
+                "process_name".into(),
+                "process_name requires process feature",
+            ));
+        }
         if self.kind == "logical" {
             for (i, r) in self.rules.iter_mut().enumerate() {
                 r.compile(&format!("{p}/rules/{i}"), inbounds, sets, depth + 1)?;

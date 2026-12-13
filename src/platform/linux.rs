@@ -1,30 +1,33 @@
+#[cfg(feature = "tun")]
 mod command;
 mod egress;
+#[cfg(feature = "tun")]
 mod lease;
+#[cfg(feature = "tun")]
 pub(super) mod redirect;
 mod resolved;
 pub(crate) mod splice;
 use super::*;
+#[cfg(feature = "tun")]
 use std::{
     collections::BTreeSet,
-    fs,
     os::linux::net::SocketAddrExt,
-    os::unix::{
-        fs::MetadataExt,
-        net::{SocketAddr as UnixAddr, UnixListener},
-    },
-    process::Command,
+    os::unix::net::{SocketAddr as UnixAddr, UnixListener},
     sync::Arc,
 };
+use std::{fs, os::unix::fs::MetadataExt, process::Command};
 
+#[cfg(feature = "tun")]
 const IP: &str = "/usr/sbin/ip";
 const BUS: &str = "/usr/bin/busctl";
+#[cfg(feature = "tun")]
 const RESOLVE: &str = "/usr/bin/resolvectl";
 const MANAGER: &str = "org.freedesktop.resolve1";
 
 fn cmd(program: &str, args: &[&str]) -> io::Result<std::process::Output> {
     Command::new(program).args(args).env("LC_ALL", "C").output()
 }
+#[cfg(feature = "tun")]
 fn run(program: &str, args: &[&str]) -> io::Result<()> {
     let output = if program == IP {
         let mut command = Command::new(IP);
@@ -254,6 +257,7 @@ pub(super) fn physical_dns(index: u32, question: &str) -> io::Result<Vec<(u32, I
     Ok(servers)
 }
 
+#[cfg(feature = "tun")]
 pub(crate) struct Routes {
     pub(crate) redirect: Option<Arc<redirect::Redirect>>,
     worker: Option<lease::Lease>,
@@ -263,6 +267,7 @@ pub(crate) struct Routes {
     dns_link: Option<String>,
     _lease: UnixListener,
 }
+#[cfg(feature = "tun")]
 impl Routes {
     fn route(&self, add: bool, prefix: IpNet) -> io::Result<()> {
         let family = if prefix.addr().is_ipv4() { "-4" } else { "-6" };
@@ -475,6 +480,7 @@ impl Routes {
         Ok(())
     }
 }
+#[cfg(feature = "tun")]
 impl Drop for Routes {
     fn drop(&mut self) {
         if let Some(link) = &self.dns_link

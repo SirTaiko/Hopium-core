@@ -9,6 +9,7 @@ struct Counts {
     read: u64,
     max_ip_size: usize,
     oversize: u64,
+    gso: u64,
     forward: u64,
     reverse: u64,
     injected: u64,
@@ -22,13 +23,14 @@ struct Counts {
     tcp_negative_zero: u64,
 }
 impl Diagnostics {
-    pub fn receive(&self, len: usize, mtu: usize) {
+    pub fn receive(&self, len: usize, mtu: Option<usize>) {
         if tracing::enabled!(tracing::Level::DEBUG) {
             let mut s = self.0.lock().unwrap();
             s.read += 1;
             s.max_ip_size = s.max_ip_size.max(len);
-            if len > mtu {
-                s.oversize += 1;
+            match mtu {
+                Some(limit) => s.oversize += u64::from(len > limit),
+                None => s.gso += 1,
             }
         }
     }

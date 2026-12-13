@@ -1,6 +1,9 @@
 //! Automatic TUN routing is owned by the listener. Every core-originated dial gets a
 //! bypass socket before connect; otherwise the first packet can enter the TUN again.
-use crate::{config::Inbound, wire::invalid};
+#[cfg(feature = "tun")]
+use crate::config::Inbound;
+use crate::wire::invalid;
+#[cfg(feature = "tun")]
 use ipnet::IpNet;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
@@ -209,12 +212,14 @@ impl Egress {
         .map(Some)
     }
 }
+#[cfg(feature = "tun")]
 pub(crate) type Routes = os::Routes;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "tun"))]
 pub(crate) use linux::redirect::Redirect;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "tun"))]
 pub(crate) use windows::{TcpIngress, flush_dns_cache, rename_interface};
 
+#[cfg(feature = "tun")]
 pub(super) fn captured_prefixes(inbound: &Inbound) -> io::Result<Vec<IpNet>> {
     let v4 = inbound.address.iter().any(|a| a.addr().is_ipv4());
     let v6 = inbound.address.iter().any(|a| a.addr().is_ipv6());
@@ -253,7 +258,9 @@ pub(super) fn captured_prefixes(inbound: &Inbound) -> io::Result<Vec<IpNet>> {
 #[cfg(not(any(windows, target_os = "linux")))]
 mod os {
     use super::*;
+    #[cfg(feature = "tun")]
     pub(crate) struct Routes;
+    #[cfg(feature = "tun")]
     impl Routes {
         pub fn update(
             &mut self,

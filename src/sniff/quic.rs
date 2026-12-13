@@ -139,13 +139,13 @@ impl Crypto {
         Some(r.pos)
     }
 }
-pub(super) fn inspect(datagrams: &VecDeque<Vec<u8>>) -> Check {
+pub(super) fn inspect(datagrams: &VecDeque<bytes::Bytes>) -> Check {
     let mut crypto = Crypto {
         data: Vec::new(),
         id: None,
     };
     for datagram in datagrams {
-        let mut remaining = datagram.as_slice();
+        let mut remaining = datagram.as_ref();
         while let Some(n) = crypto.packet(remaining) {
             remaining = &remaining[n..];
         }

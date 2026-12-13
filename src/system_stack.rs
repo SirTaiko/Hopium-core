@@ -7,6 +7,8 @@ mod table;
 
 use crate::{engine::Shared, wire::invalid};
 use ipnet::IpNet;
+#[cfg(target_os = "linux")]
+pub(crate) use packet::tcp_seed;
 use packet::{DropReason, Frame, Tuple};
 pub(crate) use packet::{safe_v4_options, safe_v6_options};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -130,7 +132,12 @@ pub(crate) enum Action {
 }
 
 impl System {
-    pub async fn bind(prefixes: &[IpNet], interface: &str, index: u32) -> io::Result<Self> {
+    pub async fn bind(
+        prefixes: &[IpNet],
+        interface: &str,
+        index: u32,
+        max_flows: usize,
+    ) -> io::Result<Self> {
         let mut system = Self {
             v4: None,
             v6: None,
@@ -179,7 +186,7 @@ impl System {
                 pair,
                 addr,
                 listener,
-                table: Arc::new(Mutex::new(Table::new())),
+                table: Arc::new(Mutex::new(Table::new(max_flows))),
             };
             if pair.local.is_ipv4() {
                 system.v4 = Some(family);
@@ -226,7 +233,11 @@ impl System {
         Some((f.addr, SocketAddr::new(f.pair.peer, port)))
     }
     pub fn receive(&self, len: usize, mtu: usize) {
-        self.diagnostics.receive(len, mtu);
+        self.diagnostics.receive(len, Some(mtu));
+    }
+    #[cfg(target_os = "linux")]
+    pub fn receive_gso(&self, len: usize) {
+        self.diagnostics.receive(len, None);
     }
     pub fn sent(&self) {
         self.sent_many(1);
@@ -239,7 +250,19 @@ impl System {
         Action::Drop
     }
     pub fn translate(&self, bytes: &mut [u8]) -> Action {
-        let segment = match Frame::parse(bytes) {
+        let frame = Frame::parse(bytes);
+        self.translate_frame(bytes, frame)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn translate_gso(&self, bytes: &mut [u8], partial_start: Option<usize>) -> Action {
+        let mode = partial_start.map_or(packet::TcpChecksum::Full, packet::TcpChecksum::Partial);
+        let frame = Frame::parse_tcp(bytes, mode);
+        self.translate_frame(bytes, frame)
+    }
+
+    fn translate_frame(&self, bytes: &mut [u8], frame: Frame) -> Action {
+        let segment = match frame {
             Frame::Tcp(segment) => segment,
             Frame::Udp => return Action::Udp,
             Frame::Drop(reason) => return self.discard(reason),

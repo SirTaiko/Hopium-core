@@ -61,6 +61,25 @@ impl AsyncWrite for Meter {
         }
         r
     }
+    #[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let r = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
+        if let Poll::Ready(Ok(n)) = r {
+            self.totals.sent(n);
+            self.session.sent(n);
+        }
+        r
+    }
+
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_flush(cx)
     }

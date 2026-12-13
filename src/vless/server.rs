@@ -43,13 +43,8 @@ pub(crate) async fn serve(
             return Ok(());
         }
     };
-    let users = inbound
-        .users
-        .iter()
-        .map(|u| super::parse_uuid(&u.uuid))
-        .collect::<io::Result<Vec<_>>>()?;
     let (user, destination) = timeout(DEADLINE, async {
-        let user = super::authenticate(&mut tls, &users).await?;
+        let user = super::authenticate(&mut tls, &inbound.vless_users).await?;
         let n = tls.read_u8().await? as usize;
         let mut addons = vec![0; n];
         tls.read_exact(&mut addons).await?;
@@ -68,6 +63,9 @@ pub(crate) async fn serve(
     })
     .await??;
     if let Some(dst) = destination {
+        // The small VLESS response may still be unacknowledged when the
+        // destination's TLS handshake arrives. Avoid waiting for a delayed ACK.
+        tls.set_nodelay(true)?;
         let mut payload = crate::sniff::TcpSource::new(async {
             super::respond(&mut tls).await?;
             Ok(VisionStream::new(Carrier(tls), user, DEFAULT_VISION_SEED))
@@ -75,7 +73,11 @@ pub(crate) async fn serve(
         let flow = shared
             .flow_with(&inbound.tag, &dst, "tcp", None, peer, &mut payload)
             .await?;
-        let outgoing = flow.open_tcp().await?;
+        // Vision can deliver the inner TLS change-cipher-spec and Finished
+        // in separate writes. The destination needs both before replying.
+        let outgoing = flow
+            .open_tcp_with_direct_setup(|tcp| tcp.set_nodelay(true))
+            .await?;
         return flow.relay(payload.replay().await?, outgoing).await;
     }
     super::respond(&mut tls).await?;
@@ -87,7 +89,7 @@ pub(crate) async fn serve(
     let (session_id, mut dst, initial) =
         first.ok_or_else(|| super::invalid("missing initial XUDP datagram"))?;
     let (send, recv) = mpsc::channel(4);
-    send.send((dst.clone(), initial))
+    send.send((dst.clone(), initial.into()))
         .await
         .map_err(|_| io::ErrorKind::BrokenPipe)?;
     let (back, mut result) = mpsc::channel::<Packet>(4);
@@ -96,7 +98,7 @@ pub(crate) async fn serve(
         while let Some((_, target, data)) = read_frame(&mut r, Some((session_id, &dst))).await? {
             idle.record_packet();
             dst = target;
-            send.send((dst.clone(), data))
+            send.send((dst.clone(), data.into()))
                 .await
                 .map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
@@ -194,7 +196,27 @@ impl AsyncWrite for Carrier {
         Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
+#[cfg(target_os = "linux")]
+pub(crate) fn raw_read(stream: &mut dyn crate::engine::IoStream) -> xray_proxy::vless::RawRead<'_> {
+    use xray_proxy::vless::RawRead;
+    let Some(replay) = (stream as &mut dyn std::any::Any)
+        .downcast_mut::<crate::sniff::Replay<VisionStream<Carrier>>>()
+    else {
+        return RawRead::Never;
+    };
+    replay
+        .drained_mut()
+        .map_or(RawRead::NotYet, VisionStream::raw_read)
+}
+
 impl VisionStreamIo for Carrier {
+    #[cfg(target_os = "linux")]
+    fn raw_read_direct(&mut self) -> xray_proxy::vless::RawRead<'_> {
+        use xray_proxy::vless::RawRead;
+        self.0
+            .direct_reader()
+            .map_or(RawRead::Never, RawRead::Socket)
+    }
     fn poll_read_direct(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

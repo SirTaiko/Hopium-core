@@ -1,10 +1,11 @@
+use crate::send_window::{SINGLE_STREAM_WINDOW, SendWindow};
 use bytes::Bytes;
 use quinn::{Connection, Endpoint, RecvStream, SendStream, crypto::rustls::QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-use std::{io, net::SocketAddr, sync::Arc};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::{
-    sync::{Mutex, mpsc},
+    sync::{Mutex, mpsc, watch},
     task::{JoinHandle, JoinSet},
 };
 
@@ -117,7 +118,37 @@ pub struct Server {
 
 impl Server {
     pub fn bind(addr: SocketAddr, config: ServerConfig) -> io::Result<Self> {
+        Self::bind_with_peer_limit(addr, config, watch::channel(32).1)
+    }
+
+    /// Limit simultaneous QUIC peers, including handshakes. Lowering the
+    /// limit only affects new peers, leaving established sessions intact.
+    pub fn bind_with_peer_limit(
+        addr: SocketAddr,
+        config: ServerConfig,
+        limit: watch::Receiver<usize>,
+    ) -> io::Result<Self> {
+        #[cfg(not(target_os = "linux"))]
         let endpoint = Endpoint::server(config.crypto.clone(), addr)?;
+        #[cfg(target_os = "linux")]
+        let endpoint = {
+            let socket = std::net::UdpSocket::bind(addr)?;
+            let runtime = quinn::default_runtime()
+                .ok_or_else(|| io::Error::other("no async runtime found"))?;
+            let sock = socket2::SockRef::from(&socket);
+            // Leave room for several back-to-back UDP/GSO bursts. Linux can
+            // cap the request at rmem_max and doubles it for bookkeeping.
+            const BUFFER: usize = 256 * 1024;
+            if sock.recv_buffer_size().is_ok_and(|size| size < BUFFER) {
+                let _ = sock.set_recv_buffer_size(BUFFER);
+            }
+            Endpoint::new(
+                Default::default(),
+                Some(config.crypto.clone()),
+                socket,
+                runtime,
+            )?
+        };
         let (sender, receiver) = mpsc::channel(64);
         let incoming = endpoint.clone();
         let driver = tokio::spawn(async move {
@@ -126,7 +157,7 @@ impl Server {
                 tokio::select! {
                     conn = incoming.accept() => {
                         let Some(conn) = conn else { break };
-                        if peers.len() >= 32 { conn.refuse(); continue; }
+                        if peers.len() >= *limit.borrow() { conn.refuse(); continue; }
                         let sender = sender.clone();
                         let config = config.clone();
                         peers.spawn(async move {
@@ -179,6 +210,15 @@ async fn serve_peer(
     // The H3 connection owns control streams. Keep it alive while the raw proxy streams
     // are active and let only one consumer accept bidirectional streams at any instant.
     let _h3 = deadline(authorize(&conn, &config, &rate)).await?;
+    // Bound the retransmission queue for a single short-RTT stream only.
+    // Once there is contention or the path slows, keep the full budget.
+    let adaptive =
+        cfg!(target_os = "linux") && matches!(rate.control(), crate::CongestionControl::Bbr(_));
+    let mut budget = SendWindow::new(adaptive, conn.rtt());
+    if budget.compact() {
+        tracing::debug!("Hysteria2 compact send window");
+        conn.set_send_window(SINGLE_STREAM_WINDOW);
+    }
     let router = Router::new(conn.clone());
     let mut tasks = JoinSet::new();
     tasks.spawn({
@@ -193,11 +233,23 @@ async fn serve_peer(
             streams = conn.accept_bi() => {
                 let (send, recv) = streams.map_err(io::Error::other)?;
                 if tasks.len() > 64 { continue; }
+                if budget.compact() && budget.opened(conn.rtt(), send.stopped()) {
+                    conn.set_send_window(crate::CONNECTION_SEND_WINDOW);
+                    tracing::debug!("Hysteria2 full send window on new stream");
+                }
                 let sender = sender.clone();
                 tasks.spawn(deadline(async move {
                     let request = tcp_request(send, recv).await?;
                     sender.send(Request::Tcp(request)).await.map_err(|_| invalid("Hysteria2 server closed"))
                 }));
+            }
+            // A long-running stream can migrate without opening a new stream.
+            // Recheck only while there is an outstanding writer.
+            _ = async { tokio::time::sleep(Duration::from_secs(1)).await }, if budget.writing() => {
+                if budget.refresh(conn.rtt()) {
+                    conn.set_send_window(crate::CONNECTION_SEND_WINDOW);
+                    tracing::debug!("Hysteria2 full send window on RTT change");
+                }
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
         }

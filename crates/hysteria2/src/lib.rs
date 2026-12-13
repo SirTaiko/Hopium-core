@@ -3,6 +3,11 @@
 mod bbr;
 mod client;
 mod congestion;
+#[cfg(target_os = "linux")]
+mod relay;
+#[cfg(any(feature = "server", target_os = "linux"))]
+mod send_window;
+#[cfg(feature = "server")]
 mod server;
 mod udp;
 mod wire;
@@ -10,6 +15,7 @@ mod wire;
 pub use bbr::Profile as BbrProfile;
 pub use client::{Client, ClientConfig};
 pub use congestion::CongestionControl;
+#[cfg(feature = "server")]
 pub use server::{Request, Server, ServerConfig, TcpRequest};
 pub use udp::UdpSession;
 

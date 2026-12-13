@@ -304,12 +304,18 @@ async def denied(local_port, sink):
 
 
 async def traffic(local_port, clear, encrypted, udp, tls_client):
-    for dst, wrapped in ((clear, False), (encrypted, True)):
+    # A short first TLS write fits in a single record and can trigger Vision
+    # Direct earlier than a multi-record bulk transfer. Exercise both on fresh TCP.
+    bulk = bytes(range(251)) * 623
+    for dst, wrapped, data in (
+        (clear, False, bulk),
+        (encrypted, True, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+        (encrypted, True, bulk),
+    ):
         r, w, _ = await socks(local_port, 1, dst)
         try:
             if wrapped:
                 await w.start_tls(tls_client, server_hostname="localhost")
-            data = bytes(range(251)) * 623
             w.write(data)
             await w.drain()
             assert await r.readexactly(len(data)) == data

@@ -1,0 +1,242 @@
+stage,case,result,details
+Целостность и очистка,batch44-alt,ok,Прогревов с SHA-256 — 12. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,batch44-alt2,ok,Прогревов с SHA-256 — 8. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,batch44-reverse,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,batch44-rx,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,batch44-server,ok,Прогревов с SHA-256 — 16. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,batch44-stat,ok,Прогревов с SHA-256 — 4. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,batch44-tun,ok,Прогревов с SHA-256 — 12. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,caller-owned,ok,Прогревов с SHA-256 — 2. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-alt,ok,Прогревов с SHA-256 — 12. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-alt-reverse,ok,Прогревов с SHA-256 — 12. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-down,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-pair,ok,Прогревов с SHA-256 — 60. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-pair-reverse,ok,Прогревов с SHA-256 — 16. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-pair-tun,ok,Прогревов с SHA-256 — 16. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-stat,ok,Прогревов с SHA-256 — 4. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-system,ok,Прогревов с SHA-256 — 8. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-system-reverse,ok,Прогревов с SHA-256 — 8. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,client44-up,ok,Прогревов с SHA-256 — 16. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,clients-socks,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,clients-system,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,counts,ok,Прогревов с SHA-256 — 4. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,final-socks,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,final-system,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,line-alt,ok,Прогревов с SHA-256 — 8. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,line-rx,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,line-tun,ok,Прогревов с SHA-256 — 12. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,owned-alt,ok,Прогревов с SHA-256 — 8. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,owned-rx,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,perf-base-server,ok,Прогревов с SHA-256 — 2. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,perf-tachyon,ok,Прогревов с SHA-256 — 2. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,poll-alt,ok,Прогревов с SHA-256 — 8. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,poll-rx,ok,Прогревов с SHA-256 — 24. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,poll-tun,ok,Прогревов с SHA-256 — 8. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,returns,ok,Прогревов с SHA-256 — 4. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,returns-44,ok,Прогревов с SHA-256 — 4. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,returns-file,ok,Прогревов с SHA-256 — 4. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,udp,ok,Прогревов с SHA-256 — 12. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,udp-reverse,ok,Прогревов с SHA-256 — 12. Хеши ядер и сеть VM104/107 сверены.
+Целостность и очистка,wan,ok,Прогревов с SHA-256 — 12. Хеши ядер и сеть VM104/107 сверены.
+Сборка,build-batch44-client,ok,
+Сборка,build-batch44-server,ok,
+Сборка,build-client44-client,ok,
+Сборка,build-client44-server,ok,
+Сборка,build-full,ok,
+Сборка,build-line-client,ok,
+Сборка,build-owned-client,ok,
+Сборка,build-poll-client,ok,
+unit-client44,bbr::sampler::history::tests::batches_compact_and_retire_individual_packets,ok,
+unit-client44,bbr::sampler::history::tests::packet_63_retires_without_touching_the_next_run,ok,
+unit-client44,bbr::tests::sing_quic_reference_trace,ok,
+unit-client44,congestion::startup::tests::a_single_ack_or_a_slow_path_cannot_raise_the_window,ok,
+unit-client44,congestion::startup::tests::a_stall_between_the_halves_invalidates_the_fast_estimate,ok,
+unit-client44,bbr::sampler::history::tests::unresolved_first_packet_cannot_pin_retired_runs,ok,
+unit-client44,congestion::startup::tests::ack_compression_cannot_exceed_the_rate_of_transmission,ok,
+unit-client44,congestion::startup::tests::only_a_dense_flight_of_full_size_packets_is_eligible,ok,
+unit-client44,congestion::tests::loss_ecn_or_path_change_cancels_the_sample,ok,
+unit-client44,congestion::tests::pacing_is_independent_of_window_and_compensates_observed_packet_loss,ok,
+unit-client44,congestion::tests::unconfirmed_upload_estimate_does_not_survive_congestion_or_migration,ok,
+unit-client44,congestion::tests::upload_start_is_not_active_for_listeners_or_explicit_rates,ok,
+unit-client44,relay::tests::closing_the_peer_after_a_partial_write_reports_an_error,ok,
+unit-client44,relay::tests::empty_batch_is_a_noop_but_data_reports_a_closed_peer,ok,
+unit-client44,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+unit-client44,send_window::tests::an_active_stream_recovers_the_full_window_when_rtt_increases,ok,
+unit-client44,relay::tests::full_batch_resumes_after_partial_writes_without_losing_bytes,ok,
+unit-client44,send_window::tests::http3_lifetime_is_independent_of_the_monitor,ok,
+unit-client44,send_window::tests::only_a_single_low_latency_sender_uses_the_compact_window,ok,
+unit-client44,send_window::tests::sequential_streams_can_reuse_a_budget_after_ack,ok,
+unit-client44,udp::tests::receive_queue_accepts_small_bursts_and_limits_large_packets,ok,
+unit-client44,udp::tests::rejects_truncated_and_impossible_datagrams,ok,
+unit-client44,udp::tests::reorder_duplicates_and_conflicting_destination,ok,
+unit-client44,udp::tests::unfragmented_payload_keeps_the_quic_buffer,ok,
+unit-client44,bbr::sampler::history::tests::one_missing_ack_after_a_large_transfer,ok,
+unit-client44,bbr::sampler::history::tests::exact_samples_after_gaps_reordering_and_eviction,ok,
+unit-debug,bbr::sampler::history::tests::batches_compact_and_retire_individual_packets,ok,
+unit-debug,bbr::sampler::history::tests::packet_63_retires_without_touching_the_next_run,ok,
+unit-debug,bbr::tests::sing_quic_reference_trace,ok,
+unit-debug,congestion::startup::tests::a_single_ack_or_a_slow_path_cannot_raise_the_window,ok,
+unit-debug,congestion::startup::tests::a_stall_between_the_halves_invalidates_the_fast_estimate,ok,
+unit-debug,congestion::startup::tests::ack_compression_cannot_exceed_the_rate_of_transmission,ok,
+unit-debug,congestion::startup::tests::only_a_dense_flight_of_full_size_packets_is_eligible,ok,
+unit-debug,congestion::tests::loss_ecn_or_path_change_cancels_the_sample,ok,
+unit-debug,congestion::tests::pacing_is_independent_of_window_and_compensates_observed_packet_loss,ok,
+unit-debug,congestion::tests::unconfirmed_upload_estimate_does_not_survive_congestion_or_migration,ok,
+unit-debug,congestion::tests::upload_start_is_not_active_for_listeners_or_explicit_rates,ok,
+unit-debug,relay::tests::closing_the_peer_after_a_partial_write_reports_an_error,ok,
+unit-debug,relay::tests::empty_batch_is_a_noop_but_data_reports_a_closed_peer,ok,
+unit-debug,relay::tests::full_batch_resumes_after_partial_writes_without_losing_bytes,ok,
+unit-debug,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+unit-debug,send_window::tests::an_active_stream_recovers_the_full_window_when_rtt_increases,ok,
+unit-debug,send_window::tests::http3_lifetime_is_independent_of_the_monitor,ok,
+unit-debug,send_window::tests::only_a_single_low_latency_sender_uses_the_compact_window,ok,
+unit-debug,send_window::tests::sequential_streams_can_reuse_a_budget_after_ack,ok,
+unit-debug,udp::tests::receive_queue_accepts_small_bursts_and_limits_large_packets,ok,
+unit-debug,udp::tests::rejects_truncated_and_impossible_datagrams,ok,
+unit-debug,udp::tests::reorder_duplicates_and_conflicting_destination,ok,
+unit-debug,udp::tests::unfragmented_payload_keeps_the_quic_buffer,ok,
+unit-debug,bbr::sampler::history::tests::unresolved_first_packet_cannot_pin_retired_runs,ok,
+unit-debug,bbr::sampler::history::tests::one_missing_ack_after_a_large_transfer,ok,
+unit-debug,bbr::sampler::history::tests::exact_samples_after_gaps_reordering_and_eviction,ok,
+size-batch44,relay::record_write_batch_layout,ok,blocks=44 chunk_bytes=1408 write_future_bytes=784
+size-batch44,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+size-line,relay::record_write_batch_layout,ok,blocks=44 chunk_bytes=1408 write_future_bytes=32
+size-line,relay::tests::empty_batch_is_a_noop_but_data_reports_a_closed_peer,ok,
+size-line,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+size-line,relay::tests::full_batch_resumes_after_partial_writes_without_losing_bytes,ok,
+size-poll,relay::record_write_batch_layout,ok,blocks=44 chunk_bytes=1408 write_future_bytes=80
+size-poll,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+size-relay,relay::record_write_batch_layout,ok,blocks=32 chunk_bytes=1024 write_future_bytes=592
+size-relay,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+Linux · mvpn_core · src/lib.rs,datagram::tests::small_bursts_leave_large_replies_bounded,ok,
+Linux · mvpn_core · src/lib.rs,datagram::tests::activity_postpones_the_existing_timer_then_real_inactivity_expires,ok,
+Linux · mvpn_core · src/lib.rs,datagram::tests::direct_udp_reuse_preserves_queued_packets_and_lengths,ok,
+Linux · mvpn_core · src/lib.rs,dns::fakeip::tests::missing_mismatched_truncated_or_foreign_store_fails_closed,ok,
+Linux · mvpn_core · src/lib.rs,dns::fakeip::tests::previous_native_schema_preserves_old_bindings_and_quarantine_has_priority,ok,
+Linux · mvpn_core · src/lib.rs,dns::tests::domain_roles_cache_context_and_failed_detour,ok,
+Linux · mvpn_core · src/lib.rs,dns::fakeip::tests::automatic_reserves_fill_in_order_without_rebinding_or_restarting,ok,
+Linux · mvpn_core · src/lib.rs,dns::tests::fakeip_survives_reload_without_reassigning_live_addresses,ok,
+Linux · mvpn_core · src/lib.rs,dns::tests::logical_inversion_and_regex_route_to_explicit_system_dns,ok,
+Linux · mvpn_core · src/lib.rs,dns::fakeip::tests::checkpoint_loss_blocks_existing_readers_and_busy_commit_is_recoverable,ok,
+Linux · mvpn_core · src/lib.rs,dns::fakeip::tests::full_pool_remains_injective_across_concurrent_writers_and_rotation,ok,
+Linux · mvpn_core · src/lib.rs,engine::reloading_profile_wakes_waiters_and_counts_existing_slots,ok,
+Linux · mvpn_core · src/lib.rs,ruleset::srs::tests::original_compiler_and_matcher_agree_on_range_edges,ignored,
+Linux · mvpn_core · src/lib.rs,system_stack::packet::tests::both_encodings_of_zero_verify_without_accepting_other_values,ok,
+Linux · mvpn_core · src/lib.rs,system_stack::packet::tests::checksums_and_options_survive_tuple_rewrite,ok,
+Linux · mvpn_core · src/lib.rs,system_stack::packet::tests::gso_checks_seed_and_transport_offset_before_nat,ok,
+Linux · mvpn_core · src/lib.rs,system_stack::packet::tests::rejects_bad_checksums_fragments_and_inconsistent_lengths,ok,
+Linux · mvpn_core · src/lib.rs,system_stack::table::tests::reuse_quarantine_and_timeouts,ok,
+Linux · mvpn_core · src/lib.rs,system_stack::tests::chooses_only_an_unassigned_unicast_peer_in_the_same_prefix,ok,
+Linux · mvpn_core · src/lib.rs,tun::gro::tests::gso_survives_translation_and_mtu_decrease,ok,
+Linux · mvpn_core · src/lib.rs,tun::gro::tests::offload_rejects_bad_metadata_and_preserves_wire_checksums,ok,
+Linux · mvpn_core · src/lib.rs,tun::gro::tests::partial_udp_maps_checksum_zero_to_all_ones,ok,
+Linux · mvpn_core · src/lib.rs,tun::gro::tests::single_segment_and_mtu_fallback_complete_partial_sums,ok,
+Linux · mvpn_core · src/lib.rs,tun::tests::bounded_queues_expire_from_first_fragment_without_refresh,ok,
+Linux · mvpn_core · src/lib.rs,tun::tests::overlaps_poison_one_id_atomic_packets_bypass_that_state,ok,
+Linux · mvpn_core · src/lib.rs,tun::tests::reverse_order_reassembly_at_ip_limits_and_empty_udp,ok,
+Linux · mvpn_core · src/lib.rs,tun::tests::udp_ptb_admits_only_recent_matching_wire_quote_and_valid_mtu,ok,
+Linux · mvpn_core · src/lib.rs,tun::tests::validates_copied_v4_options_and_v6_extension_chain,ok,
+Linux · mvpn_core · src/lib.rs,dns::tests::dot_and_both_doh_versions_verify_tls_and_send_payloads,ok,
+Linux · mvpn_core · src/lib.rs,engine::profile_tests::generated_profiles_select_dns_exit_and_mode_with_both_ip_strategies,ok,
+Linux · mvpn_core · src/lib.rs,dns::transport::tests::physical_dns_reuses_fallback_and_recovers_when_tcp_stops,ok,
+Linux · tests/bootstrap.rs,dns_transport_and_outbound_cycles_are_rejected_before_io,ok,
+Linux · tests/bootstrap.rs,named_peer_and_dns_use_the_selected_bootstrap_and_refresh_expired_answers,ok,
+Linux · tests/cli_control.rs,desktop_api_authenticates_and_applies_mode_and_staged_revision,ok,
+Linux · tests/dns_route.rs,fakeip_reverse_and_named_resolve_feed_the_cidr_route,ok,
+Linux · tests/dns_sing_box.rs,native_udp_and_tcp_dns_against_sing_box,ignored,
+Linux · tests/lifecycle.rs,check_rejects_special_and_oversized_dns_ca_files,ok,
+Linux · tests/lifecycle.rs,failed_start_releases_earlier_listeners,ok,
+Linux · tests/lifecycle.rs,invalid_config_paths_and_redaction,ok,
+Linux · tests/lifecycle.rs,atomic_controls_and_traffic_after_close,ok,
+Linux · tests/lifecycle.rs,reload_selector_preserve_interrupt_and_stale_revisions,ok,
+Linux · tests/lifecycle.rs,direct_large_transfer_preserves_half_close_and_counts_payload,ok,
+Linux · tests/lifecycle.rs,urltest_uses_measured_member_and_forwards_payload,ok,
+Linux · tests/lifecycle.rs,hysteria2_download_preserves_sniffed_bytes_half_close_and_counts,ok,
+Linux · tests/split_route.rs,invalid_srs_and_references_are_rejected_offline,ok,
+Linux · tests/split_route.rs,sniff_at_matching_action_replays_all_http_bytes_and_respects_rule_order,ok,
+Linux · tests/split_route.rs,new_rule_set_cannot_use_an_old_selector_member,ok,
+Linux · tests/split_route.rs,superseded_rule_set_preparations_cancel_io_and_leave_no_cache,ok,
+Linux · tests/split_route.rs,remote_srs_uses_its_detour_and_keeps_last_verified_data_across_restarts,ok,
+Linux · tests/vless_framing.rs,request_is_authenticated_before_any_destination_is_read,ok,
+Linux · tests/vless_framing.rs,client_can_send_before_a_fragmented_response_and_half_close,ok,
+Linux · tests/vless_framing.rs,xudp_amount_is_bounded_and_empty_reply_is_preserved,ok,
+Linux · tests/vless_framing.rs,udp_preserves_empty_and_large_datagrams_and_rejects_overflow,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,bbr::sampler::history::tests::batches_compact_and_retire_individual_packets,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,bbr::sampler::history::tests::packet_63_retires_without_touching_the_next_run,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,bbr::sampler::history::tests::unresolved_first_packet_cannot_pin_retired_runs,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,bbr::tests::sing_quic_reference_trace,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,congestion::startup::tests::a_single_ack_or_a_slow_path_cannot_raise_the_window,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,congestion::startup::tests::a_stall_between_the_halves_invalidates_the_fast_estimate,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,congestion::startup::tests::ack_compression_cannot_exceed_the_rate_of_transmission,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,congestion::startup::tests::only_a_dense_flight_of_full_size_packets_is_eligible,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,congestion::tests::loss_ecn_or_path_change_cancels_the_sample,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,congestion::tests::pacing_is_independent_of_window_and_compensates_observed_packet_loss,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,congestion::tests::unconfirmed_upload_estimate_does_not_survive_congestion_or_migration,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,congestion::tests::upload_start_is_not_active_for_listeners_or_explicit_rates,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,relay::tests::closing_the_peer_after_a_partial_write_reports_an_error,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,relay::tests::empty_batch_is_a_noop_but_data_reports_a_closed_peer,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,relay::tests::partial_writes_advance_across_chunk_boundaries,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,relay::tests::full_batch_resumes_after_partial_writes_without_losing_bytes,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,send_window::tests::an_active_stream_recovers_the_full_window_when_rtt_increases,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,send_window::tests::only_a_single_low_latency_sender_uses_the_compact_window,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,send_window::tests::http3_lifetime_is_independent_of_the_monitor,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,udp::tests::receive_queue_accepts_small_bursts_and_limits_large_packets,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,send_window::tests::sequential_streams_can_reuse_a_budget_after_ack,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,udp::tests::rejects_truncated_and_impossible_datagrams,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,udp::tests::reorder_duplicates_and_conflicting_destination,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,udp::tests::unfragmented_payload_keeps_the_quic_buffer,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,bbr::sampler::history::tests::one_missing_ack_after_a_large_transfer,ok,
+Linux · mvpn_hysteria2 · src/lib.rs,bbr::sampler::history::tests::exact_samples_after_gaps_reordering_and_eviction,ok,
+Linux · tests/sing_box.rs,command_line_both_directions,ignored,
+Linux · tests/sing_box.rs,rust_client_sing_box_server,ignored,
+Linux · tests/sing_box.rs,sing_box_client_rust_server,ignored,
+Контроль исходников,clippy,ok,
+Контроль исходников,clippy-win,ok,
+Контроль исходников,fmt,ok,
+Контроль исходников,consumer,ok,
+Контроль исходников,git-diff,ok,
+Linux TUN,hot-client-1400,ok,Проверка изменения MTU на работающем устройстве
+Linux TUN,hot-client-1500,ok,Проверка изменения MTU на работающем устройстве
+Linux TUN,hot-server-1400,ok,Проверка изменения MTU на работающем устройстве
+Linux TUN,hot-server-1500,ok,Проверка изменения MTU на работающем устройстве
+Восстановление · loopback,pending A,ok,
+Восстановление · loopback,DNS rotation,ok,
+Восстановление · loopback,fresh TCP/UDP after abrupt peer restart in 8.01s,ok,
+Восстановление · loopback,previous SOCKS UDP_ASSOCIATE resumed; previous TCP terminated,ok,
+Восстановление · loopback,silent first DNS address,ok,
+Восстановление · netns,DNS and gateway change,ok,
+Восстановление · netns,350ms packet loss,ok,
+Восстановление · netns,fresh TCP/UDP after abrupt peer restart in 8.01s,ok,
+Восстановление · netns,previous SOCKS UDP_ASSOCIATE resumed; previous TCP terminated,ok,
+Восстановление · netns,silent first DNS address,ok,
+Linux TUN,Path MTU,ok,
+PMTU · UDP,IPv4,ok,"4097 байт, число попыток 1, тайм-аутов 0"
+PMTU · UDP,IPv4,ok,"15001 байт, число попыток 1, тайм-аутов 0"
+PMTU · UDP,IPv6,ok,"4097 байт, число попыток 2, тайм-аутов 1"
+PMTU · UDP,IPv6,ok,"15001 байт, число попыток 1, тайм-аутов 0"
+Сверка сети,network-udp,ok,
+Сверка сети,network,ok,
+perf · VM104,perf-base-server / beta-get-p1-1,ok,"269 записей не ниже 0,1%"
+perf · VM104,perf-base-server / rust-get-p1-1,ok,"196 записей не ниже 0,1%"
+perf · VM107,perf-base-server / beta-get-p1-1,ok,"155 записей не ниже 0,1%"
+perf · VM107,perf-base-server / rust-get-p1-1,ok,"182 записей не ниже 0,1%"
+perf · VM104,perf-tachyon / beta-get-p1-1,ok,"261 записей не ниже 0,1%"
+perf · VM104,perf-tachyon / rust-get-p1-1,ok,"241 записей не ниже 0,1%"
+perf · VM107,perf-tachyon / beta-get-p1-1,ok,"152 записей не ниже 0,1%"
+perf · VM107,perf-tachyon / rust-get-p1-1,ok,"160 записей не ниже 0,1%"
+Контроль платформ,Windows GNU,ok,Хеш бинарника предыдущей серии после сборки и проверок Linux
+Ход работ,Локальная очистка временного бинарника,наблюдение,"Неизвестное имя line-client в списке временных сборок. Проверены хеши, запуск возобновлён до сетевых тестов."
+Стек вызовов,rust-get-p1-1,ok,"perf record по PID на VM104, обработаны только символы и смещения"
+Стек вызовов,stable-get-p1-1,ok,"perf record по PID на VM104, обработаны только символы и смещения"
+returns,rust-get-p1-1,наблюдение,"В трассу попали 933720437 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns,rust-get-p1-2,наблюдение,"В трассу попали 909680118 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns,stable-get-p1-1,наблюдение,"В трассу попали 872520533 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns,stable-get-p1-2,наблюдение,"В трассу попали 710482052 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns-file,rust-get-p1-1,наблюдение,"В трассу попали 983477746 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns-file,rust-get-p1-2,наблюдение,"В трассу попали 944208175 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns-file,stable-get-p1-1,наблюдение,"В трассу попали 962028435 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns-file,stable-get-p1-2,наблюдение,"В трассу попали 959155828 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns-44,rust-get-p1-1,наблюдение,"В трассу попали 967352014 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns-44,rust-get-p1-2,наблюдение,"В трассу попали 956898385 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns-44,stable-get-p1-1,наблюдение,"В трассу попали 964714708 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."
+returns-44,stable-get-p1-2,наблюдение,"В трассу попали 987292818 байт writev из передачи 1 ГиБ. Сохранены размеры, при подсчёте частоты используется perf stat."

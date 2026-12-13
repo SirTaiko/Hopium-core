@@ -1,9 +1,12 @@
 //! Attribute a local socket to its executable. Cache the result on its admitted
 //! flow only; a reused port or PID must not inherit another flow's decision.
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+#[cfg(all(feature = "process", any(target_os = "linux", windows)))]
+use std::path::PathBuf;
+use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::Semaphore;
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "process"), allow(dead_code))]
 pub(crate) struct Peer {
     pub source: SocketAddr,
     pub destination: SocketAddr,
@@ -37,7 +40,7 @@ impl Owners {
         .flatten()
     }
 }
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(all(feature = "process", any(target_os = "linux", windows)))]
 fn lookup(peer: Peer) -> Option<String> {
     use netstat2::{
         AddressFamilyFlags as Af, ProtocolFlags as Proto, ProtocolSocketInfo as Socket,
@@ -95,11 +98,11 @@ fn lookup(peer: Peer) -> Option<String> {
     }
     name
 }
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "process", target_os = "linux"))]
 fn executable(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
-#[cfg(windows)]
+#[cfg(all(feature = "process", windows))]
 fn executable(pid: u32) -> Option<PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::{
@@ -123,7 +126,7 @@ fn executable(pid: u32) -> Option<PathBuf> {
     };
     success.then(|| PathBuf::from(OsString::from_wide(&path[..len as usize])))
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(all(feature = "process", any(windows, target_os = "linux"))))]
 fn lookup(_: Peer) -> Option<String> {
     None
 }

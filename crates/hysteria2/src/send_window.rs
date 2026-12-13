@@ -1,0 +1,210 @@
+//! Only limit locally queued stream data. Flow control and CWND stay independent.
+use futures_util::{FutureExt, future::BoxFuture};
+use std::{future::Future, time::Duration};
+
+// 2 MiB covers over 8 Gbit/s at 2 ms. Use the full budget on slower paths.
+const SHORT_RTT: Duration = Duration::from_millis(2);
+pub(super) const SINGLE_STREAM_WINDOW: u64 = 2 * 1024 * 1024;
+
+/// Once a path slows down or a second stream overlaps an outstanding
+/// sender, keep the full budget until the connection closes.
+pub(super) enum SendWindow {
+    Full,
+    Idle,
+    Writing(BoxFuture<'static, ()>),
+}
+
+impl SendWindow {
+    pub(super) fn new(adaptive: bool, rtt: Duration) -> Self {
+        if adaptive && rtt < SHORT_RTT {
+            Self::Idle
+        } else {
+            Self::Full
+        }
+    }
+
+    pub(super) fn compact(&self) -> bool {
+        !matches!(self, Self::Full)
+    }
+
+    pub(super) fn writing(&self) -> bool {
+        matches!(self, Self::Writing(_))
+    }
+
+    pub(super) fn opened<F: Future + Send + 'static>(&mut self, rtt: Duration, stopped: F) -> bool {
+        if !self.compact() {
+            return false;
+        }
+        if self.refresh(rtt) {
+            return true;
+        }
+        if self.writing() {
+            *self = Self::Full;
+            return true;
+        }
+        // stopped() waits for the FIN and stream data to be acknowledged,
+        // or for the peer to stop the sender. Never wait here on the caller.
+        *self = Self::Writing(stopped.map(drop).boxed());
+        false
+    }
+
+    pub(super) fn refresh(&mut self, rtt: Duration) -> bool {
+        if self.compact() && rtt >= SHORT_RTT {
+            *self = Self::Full;
+            return true;
+        }
+        if let Self::Writing(stopped) = self
+            && stopped.as_mut().now_or_never().is_some()
+        {
+            *self = Self::Idle;
+        }
+        false
+    }
+}
+
+// End both tasks when HTTP/3 closes. If the window has already grown,
+// continue polling the same HTTP/3 driver for the rest of the session.
+#[cfg(target_os = "linux")]
+pub(super) async fn drive(closed: impl Future, monitor: impl Future<Output = ()>) {
+    tokio::pin!(closed);
+    tokio::select! {
+        _ = &mut closed => {}
+        _ = monitor => { closed.await; }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod upload {
+    use super::{SINGLE_STREAM_WINDOW, SendWindow};
+    use crate::{CONNECTION_SEND_WINDOW, CongestionControl};
+    use quinn::{Connection, SendStream};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+    use tokio::sync::Notify;
+
+    pub(crate) struct Upload {
+        conn: Connection,
+        window: Mutex<SendWindow>,
+        active: Notify,
+    }
+
+    impl Upload {
+        pub(crate) fn new(conn: &Connection, control: CongestionControl) -> Option<Arc<Self>> {
+            let window = SendWindow::new(matches!(control, CongestionControl::Bbr(_)), conn.rtt());
+            if !window.compact() {
+                return None;
+            }
+            conn.set_send_window(SINGLE_STREAM_WINDOW);
+            Some(Arc::new(Self {
+                conn: conn.clone(),
+                window: Mutex::new(window),
+                active: Notify::new(),
+            }))
+        }
+
+        pub(crate) fn opened(&self, send: &SendStream) {
+            let mut window = self.window.lock().unwrap();
+            if !window.compact() {
+                return;
+            }
+            let idle = !window.writing();
+            if window.opened(self.conn.rtt(), send.stopped()) {
+                self.conn.set_send_window(CONNECTION_SEND_WINDOW);
+            }
+            if idle {
+                self.active.notify_one();
+            }
+        }
+
+        // Driven by the existing HTTP/3 task. No periodic wakeups while idle.
+        pub(crate) async fn monitor(&self) {
+            loop {
+                self.active.notified().await;
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let mut window = self.window.lock().unwrap();
+                    if window.refresh(self.conn.rtt()) {
+                        self.conn.set_send_window(CONNECTION_SEND_WINDOW);
+                    }
+                    if !window.compact() {
+                        return;
+                    }
+                    if !window.writing() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use upload::Upload;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::{pending, ready};
+
+    #[test]
+    fn only_a_single_low_latency_sender_uses_the_compact_window() {
+        let local = Duration::from_micros(400);
+        assert!(!SendWindow::new(false, local).compact());
+        assert!(!SendWindow::new(true, SHORT_RTT).compact());
+        let mut sequential = SendWindow::new(true, local);
+        assert!(sequential.compact());
+        assert!(!sequential.opened(local, ready(())));
+        assert!(!sequential.opened(local, ready(())));
+        assert!(!sequential.refresh(local));
+        assert!(!sequential.writing());
+        assert!(sequential.compact());
+
+        let mut parallel = SendWindow::new(true, local);
+        assert!(!parallel.opened(local, pending::<()>()));
+        assert!(!parallel.refresh(local));
+        assert!(parallel.writing());
+        assert!(parallel.opened(local, pending::<()>()));
+        assert!(!parallel.writing());
+        assert!(!parallel.opened(local, pending::<()>()));
+        assert!(!parallel.compact());
+    }
+
+    #[test]
+    fn an_active_stream_recovers_the_full_window_when_rtt_increases() {
+        let local = Duration::from_micros(500);
+        let mut w = SendWindow::new(true, local);
+        assert!(!w.opened(local, pending::<()>()));
+        assert!(w.refresh(Duration::from_millis(170)));
+        assert!(!w.writing());
+        assert!(!w.refresh(local));
+        assert!(!w.compact());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn http3_lifetime_is_independent_of_the_monitor() {
+        assert!(drive(ready(()), pending()).now_or_never().is_some());
+        let (close, idle) = tokio::sync::oneshot::channel::<()>();
+        let task = drive(idle, ready(()));
+        tokio::pin!(task);
+        assert!(task.as_mut().now_or_never().is_none());
+        close.send(()).unwrap();
+        assert!(task.as_mut().now_or_never().is_some());
+    }
+
+    #[tokio::test]
+    async fn sequential_streams_can_reuse_a_budget_after_ack() {
+        let local = SHORT_RTT - Duration::from_nanos(1);
+        let mut w = SendWindow::new(true, local);
+        let (ack, done) = tokio::sync::oneshot::channel::<()>();
+        assert!(!w.opened(local, done));
+        assert!(!w.refresh(local));
+        ack.send(()).unwrap();
+        assert!(!w.opened(local, ready(())));
+        assert!(w.compact());
+        assert!(w.opened(SHORT_RTT, pending::<()>()));
+        assert!(!w.compact());
+    }
+}

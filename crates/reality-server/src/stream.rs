@@ -20,6 +20,11 @@ pub struct Session {
     closing: bool,
 }
 impl Session {
+    /// Control Nagle's algorithm on the authenticated TCP connection.
+    pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        self.socket.set_nodelay(nodelay)
+    }
+
     pub(crate) fn new(socket: TcpStream, tls: ServerConnection) -> Self {
         Self {
             socket,
@@ -91,6 +96,14 @@ impl Session {
         self.offset = 0;
         Poll::Ready(Ok(()))
     }
+    /// Borrow the socket only at a drained record boundary after Vision
+    /// has switched its read direction to Direct.
+    #[cfg(target_os = "linux")]
+    pub fn direct_reader(&self) -> Option<&TcpStream> {
+        (self.filled == 0 && !self.tls.is_handshaking() && self.tls.wants_read())
+            .then_some(&self.socket)
+    }
+
     pub fn raw_read(
         &mut self,
         cx: &mut Context<'_>,

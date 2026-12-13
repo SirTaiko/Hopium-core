@@ -1,0 +1,244 @@
+//! Ordered QUIC reads for Linux TCP relays. Keep at most one batch in flight.
+use super::Stream;
+use bytes::{Bytes, BytesMut};
+use std::io::{self, IoSlice};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+// Match the maximum Linux GSO train on downloads. The inbound relay
+// reads a smaller batch since the destination socket can exert backpressure.
+const DOWNLOAD_CHUNKS: usize = 44;
+const UPLOAD_CHUNKS: usize = 32;
+const MAX_CHUNKS: usize = DOWNLOAD_CHUNKS;
+const _: () = assert!(UPLOAD_CHUNKS <= MAX_CHUNKS);
+
+// An already-readable TCP socket can occupy the QUIC sender before other
+// streams have sent their first response. Share the start of a download,
+// then leave long transfers to Tokio's normal scheduling.
+#[cfg(feature = "server")]
+struct DownloadStart {
+    remaining: usize,
+    since_yield: usize,
+}
+
+#[cfg(feature = "server")]
+impl DownloadStart {
+    fn new(inbound: bool) -> Self {
+        Self {
+            remaining: if inbound { 2 * 1024 * 1024 } else { 0 },
+            since_yield: 0,
+        }
+    }
+
+    fn should_yield(&mut self, written: usize) -> bool {
+        if self.remaining == 0 {
+            return false;
+        }
+        self.since_yield += written;
+        if self.since_yield < 256 * 1024 {
+            return false;
+        }
+        self.remaining = self.remaining.saturating_sub(self.since_yield);
+        self.since_yield = 0;
+        true
+    }
+}
+
+impl Stream {
+    /// Relay a connected TCP socket while keeping the QUIC session alive.
+    /// The callbacks count bytes accepted by QUIC and read from QUIC, respectively.
+    pub async fn relay_tcp(
+        &mut self,
+        mut input: impl AsyncRead + Unpin,
+        mut output: impl AsyncWrite + Unpin,
+        sent: impl Fn(usize),
+        received: impl Fn(usize),
+    ) -> io::Result<()> {
+        let upload = async {
+            let limit = if self._client.is_some() {
+                32 * 1024
+            } else {
+                128 * 1024
+            };
+            #[cfg(feature = "server")]
+            let mut start = DownloadStart::new(self._client.is_none());
+            let mut capacity = 8192;
+            let mut buf = BytesMut::with_capacity(capacity);
+            loop {
+                if buf.capacity() == 0 {
+                    buf = BytesMut::with_capacity(capacity);
+                }
+                let n = input.read_buf(&mut buf).await?;
+                if n == 0 {
+                    return self.send.shutdown().await;
+                }
+                if n == capacity && capacity < limit {
+                    capacity *= 2;
+                }
+                // A tiny frame must not pin a large allocation on the
+                // retransmission queue. Transfer a well-filled buffer to QUIC.
+                let mut pending = if n < buf.capacity() / 2 {
+                    let bytes = Bytes::copy_from_slice(&buf);
+                    buf.clear();
+                    bytes
+                } else {
+                    std::mem::take(&mut buf).freeze()
+                };
+                while !pending.is_empty() {
+                    let written = self
+                        .send
+                        .write_chunks(std::slice::from_mut(&mut pending))
+                        .await?;
+                    if written.bytes == 0 {
+                        return Err(io::ErrorKind::WriteZero.into());
+                    }
+                    sent(written.bytes);
+                }
+                #[cfg(feature = "server")]
+                if start.should_yield(n) {
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        let download = async {
+            // Ordered chunks can span multiple QUIC packets. Don't take more
+            // data until the current batch has reached the TCP socket.
+            let mut chunks = [const { Bytes::new() }; MAX_CHUNKS];
+            let limit = if self._client.is_some() {
+                DOWNLOAD_CHUNKS
+            } else {
+                UPLOAD_CHUNKS
+            };
+            while let Some(n) = self.recv.read_chunks(&mut chunks[..limit]).await? {
+                let batch = &mut chunks[..n];
+                received(batch.iter().map(|b| b.len()).sum());
+                write_batch(&mut output, batch).await?;
+                batch.fill(Bytes::new());
+            }
+            output.shutdown().await
+        };
+        tokio::try_join!(upload, download).map(|_| ())
+    }
+}
+
+fn write_batch(
+    out: &mut (impl AsyncWrite + Unpin),
+    mut chunks: &[Bytes],
+) -> impl std::future::Future<Output = io::Result<()>> {
+    use std::{future::poll_fn, pin::Pin, task::Poll};
+
+    // The iovecs live only for this poll. Resume at the first unwritten byte.
+    let mut offset = 0;
+    poll_fn(move |cx| {
+        let mut views = [IoSlice::new(&[]); MAX_CHUNKS];
+        for (view, chunk) in views.iter_mut().zip(chunks) {
+            *view = IoSlice::new(chunk);
+        }
+        let mut pending = &mut views[..chunks.len()];
+        IoSlice::advance_slices(&mut pending, offset);
+        while !pending.is_empty() {
+            match Pin::new(&mut *out).poll_write_vectored(cx, pending) {
+                Poll::Pending => {
+                    // advance_slices shortens just the first remaining view.
+                    chunks = &chunks[chunks.len() - pending.len()..];
+                    offset = chunks[0].len() - pending[0].len();
+                    return Poll::Pending;
+                }
+                Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                Poll::Ready(Ok(n)) => IoSlice::advance_slices(&mut pending, n),
+            }
+        }
+        Poll::Ready(Ok(()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn download_start_is_bounded_and_skips_client_uploads() {
+        let mut client = DownloadStart::new(false);
+        let mut server = DownloadStart::new(true);
+        for turn in 0..16 {
+            for _ in 0..31 {
+                assert!(!server.should_yield(8192));
+            }
+            assert_eq!(server.should_yield(8192), turn < 8);
+            assert!(!client.should_yield(256 * 1024));
+        }
+        let mut partial = DownloadStart::new(true);
+        for _ in 0..8 {
+            assert!(!partial.should_yield(128 * 1024));
+            assert!(!partial.should_yield(127 * 1024));
+            assert!(partial.should_yield(2048));
+        }
+        assert!(!partial.should_yield(256 * 1024));
+    }
+
+    #[tokio::test]
+    async fn partial_writes_advance_across_chunk_boundaries() {
+        let chunks = [
+            Bytes::from_static(b"ab"),
+            Bytes::from_static(b"cdefg"),
+            Bytes::from_static(b"h"),
+        ];
+        let (mut input, mut output) = tokio::io::duplex(3);
+        let mut received = Vec::new();
+        let send = async {
+            write_batch(&mut output, &chunks).await.unwrap();
+            output.shutdown().await.unwrap();
+        };
+        let ((), read) = tokio::join!(send, input.read_to_end(&mut received));
+        assert_eq!(read.unwrap(), 8);
+        assert_eq!(received, b"abcdefgh");
+    }
+
+    #[tokio::test]
+    async fn full_batch_resumes_after_partial_writes_without_losing_bytes() {
+        let chunks: [Bytes; MAX_CHUNKS] = std::array::from_fn(|i| {
+            if i % 5 == 0 || i == MAX_CHUNKS - 1 {
+                Bytes::new()
+            } else {
+                Bytes::from(vec![i as u8; i + 1])
+            }
+        });
+        let (mut input, mut output) = tokio::io::duplex(7);
+        let mut received = Vec::new();
+        let send = async {
+            write_batch(&mut output, &chunks).await.unwrap();
+            output.shutdown().await.unwrap();
+        };
+        let ((), read) = tokio::join!(send, input.read_to_end(&mut received));
+        let expected = chunks.concat();
+        assert_eq!(read.unwrap(), expected.len());
+        assert_eq!(received, expected);
+    }
+
+    #[tokio::test]
+    async fn empty_batch_is_a_noop_but_data_reports_a_closed_peer() {
+        let (input, mut output) = tokio::io::duplex(1);
+        drop(input);
+        write_batch(&mut output, &[]).await.unwrap();
+        write_batch(&mut output, &[Bytes::new(), Bytes::new()])
+            .await
+            .unwrap();
+        let error = write_batch(&mut output, &[Bytes::new(), Bytes::from_static(b"x")])
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test]
+    async fn closing_the_peer_after_a_partial_write_reports_an_error() {
+        let chunks = [Bytes::from_static(b"ab"), Bytes::from_static(b"cd")];
+        let (mut input, mut output) = tokio::io::duplex(1);
+        let close = async move {
+            assert_eq!(input.read_u8().await.unwrap(), b'a');
+        };
+        let (sent, ()) = tokio::join!(write_batch(&mut output, &chunks), close);
+        assert_eq!(sent.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
+}

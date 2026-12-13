@@ -14,7 +14,9 @@ mod resolve;
 mod route;
 mod ruleset;
 mod sniff;
+#[cfg(feature = "tun")]
 mod system_stack;
+#[cfg(feature = "tun")]
 mod tun;
 mod urltest;
 pub mod vless;
@@ -22,7 +24,8 @@ mod wire;
 pub use config::{Config, ConfigError, MAX_CONFIG_BYTES, SCHEMA};
 pub use engine::{Apply, ConnectionInfo, Control, Engine, GroupStatus, Mode, RouteTraffic, Status};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "tun"))]
 pub use tun::adopt_linux_tun;
+#[cfg(feature = "tun")]
 /// Native TUN handle moved into the data plane by an embedding application.
 pub use tun_rs::AsyncDevice as TunDevice;

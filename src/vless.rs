@@ -1,6 +1,7 @@
 //! VLESS v0 request/response framing on an established byte stream.
 //! This layer provides no encryption. TLS and XTLS Vision require separate transports.
 pub mod reality;
+#[cfg(feature = "vless-inbound")]
 pub(crate) mod server;
 
 use std::{

@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+#[cfg(feature = "vless-inbound")]
+use std::sync::Arc;
 
 use ipnet::IpNet;
 use jsonschema::error::ValidationErrorKind;
@@ -10,10 +11,11 @@ use serde_json::Value;
 
 pub const SCHEMA: &str = include_str!("../doc/config.schema.json");
 pub const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
-static VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
-    jsonschema::validator_for(&serde_json::from_str(SCHEMA).expect("bundled schema JSON"))
-        .expect("bundled schema compiles")
-});
+#[jsonschema::validator(
+    path = "doc/config.schema.json",
+    methods = { is_valid = false, iter_errors = false, evaluate = false }
+)]
+struct ConfigSchema;
 
 #[derive(thiserror::Error, Debug)]
 #[error("{path}: {message}")]
@@ -174,6 +176,12 @@ pub(crate) struct Inbound {
     pub ignore_client_bandwidth: bool,
     #[serde(default)]
     pub users: Vec<User>,
+    #[cfg(feature = "vless-inbound")]
+    #[serde(skip)]
+    pub vless_users: Arc<[[u8; 16]]>,
+    #[cfg(feature = "vless-inbound")]
+    #[serde(skip)]
+    pub vless_reality: Option<Arc<mvpn_reality_server::Server>>,
     #[serde(default)]
     pub tls: Tls,
 }
@@ -307,6 +315,30 @@ pub(crate) enum Optimisation {
     Server,
 }
 
+impl Optimisation {
+    pub(crate) fn max_flows(self) -> usize {
+        match self {
+            Self::Client => 512,
+            Self::Server => 4096,
+        }
+    }
+
+    pub(crate) fn connection_slots(self) -> usize {
+        match self {
+            Self::Client => 256,
+            Self::Server => 2048,
+        }
+    }
+
+    #[cfg(feature = "hysteria2-inbound")]
+    pub(crate) fn hysteria_peers(self) -> usize {
+        match self {
+            Self::Client => 32,
+            Self::Server => 128,
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Input {
@@ -346,7 +378,7 @@ impl Config {
                 "invalid JSON or duplicate member",
             )
         })?;
-        if let Err(e) = VALIDATOR.validate(&value) {
+        if let Err(e) = ConfigSchema::validate(&value) {
             let mut path = format!("${}", e.instance_path());
             let message = match e.kind() {
                 ValidationErrorKind::AdditionalProperties { unexpected } => {
@@ -368,6 +400,12 @@ impl Config {
         let mut input: Input = serde_path_to_error::deserialize(value)
             .map_err(|e| error(format!("$.{}", e.path()), "invalid typed field"))?;
         let cache = input.experimental.cache_file;
+        if cache.store_fakeip && !cfg!(feature = "fakeip") {
+            return Err(error(
+                "$/experimental/cache_file/store_fakeip",
+                "FakeIP requires fakeip feature",
+            ));
+        }
         input.route.cache_path = cache
             .enabled
             .then(|| base.join(cache.path.as_deref().unwrap_or(Path::new("cache.db"))));
@@ -409,6 +447,12 @@ impl Config {
         let mut sockets = Vec::new();
         for (i, listener) in self.inbounds.iter_mut().enumerate() {
             let p = format!("$/inbounds/{i}");
+            if listener.kind == "vless" && !cfg!(feature = "vless-inbound") {
+                return Err(error(
+                    format!("{p}/type"),
+                    "VLESS inbound requires vless-inbound feature",
+                ));
+            }
             if listener.tag.is_empty() {
                 listener.tag = i.to_string();
             }
@@ -416,6 +460,12 @@ impl Config {
                 return Err(error(format!("{p}/tag"), "duplicate inbound tag"));
             }
             if listener.kind == "tun" {
+                if !cfg!(feature = "tun") {
+                    return Err(error(
+                        format!("{p}/type"),
+                        "TUN inbound requires tun feature",
+                    ));
+                }
                 if listener.mtu == 0 {
                     listener.mtu = tun_mtu();
                 }
@@ -452,6 +502,7 @@ impl Config {
                 if listener.stack.is_empty() {
                     listener.stack = "system".into();
                 }
+                #[cfg(feature = "tun")]
                 if listener.stack == "system"
                     && crate::system_stack::validate_addresses(&listener.address).is_err()
                 {
@@ -583,6 +634,12 @@ impl Config {
                 continue;
             }
             let udp = listener.kind == "hysteria2";
+            if udp && !cfg!(feature = "hysteria2-inbound") {
+                return Err(error(
+                    format!("{p}/type"),
+                    "Hysteria2 inbound requires hysteria2-inbound feature",
+                ));
+            }
             if listener.listen_port != 0
                 && sockets.iter().any(|(is_udp, addr): &(bool, SocketAddr)| {
                     let addr_ip = addr.ip();
@@ -599,15 +656,18 @@ impl Config {
                 return Err(error(format!("{p}/listen_port"), "conflicting listener"));
             }
             sockets.push((udp, listener.addr()));
+            #[cfg(feature = "vless-inbound")]
             if listener.kind == "vless" {
                 if listener.tls.reality.is_some() {
-                    listener.reality_server().map_err(|_| {
+                    let server = listener.reality_server().map_err(|_| {
                         error(
                             format!("{p}/tls/reality"),
                             "invalid REALITY server configuration",
                         )
                     })?;
+                    listener.vless_reality = Some(Arc::new(server));
                 }
+                let mut ids = Vec::with_capacity(listener.users.len());
                 for (u, user) in listener.users.iter().enumerate() {
                     if (listener.tls.reality.is_some() && user.flow != "xtls-rprx-vision")
                         || (listener.tls.reality.is_none() && !user.flow.is_empty())
@@ -617,11 +677,13 @@ impl Config {
                             "Vision flow requires REALITY on every user",
                         ));
                     }
-                    if crate::vless::parse_uuid(&user.uuid).is_err() {
-                        return Err(error(format!("{p}/users/{u}/uuid"), "invalid UUID"));
-                    }
+                    let id = crate::vless::parse_uuid(&user.uuid)
+                        .map_err(|_| error(format!("{p}/users/{u}/uuid"), "invalid UUID"))?;
+                    ids.push(id);
                 }
+                listener.vless_users = ids.into();
             }
+            #[cfg(feature = "hysteria2-inbound")]
             if udp {
                 listener.tls.load(base, &format!("{p}/tls"), true)?;
                 listener.hy_server().map_err(|_| {
@@ -867,5 +929,50 @@ impl Config {
         }
         marks[i] = 2;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::{ConfigSchema, SCHEMA};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn compiled_schema_matches_runtime_validator() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        let runtime = jsonschema::validator_for(&schema).unwrap();
+        let check = |value: &Value, valid: bool| {
+            assert_eq!(runtime.is_valid(value), valid);
+            assert_eq!(ConfigSchema::validate(value).is_ok(), valid);
+        };
+
+        // Exercise the same recursive references and conditional keywords
+        // used by embedded applications and by the CLI.
+        for fixture in [
+            include_str!("../tests/fixtures/profiles/role.json"),
+            include_str!("../tests/fixtures/profiles/legacy.json"),
+            include_str!("../tests/fixtures/profiles/legacy-hy2.json"),
+        ] {
+            let mut value: Value = serde_json::from_str(fixture).unwrap();
+            check(&value, true);
+            value["outbounds"][0]["unknown"] = json!(true);
+            check(&value, false);
+        }
+        let mut rule = json!({"network":"tcp"});
+        for _ in 0..6 {
+            rule = json!({"type":"logical","mode":"and","rules":[rule]});
+        }
+        let mut config = json!({"route":{"rules":[rule]}});
+        check(&config, true);
+        config["route"]["rules"][0]["rules"][0]["mode"] = json!("invalid");
+        check(&config, false);
+        for value in [
+            json!({"inbounds":[{"type":"socks","listen_port":65536}]}),
+            json!({"outbounds":[{"type":"selector","outbounds":["a","a"]}]}),
+            json!({"optimisation":"invalid"}),
+            json!({"dns":{"rules":[]}}),
+        ] {
+            check(&value, false);
+        }
     }
 }

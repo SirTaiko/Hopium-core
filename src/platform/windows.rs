@@ -1,31 +1,39 @@
 //! Routes and DNS belong to the newly created Wintun interface. The physical
 //! egress is resolved from current Windows state on each dial.
+#[cfg(feature = "tun")]
 use crate::config::Inbound;
+#[cfg(feature = "tun")]
 use ipnet::IpNet;
 use socket2::Socket;
+#[cfg(feature = "tun")]
+use std::collections::{BTreeMap, BTreeSet};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
     io,
     mem::size_of,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::windows::io::AsRawSocket,
     ptr,
 };
+#[cfg(feature = "tun")]
 use tun_rs::AsyncDevice;
+#[cfg(feature = "tun")]
+use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows_sys::Win32::{
     Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA},
-    NetworkManagement::{
-        IpHelper::*,
-        Ndis::{IfOperStatusUp, NET_LUID_LH},
-    },
+    NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
     Networking::WinSock::*,
 };
 
+#[cfg(feature = "tun")]
 mod host;
+#[cfg(feature = "tun")]
 pub(crate) use host::{flush_dns_cache, rename_interface};
+#[cfg(feature = "tun")]
 mod tcp_ingress;
+#[cfg(feature = "tun")]
 mod wfp;
+#[cfg(feature = "tun")]
 pub(crate) use tcp_ingress::TcpIngress;
 
 fn check(status: u32) -> io::Result<()> {
@@ -61,6 +69,7 @@ fn sockaddr(ip: IpAddr) -> SOCKADDR_INET {
     }
 }
 
+#[cfg(feature = "tun")]
 fn interface_luid(index: u32) -> io::Result<NET_LUID_LH> {
     let mut luid = NET_LUID_LH::default();
     // The local variable receives a copy, independent of the adapter list.
@@ -68,11 +77,13 @@ fn interface_luid(index: u32) -> io::Result<NET_LUID_LH> {
     Ok(luid)
 }
 
+#[cfg(feature = "tun")]
 pub(crate) struct Routes {
     rows: BTreeMap<IpNet, MIB_IPFORWARD_ROW2>,
     _firewall: Option<wfp::Session>,
 }
 
+#[cfg(feature = "tun")]
 impl Routes {
     pub fn install(cfg: &Inbound, device: &AsyncDevice) -> io::Result<Self> {
         let index = device.if_index()?;
@@ -218,6 +229,7 @@ impl Routes {
         Ok(())
     }
 }
+#[cfg(feature = "tun")]
 impl Drop for Routes {
     fn drop(&mut self) {
         for row in self.rows.values().rev() {
@@ -492,6 +504,7 @@ pub(super) fn physical_dns(tun_index: u32) -> io::Result<Vec<IpAddr>> {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tun")]
 mod tests {
     use super::*;
     use crate::platform::NetworkPath;

@@ -23,7 +23,7 @@ fn resolver(cfg: Value) -> Resolver {
     let mut cfg: DnsConfig = serde_json::from_value(cfg).unwrap();
     cfg.validate(&HashMap::from([("vpn".to_owned(), 0)]), Path::new("."))
         .unwrap();
-    Resolver::new(cfg).unwrap()
+    Resolver::new(cfg, Default::default()).unwrap()
 }
 fn answer(bytes: &[u8], ip: Ipv4Addr) -> Vec<u8> {
     let mut msg = Message::from_vec(bytes).unwrap();
@@ -198,6 +198,7 @@ async fn dot_and_both_doh_versions_verify_tls_and_send_payloads() {
 }
 
 #[tokio::test]
+#[cfg(feature = "fakeip")]
 async fn fakeip_survives_reload_without_reassigning_live_addresses() {
     let cache =
         std::env::temp_dir().join(format!("mvpn-test-{:016x}.db", getrandom::u64().unwrap()));
@@ -230,7 +231,7 @@ async fn fakeip_survives_reload_without_reassigning_live_addresses() {
         IpAddr::V4(a.0)
     }
     let dns = Egress::default();
-    let first = Resolver::new(cfg.clone()).unwrap();
+    let first = Resolver::new(cfg.clone(), Default::default()).unwrap();
     let a = lookup_fake(&first, make_query("ONE.test.", RecordType::A), &dns).await;
     assert_eq!(first.reverse(a).await.unwrap().as_deref(), Some("one.test"));
     assert!(first.reverse("198.18.0.6".parse().unwrap()).await.is_err());
@@ -241,7 +242,7 @@ async fn fakeip_survives_reload_without_reassigning_live_addresses() {
             .unwrap()
             .is_none()
     );
-    let second = Resolver::new(cfg.clone()).unwrap();
+    let second = Resolver::new(cfg.clone(), Default::default()).unwrap();
     let (b, c) = tokio::join!(
         lookup_fake(&first, make_query("b.test.", RecordType::A), &dns),
         lookup_fake(&second, make_query("c.test.", RecordType::A), &dns)
@@ -249,7 +250,7 @@ async fn fakeip_survives_reload_without_reassigning_live_addresses() {
     assert_ne!(b, c);
     drop(first);
     drop(second);
-    let restarted = Resolver::new(cfg.clone()).unwrap();
+    let restarted = Resolver::new(cfg.clone(), Default::default()).unwrap();
     assert_eq!(
         a,
         lookup_fake(&restarted, make_query("one.test.", RecordType::A), &dns).await
@@ -286,7 +287,7 @@ async fn fakeip_survives_reload_without_reassigning_live_addresses() {
     );
     drop(restarted);
     cfg.servers[1].inet4_range = Some("198.18.0.8/29".parse().unwrap());
-    assert!(Resolver::new(cfg).is_err());
+    assert!(Resolver::new(cfg, Default::default()).is_err());
     assert!(!cache.exists());
     let mut marker = sidecar.as_os_str().to_owned();
     marker.push(".owner");

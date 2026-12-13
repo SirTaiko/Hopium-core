@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Adapted from apernet/hysteria under MIT. See NOTICE.md.
-use std::collections::{BTreeMap, VecDeque};
+#[cfg_attr(not(target_os = "linux"), path = "sampler/tree.rs")]
+mod history;
+use history::History;
+use std::collections::VecDeque;
+
+// Two maximum windows tolerate reordering and metadata from a retired path.
+const MAX_SAMPLES: usize = 40_000;
 
 #[derive(Clone, Copy, Default)]
 struct Estimate<T> {
@@ -47,13 +53,13 @@ impl<T: Copy + Default> Window<T> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct Point {
     time: u64,
     bytes: u64,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct Packet {
     sent: Point,
     size: u64,
@@ -86,7 +92,7 @@ pub(super) fn bytes_for(bps: u64, ns: u64) -> u64 {
 
 #[derive(Clone, Default)]
 pub(super) struct Sampler {
-    packets: BTreeMap<u64, Packet>,
+    packets: History,
     total_sent: u64,
     pub total_acked: u64,
     previous_send: Point,
@@ -110,6 +116,9 @@ impl Sampler {
         size: u64,
         conservative: bool,
     ) {
+        // Only Data-space sends enter this sampler. Quinn assigns a new
+        // packet number even for retransmissions or a change of path.
+        debug_assert!(self.total_sent == 0 || number > self.last_sent);
         self.last_sent = number;
         self.total_sent += size;
         let sent = Point {
@@ -136,11 +145,6 @@ impl Sampler {
             flight: prior_flight + size,
             limited: self.limited_until.is_some(),
         };
-        // The QUIC back end can retire a path without reporting every old ACK.
-        // Two maximum windows allow reordering while bounding discarded-path metadata.
-        if self.packets.len() >= 40_000 {
-            self.packets.pop_first();
-        }
         self.packets.insert(number, packet);
     }
 
@@ -217,12 +221,12 @@ impl Sampler {
         let mut last_packet = None;
         for &(number, bytes) in losses {
             delivery.lost += u64::from(bytes);
-            if let Some(packet) = self.packets.remove(&number) {
+            if let Some(packet) = self.packets.remove(number) {
                 last_packet = Some((number, packet));
             }
         }
         for &(number, _) in acks {
-            if let Some(packet) = self.packets.remove(&number)
+            if let Some(packet) = self.packets.remove(number)
                 && self.acknowledged(now, number, packet, conservative, &mut delivery)
                 && last_packet.is_none_or(|(last, _)| number >= last)
             {

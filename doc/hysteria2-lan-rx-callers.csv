@@ -1,0 +1,26 @@
+suite,variant,operation,caller,parent,hits,op_hits,samples,share_pct
+caller-owned,rust,copy,<bytes::bytes_mut::BytesMut as core::convert::From<&[u8]>>::from,<quinn::endpoint::RecvState>::poll_socket,29,86,649,4.468413
+caller-owned,rust,copy,<quinn_proto::connection::Connection>::handle_decode,<quinn_proto::connection::Connection>::handle_event,22,86,649,3.389831
+caller-owned,rust,copy,<quinn::endpoint::RecvState>::poll_socket,[unknown] ([unknown]),9,86,649,1.386749
+caller-owned,rust,copy,"<tokio::sync::mpsc::chan::Rx<quinn::ConnectionEvent, tokio::sync::mpsc::unbounded::Semaphore>>::recv",<quinn::connection::ConnectionDriver as core::future::future::Future>::poll,6,86,649,0.924499
+caller-owned,rust,copy,<tokio::sync::mpsc::unbounded::UnboundedSender<quinn::ConnectionEvent>>::send,<quinn::endpoint::RecvState>::poll_socket,5,86,649,0.770416
+caller-owned,rust,copy,quinn_proto::connection::packet_crypto::unprotect_header,<quinn_proto::connection::Connection>::handle_decode,4,86,649,0.616333
+caller-owned,rust,copy,<quinn_proto::endpoint::Endpoint>::handle,<quinn::endpoint::RecvState>::poll_socket,3,86,649,0.46225
+caller-owned,rust,copy,<tokio::sync::mpsc::list::Rx<quinn::ConnectionEvent>>::pop,"<tokio::sync::mpsc::chan::Rx<quinn::ConnectionEvent, tokio::sync::mpsc::unbounded::Semaphore>>::recv",3,86,649,0.46225
+caller-owned,rust,copy,<quinn_proto::connection::Connection>::process_decrypted_packet,<quinn_proto::connection::Connection>::handle_decode,3,86,649,0.46225
+caller-owned,rust,copy,ring::aead::aes_gcm::open,ring::aead::algorithm::aes_gcm_open,1,86,649,0.154083
+caller-owned,rust,copy,<quinn_proto::packet::PartialDecode>::new::<quinn_proto::packet::FixedLengthConnectionIdParser>,<quinn_proto::endpoint::Endpoint>::handle,1,86,649,0.154083
+caller-owned,rust,clear,<quinn_udp::imp::UdpSocketState>::recv,[unknown] ([unknown]),4,4,649,0.616333
+caller-owned,stable,copy,<bytes::bytes_mut::BytesMut as core::convert::From<&[u8]>>::from,<quinn::endpoint::RecvState>::poll_socket,40,94,664,6.024096
+caller-owned,stable,copy,<quinn_proto::connection::Connection>::handle_decode,<quinn_proto::connection::Connection>::handle_event,19,94,664,2.861446
+caller-owned,stable,copy,<quinn::endpoint::RecvState>::poll_socket,[unknown] ([unknown]),12,94,664,1.807229
+caller-owned,stable,copy,"<tokio::sync::mpsc::chan::Rx<quinn::ConnectionEvent, tokio::sync::mpsc::unbounded::Semaphore>>::recv",<quinn::connection::ConnectionDriver as core::future::future::Future>::poll,8,94,664,1.204819
+caller-owned,stable,copy,<tokio::sync::mpsc::list::Tx<quinn::ConnectionEvent>>::push,<quinn::endpoint::RecvState>::poll_socket,4,94,664,0.60241
+caller-owned,stable,copy,ring::aead::aes_gcm::open,ring::aead::algorithm::aes_gcm_open,3,94,664,0.451807
+caller-owned,stable,copy,<quinn_proto::connection::Connection>::process_decrypted_packet,<quinn_proto::connection::Connection>::handle_decode,2,94,664,0.301205
+caller-owned,stable,copy,quinn_proto::connection::packet_crypto::unprotect_header,<quinn_proto::connection::Connection>::handle_decode,2,94,664,0.301205
+caller-owned,stable,copy,<quinn_proto::endpoint::Endpoint>::handle,<quinn::endpoint::RecvState>::poll_socket,2,94,664,0.301205
+caller-owned,stable,copy,<tokio::sync::mpsc::list::Rx<quinn::ConnectionEvent>>::pop,"<tokio::sync::mpsc::chan::Rx<quinn::ConnectionEvent, tokio::sync::mpsc::unbounded::Semaphore>>::recv",2,94,664,0.301205
+caller-owned,stable,clear,<bytes::bytes_mut::BytesMut>::zeroed,<quinn::endpoint::RecvState>::poll_socket,7,12,664,1.054217
+caller-owned,stable,clear,<quinn_udp::imp::UdpSocketState>::recv,[unknown] ([unknown]),4,12,664,0.60241
+caller-owned,stable,clear,ring::aead::aes_gcm::open,ring::aead::algorithm::aes_gcm_open,1,12,664,0.150602

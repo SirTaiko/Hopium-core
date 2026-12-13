@@ -1,0 +1,481 @@
+operation,client,server,role,rank,share_pct,layer,dso,function
+tcpup,rust-box,rust-box,клиент,1,6.17,Linux,[kernel.kallsyms],iowrite16
+tcpup,rust-box,rust-box,клиент,2,2.35,Linux,[kernel.kallsyms],_copy_to_iter
+tcpup,rust-box,rust-box,клиент,3,2.13,Процесс,rust,ring_core_0_17_14__aes_gcm_enc_update_vaes_avx2
+tcpup,rust-box,rust-box,клиент,4,1.79,Linux,[kernel.kallsyms],finish_task_switch.isra.0
+tcpup,rust-box,rust-box,клиент,5,1.79,Процесс,rust,<quinn_proto::connection::Connection>::poll_transmit
+tcpup,rust-box,rust-box,клиент,6,1.68,Linux,[kernel.kallsyms],__put_user_nocheck_4
+tcpup,rust-box,rust-box,клиент,7,1.57,Процесс,[vdso],Без имени
+tcpup,rust-box,rust-box,клиент,8,1.57,Процесс,rust,<tokio::runtime::scheduler::multi_thread::worker::Context>::park_internal
+tcpup,rust-box,rust-box,клиент,9,1.35,Linux,[kernel.kallsyms],_copy_from_iter
+tcpup,rust-box,rust-box,клиент,10,1.23,Linux,[kernel.kallsyms],__memset
+tcpup,rust-box,rust-box,клиент,11,1.12,Процесс,rust,<tokio::runtime::scheduler::multi_thread::handle::Handle>::schedule_task
+tcpup,rust-box,rust-box,клиент,12,1.01,Процесс,rust,<tokio::runtime::io::scheduled_io::ScheduledIo>::wake
+tcpup,rust-box,rust-box,клиент,13,0.9,Linux,[kernel.kallsyms],__fdget
+tcpup,rust-box,rust-box,клиент,14,0.9,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+tcpup,rust-box,rust-box,клиент,15,0.9,Linux,[kernel.kallsyms],virtqueue_add_split
+tcpup,rust-box,rust-box,клиент,16,0.78,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpup,rust-box,rust-box,клиент,17,0.78,Linux,[kernel.kallsyms],clear_page_erms
+tcpup,rust-box,rust-box,клиент,18,0.78,Linux,[kernel.kallsyms],udp_recvmsg
+tcpup,rust-box,rust-box,клиент,19,0.78,Процесс,libc.so.6,recvmmsg
+tcpup,rust-box,rust-box,клиент,20,0.78,Процесс,libc.so.6,Без имени
+tcpup,rust-box,rust-box,клиент,21,0.78,Процесс,rust,<tokio::runtime::time::Driver>::park_internal
+tcpup,rust-box,rust-box,клиент,22,0.78,Процесс,rust,<quinn_proto::connection::packet_builder::PacketBuilder>::new
+tcpup,rust-box,rust-box,клиент,23,0.78,Процесс,rust,<mvpn_hysteria2::bbr::Sender>::event
+tcpup,rust-box,rust-box,клиент,24,0.78,Процесс,rust,<mvpn_hysteria2::bbr::sampler::Sampler>::delivered
+tcpup,rust-box,rust-box,клиент,25,0.78,Процесс,rust,<tokio::runtime::scheduler::multi_thread::worker::Context>::run
+tcpup,rust-box,rust-box,клиент,26,0.67,Linux,[kernel.kallsyms],__skb_recv_udp
+tcpup,rust-box,rust-box,клиент,27,0.67,Linux,[kernel.kallsyms],copy_msghdr_from_user
+tcpup,rust-box,rust-box,клиент,28,0.67,Linux,[kernel.kallsyms],do_syscall_64
+tcpup,rust-box,rust-box,клиент,29,0.67,Процесс,libc.so.6,clock_gettime
+tcpup,rust-box,rust-box,клиент,30,0.67,Процесс,libc.so.6,malloc
+tcpup,rust-box,rust-box,сервер,1,9.91,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpup,rust-box,rust-box,сервер,2,3.54,Linux,[kernel.kallsyms],iowrite16
+tcpup,rust-box,rust-box,сервер,3,1.55,Процесс,peer,<quinn_proto::connection::Connection>::poll_transmit
+tcpup,rust-box,rust-box,сервер,4,1.28,Linux,[kernel.kallsyms],do_syscall_64
+tcpup,rust-box,rust-box,сервер,5,1.25,Процесс,[vdso],Без имени
+tcpup,rust-box,rust-box,сервер,6,1.19,Linux,[kernel.kallsyms],fib_table_lookup
+tcpup,rust-box,rust-box,сервер,7,1.19,Процесс,peer,<tokio::runtime::scheduler::multi_thread::worker::Context>::run
+tcpup,rust-box,rust-box,сервер,8,1.13,Процесс,peer,<quinn[8b7507255dd7127]::endpoint::RecvState>::poll_socket
+tcpup,rust-box,rust-box,сервер,9,0.92,Linux,[kernel.kallsyms],ip_route_input_slow
+tcpup,rust-box,rust-box,сервер,10,0.77,Linux,[kernel.kallsyms],__netif_receive_skb_core.constprop.0
+tcpup,rust-box,rust-box,сервер,11,0.77,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpup,rust-box,rust-box,сервер,12,0.77,Процесс,peer,mvpn_core::proxy::serve::{closure#0}
+tcpup,rust-box,rust-box,сервер,13,0.71,Linux,[kernel.kallsyms],handle_softirqs
+tcpup,rust-box,rust-box,сервер,14,0.65,Процесс,peer,<quinn_proto::connection::Connection>::process_payload
+tcpup,rust-box,rust-box,сервер,15,0.65,Процесс,peer,<quinn[8b7507255dd7127]::endpoint::EndpointDriver as core::future::future::Future>::poll
+tcpup,rust-box,rust-box,сервер,16,0.63,Linux,[kernel.kallsyms],__fib_validate_source
+tcpup,rust-box,rust-box,сервер,17,0.63,Linux,[kernel.kallsyms],vfs_writev
+tcpup,rust-box,rust-box,сервер,18,0.6,Linux,[kernel.kallsyms],_copy_to_iter
+tcpup,rust-box,rust-box,сервер,19,0.57,Процесс,peer,ring_core_0_17_14__aes_gcm_dec_update_vaes_avx2
+tcpup,rust-box,rust-box,сервер,20,0.51,Linux,[kernel.kallsyms],____sys_recvmsg
+tcpup,rust-box,rust-box,сервер,21,0.51,Linux,[kernel.kallsyms],__virt_addr_valid
+tcpup,rust-box,rust-box,сервер,22,0.51,Процесс,peer,"<tokio::future::maybe_done::MaybeDone<<mvpn_hysteria2::Stream>::relay_tcp<tokio::io::split::ReadHalf<&mut mvpn_core::meter::Meter>, tokio::io::split::WriteHalf<&mut mvpn_core::meter::Meter>, <mvpn_core::engine::Flow>::try_hysteria_relay::{closure#0}::{closure#2}, <mvpn_core::engine::Flow>::try_hysteria_relay::{closure#0}::{closure#3}>::{closure#0}::{closure#1}> as core::future::future::Future>::poll"
+tcpup,rust-box,rust-box,сервер,23,0.48,Linux,[kernel.kallsyms],__tcp_transmit_skb
+tcpup,rust-box,rust-box,сервер,24,0.48,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+tcpup,rust-box,rust-box,сервер,25,0.48,Linux,[kernel.kallsyms],clear_page_erms
+tcpup,rust-box,rust-box,сервер,26,0.48,Процесс,libc.so.6,Без имени
+tcpup,rust-box,rust-box,сервер,27,0.48,Процесс,peer,<quinn_udp::imp::UdpSocketState>::recv
+tcpup,rust-box,rust-box,сервер,28,0.48,Процесс,peer,<quinn_proto::connection::Connection>::handle_decode
+tcpup,rust-box,rust-box,сервер,29,0.48,Процесс,peer,"<tokio::runtime::task::harness::Harness<core::pin::Pin<alloc[24b8200b0946867]::boxed::Box<dyn core::future::future::Future<Output = ()> + core::marker::Send>>, alloc[24b8200b0946867]::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>>::poll"
+tcpup,rust-box,rust-box,сервер,30,0.48,Процесс,peer,<quinn[8b7507255dd7127]::connection::ConnectionDriver as core::future::future::Future>::poll
+tcpup,Tachyon beta,rust-box,клиент,1,3.28,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpup,Tachyon beta,rust-box,клиент,2,1.87,Процесс,[vdso],Без имени
+tcpup,Tachyon beta,rust-box,клиент,3,1.5,Linux,[kernel.kallsyms],do_syscall_64
+tcpup,Tachyon beta,rust-box,клиент,4,1.5,Linux,[kernel.kallsyms],finish_task_switch.isra.0
+tcpup,Tachyon beta,rust-box,клиент,5,1.5,Процесс,libc.so.6,Без имени
+tcpup,Tachyon beta,rust-box,клиент,6,1.41,Linux,[kernel.kallsyms],__virt_addr_valid
+tcpup,Tachyon beta,rust-box,клиент,7,1.22,Linux,[kernel.kallsyms],iowrite16
+tcpup,Tachyon beta,rust-box,клиент,8,1.22,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+tcpup,Tachyon beta,rust-box,клиент,9,1.03,Linux,[kernel.kallsyms],__slab_free
+tcpup,Tachyon beta,rust-box,клиент,10,1.03,Linux,[kernel.kallsyms],skb_segment
+tcpup,Tachyon beta,rust-box,клиент,11,1.03,Процесс,libc.so.6,Без имени
+tcpup,Tachyon beta,rust-box,клиент,12,0.94,Linux,[kernel.kallsyms],__alloc_skb
+tcpup,Tachyon beta,rust-box,клиент,13,0.94,Linux,[kernel.kallsyms],csum_partial
+tcpup,Tachyon beta,rust-box,клиент,14,0.84,Linux,[kernel.kallsyms],__memset
+tcpup,Tachyon beta,rust-box,клиент,15,0.84,Linux,[kernel.kallsyms],_copy_to_iter
+tcpup,Tachyon beta,rust-box,клиент,16,0.84,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+tcpup,Tachyon beta,rust-box,клиент,17,0.84,Процесс,beta,Без имени
+tcpup,Tachyon beta,rust-box,клиент,18,0.84,Процесс,beta,Без имени
+tcpup,Tachyon beta,rust-box,клиент,19,0.75,Linux,[kernel.kallsyms],__skb_recv_udp
+tcpup,Tachyon beta,rust-box,клиент,20,0.75,Linux,[kernel.kallsyms],aa_inet_msg_perm
+tcpup,Tachyon beta,rust-box,клиент,21,0.75,Процесс,beta,Без имени
+tcpup,Tachyon beta,rust-box,клиент,22,0.75,Процесс,libc.so.6,recvmmsg
+tcpup,Tachyon beta,rust-box,клиент,23,0.75,Процесс,libc.so.6,Без имени
+tcpup,Tachyon beta,rust-box,клиент,24,0.66,Linux,[kernel.kallsyms],__fdget
+tcpup,Tachyon beta,rust-box,клиент,25,0.66,Linux,[kernel.kallsyms],check_heap_object
+tcpup,Tachyon beta,rust-box,клиент,26,0.66,Linux,[kernel.kallsyms],clear_page_erms
+tcpup,Tachyon beta,rust-box,клиент,27,0.66,Linux,[kernel.kallsyms],inet_recvmsg
+tcpup,Tachyon beta,rust-box,клиент,28,0.66,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpup,Tachyon beta,rust-box,клиент,29,0.66,Процесс,beta,Без имени
+tcpup,Tachyon beta,rust-box,клиент,30,0.66,Процесс,libc.so.6,clock_gettime
+tcpup,Tachyon beta,rust-box,сервер,1,10.59,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpup,Tachyon beta,rust-box,сервер,2,7.06,Linux,[kernel.kallsyms],iowrite16
+tcpup,Tachyon beta,rust-box,сервер,3,1.4,Процесс,peer,<quinn_proto::connection::Connection>::poll_transmit
+tcpup,Tachyon beta,rust-box,сервер,4,1.19,Linux,[kernel.kallsyms],do_syscall_64
+tcpup,Tachyon beta,rust-box,сервер,5,1.05,Linux,[kernel.kallsyms],fib_table_lookup
+tcpup,Tachyon beta,rust-box,сервер,6,0.97,Процесс,peer,<tokio::runtime::scheduler::multi_thread::worker::Context>::run
+tcpup,Tachyon beta,rust-box,сервер,7,0.9,Процесс,[vdso],Без имени
+tcpup,Tachyon beta,rust-box,сервер,8,0.84,Процесс,peer,"<tokio::runtime::task::harness::Harness<core::pin::Pin<alloc[24b8200b0946867]::boxed::Box<dyn core::future::future::Future<Output = ()> + core::marker::Send>>, alloc[24b8200b0946867]::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>>::poll"
+tcpup,Tachyon beta,rust-box,сервер,9,0.79,Linux,[kernel.kallsyms],ip_route_input_slow
+tcpup,Tachyon beta,rust-box,сервер,10,0.74,Linux,[kernel.kallsyms],udp_recvmsg
+tcpup,Tachyon beta,rust-box,сервер,11,0.71,Linux,[kernel.kallsyms],_copy_to_iter
+tcpup,Tachyon beta,rust-box,сервер,12,0.69,Linux,[kernel.kallsyms],ip_rcv_core
+tcpup,Tachyon beta,rust-box,сервер,13,0.66,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpup,Tachyon beta,rust-box,сервер,14,0.63,Linux,[kernel.kallsyms],__fib_validate_source
+tcpup,Tachyon beta,rust-box,сервер,15,0.58,Процесс,peer,<quinn[8b7507255dd7127]::connection::ConnectionDriver as core::future::future::Future>::poll
+tcpup,Tachyon beta,rust-box,сервер,16,0.55,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+tcpup,Tachyon beta,rust-box,сервер,17,0.53,Linux,[kernel.kallsyms],_copy_from_iter
+tcpup,Tachyon beta,rust-box,сервер,18,0.53,Процесс,peer,ring_core_0_17_14__aes_gcm_dec_update_vaes_avx2
+tcpup,Tachyon beta,rust-box,сервер,19,0.5,Linux,[kernel.kallsyms],__dev_queue_xmit
+tcpup,Tachyon beta,rust-box,сервер,20,0.5,Linux,[kernel.kallsyms],__netif_receive_skb_core.constprop.0
+tcpup,Tachyon beta,rust-box,сервер,21,0.5,Linux,[kernel.kallsyms],clear_page_erms
+tcpup,Tachyon beta,rust-box,сервер,22,0.5,Процесс,peer,<quinn[8b7507255dd7127]::endpoint::RecvState>::poll_socket
+tcpup,Tachyon beta,rust-box,сервер,23,0.47,Linux,[kernel.kallsyms],handle_softirqs
+tcpup,Tachyon beta,rust-box,сервер,24,0.47,Linux,[kernel.kallsyms],ip_rcv_finish_core.isra.0
+tcpup,Tachyon beta,rust-box,сервер,25,0.45,Процесс,libc.so.6,recvmmsg
+tcpup,Tachyon beta,rust-box,сервер,26,0.45,Процесс,peer,<tokio::runtime::task::state::State>::transition_to_running
+tcpup,Tachyon beta,rust-box,сервер,27,0.42,Linux,[kernel.kallsyms],ip_protocol_deliver_rcu
+tcpup,Tachyon beta,rust-box,сервер,28,0.42,Процесс,libc.so.6,epoll_wait
+tcpup,Tachyon beta,rust-box,сервер,29,0.42,Процесс,peer,<quinn_udp::imp::UdpSocketState>::recv
+tcpup,Tachyon beta,rust-box,сервер,30,0.42,Процесс,peer,<quinn_proto::connection::Connection>::process_payload
+tcpdown,rust-box,rust-box,клиент,1,4.33,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpdown,rust-box,rust-box,клиент,2,3.29,Linux,[kernel.kallsyms],_copy_from_iter
+tcpdown,rust-box,rust-box,клиент,3,3.29,Linux,[kernel.kallsyms],iowrite16
+tcpdown,rust-box,rust-box,клиент,4,3.29,Процесс,rust,ring_core_0_17_14__aes_gcm_dec_update_vaes_avx2
+tcpdown,rust-box,rust-box,клиент,5,2.25,Linux,[kernel.kallsyms],_copy_to_iter
+tcpdown,rust-box,rust-box,клиент,6,1.73,Linux,[kernel.kallsyms],finish_task_switch.isra.0
+tcpdown,rust-box,rust-box,клиент,7,1.56,Linux,[kernel.kallsyms],tun_get_user
+tcpdown,rust-box,rust-box,клиент,8,1.38,Процесс,libc.so.6,writev
+tcpdown,rust-box,rust-box,клиент,9,1.21,Процесс,rust,ring::aead::aes_gcm::open
+tcpdown,rust-box,rust-box,клиент,10,1.04,Процесс,libc.so.6,Без имени
+tcpdown,rust-box,rust-box,клиент,11,1.04,Процесс,rust,<mvpn_core::tun::Prepared>::run::{closure#0}::{closure#4}
+tcpdown,rust-box,rust-box,клиент,12,0.87,Linux,[kernel.kallsyms],tcp_rcv_established
+tcpdown,rust-box,rust-box,клиент,13,0.87,Процесс,libc.so.6,epoll_wait
+tcpdown,rust-box,rust-box,клиент,14,0.87,Процесс,rust,<mvpn_core::tun::Prepared>::run::{closure#0}::{closure#0}
+tcpdown,rust-box,rust-box,клиент,15,0.69,Linux,[kernel.kallsyms],do_syscall_64
+tcpdown,rust-box,rust-box,клиент,16,0.69,Linux,[kernel.kallsyms],tcp_sendmsg_locked
+tcpdown,rust-box,rust-box,клиент,17,0.69,Процесс,[vdso],Без имени
+tcpdown,rust-box,rust-box,клиент,18,0.69,Процесс,rust,<mvpn_core::system_stack::System>::translate_frame
+tcpdown,rust-box,rust-box,клиент,19,0.69,Процесс,rust,<quinn_proto::range_set::array_range_set::ArrayRangeSet>::insert
+tcpdown,rust-box,rust-box,клиент,20,0.69,Процесс,rust,<tokio::runtime::scheduler::multi_thread::worker::Context>::run_task
+tcpdown,rust-box,rust-box,клиент,21,0.52,Linux,[kernel.kallsyms],__copy_msghdr
+tcpdown,rust-box,rust-box,клиент,22,0.52,Linux,[kernel.kallsyms],__sk_mem_reduce_allocated
+tcpdown,rust-box,rust-box,клиент,23,0.52,Linux,[kernel.kallsyms],__sk_mem_schedule
+tcpdown,rust-box,rust-box,клиент,24,0.52,Linux,[kernel.kallsyms],__virt_addr_valid
+tcpdown,rust-box,rust-box,клиент,25,0.52,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+tcpdown,rust-box,rust-box,клиент,26,0.52,Linux,[kernel.kallsyms],check_heap_object
+tcpdown,rust-box,rust-box,клиент,27,0.52,Linux,[kernel.kallsyms],clear_page_erms
+tcpdown,rust-box,rust-box,клиент,28,0.52,Linux,[kernel.kallsyms],get_page_from_freelist
+tcpdown,rust-box,rust-box,клиент,29,0.52,Linux,[kernel.kallsyms],kvm_clock_get_cycles
+tcpdown,rust-box,rust-box,клиент,30,0.52,Linux,[kernel.kallsyms],rw_verify_area
+tcpdown,rust-box,rust-box,сервер,1,8.51,Процесс,peer,ring_core_0_17_14__aes_gcm_enc_update_vaes_avx2
+tcpdown,rust-box,rust-box,сервер,2,4.86,Linux,[kernel.kallsyms],_copy_to_iter
+tcpdown,rust-box,rust-box,сервер,3,2.74,Процесс,peer,<quinn_proto::connection::paths::PathData>::sent
+tcpdown,rust-box,rust-box,сервер,4,2.43,Процесс,libc.so.6,epoll_wait
+tcpdown,rust-box,rust-box,сервер,5,2.43,Процесс,libc.so.6,Без имени
+tcpdown,rust-box,rust-box,сервер,6,2.43,Процесс,peer,<quinn_proto::connection::Connection>::poll_transmit
+tcpdown,rust-box,rust-box,сервер,7,1.82,Процесс,peer,<quinn_proto::connection::streams::state::StreamsState>::write_stream_frames
+tcpdown,rust-box,rust-box,сервер,8,1.52,Linux,[kernel.kallsyms],__fdget
+tcpdown,rust-box,rust-box,сервер,9,1.52,Linux,[kernel.kallsyms],clear_page_erms
+tcpdown,rust-box,rust-box,сервер,10,1.52,Процесс,peer,ring::aead::aes_gcm::seal
+tcpdown,rust-box,rust-box,сервер,11,1.22,Процесс,peer,"<core::iter::adapters::chain::Chain<core::option::Iter<quinn_proto::connection::streams::PendingStream>, alloc[24b8200b0946867]::collections::binary_heap::Iter<quinn_proto::connection::streams::PendingStream>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::any::check<&quinn_proto::connection::streams::PendingStream, <quinn_proto::connection::streams::state::StreamsState>::can_send_stream_data::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>"
+tcpdown,rust-box,rust-box,сервер,12,1.22,Процесс,peer,ring_core_0_17_14__gcm_ghash_vpclmulqdq_avx2_1
+tcpdown,rust-box,rust-box,сервер,13,0.91,Linux,[kernel.kallsyms],__ip_append_data
+tcpdown,rust-box,rust-box,сервер,14,0.91,Linux,[kernel.kallsyms],_copy_from_iter
+tcpdown,rust-box,rust-box,сервер,15,0.91,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpdown,rust-box,rust-box,сервер,16,0.91,Linux,[kernel.kallsyms],do_syscall_64
+tcpdown,rust-box,rust-box,сервер,17,0.91,Процесс,peer,"<alloc[24b8200b0946867]::collections::btree::node::Handle<alloc[24b8200b0946867]::collections::btree::node::NodeRef<alloc[24b8200b0946867]::collections::btree::node::marker::Mut, u64, quinn_proto::connection::spaces::SentPacket, alloc[24b8200b0946867]::collections::btree::node::marker::Leaf>, alloc[24b8200b0946867]::collections::btree::node::marker::Edge>>::insert_recursing::<alloc[24b8200b0946867]::alloc::Global, <alloc[24b8200b0946867]::collections::btree::map::entry::VacantEntry<u64, quinn_proto::connection::spaces::SentPacket>>::insert_entry::{closure#0}>"
+tcpdown,rust-box,rust-box,сервер,18,0.91,Процесс,peer,<quinn_proto::connection::Connection>::on_ack_received
+tcpdown,rust-box,rust-box,сервер,19,0.91,Процесс,peer,"<alloc[24b8200b0946867]::collections::btree::map::entry::OccupiedEntry<u64, quinn_proto::connection::spaces::SentPacket>>::remove_kv"
+tcpdown,rust-box,rust-box,сервер,20,0.91,Процесс,peer,<mvpn_hysteria2::bbr::sampler::Sampler>::delivered
+tcpdown,rust-box,rust-box,сервер,21,0.91,Процесс,peer,ring_core_0_17_14__aes_hw_ctr32_encrypt_blocks
+tcpdown,rust-box,rust-box,сервер,22,0.61,Linux,[kernel.kallsyms],___sys_recvmsg
+tcpdown,rust-box,rust-box,сервер,23,0.61,Linux,[kernel.kallsyms],__copy_msghdr
+tcpdown,rust-box,rust-box,сервер,24,0.61,Linux,[kernel.kallsyms],__put_user_4
+tcpdown,rust-box,rust-box,сервер,25,0.61,Linux,[kernel.kallsyms],__rcu_read_unlock
+tcpdown,rust-box,rust-box,сервер,26,0.61,Linux,[kernel.kallsyms],__skb_datagram_iter
+tcpdown,rust-box,rust-box,сервер,27,0.61,Linux,[kernel.kallsyms],__skb_recv_udp
+tcpdown,rust-box,rust-box,сервер,28,0.61,Linux,[kernel.kallsyms],copy_iovec_from_user
+tcpdown,rust-box,rust-box,сервер,29,0.61,Linux,[kernel.kallsyms],dequeue_skb
+tcpdown,rust-box,rust-box,сервер,30,0.61,Linux,[kernel.kallsyms],ip_output
+tcpdown,Tachyon beta,rust-box,клиент,1,5.77,Процесс,beta,Без имени
+tcpdown,Tachyon beta,rust-box,клиент,2,3.16,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpdown,Tachyon beta,rust-box,клиент,3,2.88,Linux,[kernel.kallsyms],iowrite16
+tcpdown,Tachyon beta,rust-box,клиент,4,1.92,Процесс,beta,Без имени
+tcpdown,Tachyon beta,rust-box,клиент,5,1.79,Процесс,beta,Без имени
+tcpdown,Tachyon beta,rust-box,клиент,6,1.65,Linux,[kernel.kallsyms],__memset
+tcpdown,Tachyon beta,rust-box,клиент,7,1.65,Процесс,libc.so.6,write
+tcpdown,Tachyon beta,rust-box,клиент,8,1.51,Linux,[kernel.kallsyms],_copy_from_iter
+tcpdown,Tachyon beta,rust-box,клиент,9,1.51,Linux,[kernel.kallsyms],handle_softirqs
+tcpdown,Tachyon beta,rust-box,клиент,10,1.51,Linux,[kernel.kallsyms],tcp_v4_rcv
+tcpdown,Tachyon beta,rust-box,клиент,11,1.37,Linux,[kernel.kallsyms],_copy_to_iter
+tcpdown,Tachyon beta,rust-box,клиент,12,1.37,Linux,[kernel.kallsyms],do_syscall_64
+tcpdown,Tachyon beta,rust-box,клиент,13,1.1,Linux,[kernel.kallsyms],__rcu_read_unlock
+tcpdown,Tachyon beta,rust-box,клиент,14,1.1,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+tcpdown,Tachyon beta,rust-box,клиент,15,1.1,Linux,[kernel.kallsyms],tun_get_user
+tcpdown,Tachyon beta,rust-box,клиент,16,0.96,Linux,[kernel.kallsyms],__alloc_skb
+tcpdown,Tachyon beta,rust-box,клиент,17,0.96,Linux,[kernel.kallsyms],__skb_flow_dissect
+tcpdown,Tachyon beta,rust-box,клиент,18,0.96,Процесс,libc.so.6,Без имени
+tcpdown,Tachyon beta,rust-box,клиент,19,0.82,Linux,[kernel.kallsyms],__slab_free
+tcpdown,Tachyon beta,rust-box,клиент,20,0.82,Linux,[kernel.kallsyms],check_heap_object
+tcpdown,Tachyon beta,rust-box,клиент,21,0.82,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpdown,Tachyon beta,rust-box,клиент,22,0.82,Linux,[kernel.kallsyms],x64_sys_call
+tcpdown,Tachyon beta,rust-box,клиент,23,0.82,Процесс,libc.so.6,epoll_wait
+tcpdown,Tachyon beta,rust-box,клиент,24,0.69,Linux,[kernel.kallsyms],__check_heap_object
+tcpdown,Tachyon beta,rust-box,клиент,25,0.69,Linux,[kernel.kallsyms],__netif_receive_skb_one_core
+tcpdown,Tachyon beta,rust-box,клиент,26,0.69,Linux,[kernel.kallsyms],kmalloc_size_roundup
+tcpdown,Tachyon beta,rust-box,клиент,27,0.69,Linux,[kernel.kallsyms],tcp_data_queue
+tcpdown,Tachyon beta,rust-box,клиент,28,0.69,Linux,[kernel.kallsyms],vfs_write
+tcpdown,Tachyon beta,rust-box,клиент,29,0.55,Linux,[kernel.kallsyms],__kmalloc_node_track_caller
+tcpdown,Tachyon beta,rust-box,клиент,30,0.55,Linux,[kernel.kallsyms],__virt_addr_valid
+tcpdown,Tachyon beta,rust-box,сервер,1,6.67,Linux,[kernel.kallsyms],_copy_to_iter
+tcpdown,Tachyon beta,rust-box,сервер,2,6.06,Процесс,peer,<quinn_proto::connection::Connection>::poll_transmit
+tcpdown,Tachyon beta,rust-box,сервер,3,5.45,Процесс,peer,ring_core_0_17_14__aes_gcm_enc_update_vaes_avx2
+tcpdown,Tachyon beta,rust-box,сервер,4,2.42,Linux,[kernel.kallsyms],clear_page_erms
+tcpdown,Tachyon beta,rust-box,сервер,5,2.42,Процесс,peer,<quinn_proto::connection::streams::state::StreamsState>::write_stream_frames
+tcpdown,Tachyon beta,rust-box,сервер,6,2.42,Процесс,peer,ring::aead::aes_gcm::seal
+tcpdown,Tachyon beta,rust-box,сервер,7,1.52,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpdown,Tachyon beta,rust-box,сервер,8,1.52,Процесс,libc.so.6,Без имени
+tcpdown,Tachyon beta,rust-box,сервер,9,1.52,Процесс,peer,<quinn_proto::connection::Connection>::on_ack_received
+tcpdown,Tachyon beta,rust-box,сервер,10,1.21,Linux,[kernel.kallsyms],iowrite16
+tcpdown,Tachyon beta,rust-box,сервер,11,1.21,Процесс,libc.so.6,recvmmsg
+tcpdown,Tachyon beta,rust-box,сервер,12,1.21,Процесс,peer,"<alloc[24b8200b0946867]::collections::btree::node::Handle<alloc[24b8200b0946867]::collections::btree::node::NodeRef<alloc[24b8200b0946867]::collections::btree::node::marker::Mut, u64, quinn_proto::connection::spaces::SentPacket, alloc[24b8200b0946867]::collections::btree::node::marker::Leaf>, alloc[24b8200b0946867]::collections::btree::node::marker::Edge>>::insert_recursing::<alloc[24b8200b0946867]::alloc::Global, <alloc[24b8200b0946867]::collections::btree::map::entry::VacantEntry<u64, quinn_proto::connection::spaces::SentPacket>>::insert_entry::{closure#0}>"
+tcpdown,Tachyon beta,rust-box,сервер,13,1.21,Процесс,peer,<quinn_proto::connection::Connection>::on_packet_acked
+tcpdown,Tachyon beta,rust-box,сервер,14,1.21,Процесс,peer,<quinn_proto::connection::Connection>::pto_time_and_space
+tcpdown,Tachyon beta,rust-box,сервер,15,1.21,Процесс,peer,<quinn_proto::connection::spaces::PacketSpace>::take
+tcpdown,Tachyon beta,rust-box,сервер,16,1.21,Процесс,peer,<quinn_proto::connection::spaces::Retransmits>::is_empty
+tcpdown,Tachyon beta,rust-box,сервер,17,0.91,Linux,[kernel.kallsyms],do_syscall_64
+tcpdown,Tachyon beta,rust-box,сервер,18,0.91,Linux,[kernel.kallsyms],ktime_get_ts64
+tcpdown,Tachyon beta,rust-box,сервер,19,0.91,Процесс,libc.so.6,epoll_wait
+tcpdown,Tachyon beta,rust-box,сервер,20,0.91,Процесс,peer,<quinn_udp::imp::UdpSocketState>::recv
+tcpdown,Tachyon beta,rust-box,сервер,21,0.91,Процесс,peer,<quinn_proto::connection::send_buffer::SendBuffer>::poll_transmit
+tcpdown,Tachyon beta,rust-box,сервер,22,0.91,Процесс,peer,<rustls::crypto::ring::quic::HeaderProtectionKey>::xor_in_place
+tcpdown,Tachyon beta,rust-box,сервер,23,0.91,Процесс,peer,<tokio::runtime::scheduler::multi_thread::worker::Context>::park_internal
+tcpdown,Tachyon beta,rust-box,сервер,24,0.91,Процесс,peer,ring_core_0_17_14__gcm_ghash_vpclmulqdq_avx2_1
+tcpdown,Tachyon beta,rust-box,сервер,25,0.61,Linux,[kernel.kallsyms],____sys_sendmsg
+tcpdown,Tachyon beta,rust-box,сервер,26,0.61,Linux,[kernel.kallsyms],__check_object_size.part.0
+tcpdown,Tachyon beta,rust-box,сервер,27,0.61,Linux,[kernel.kallsyms],__dev_queue_xmit
+tcpdown,Tachyon beta,rust-box,сервер,28,0.61,Linux,[kernel.kallsyms],__import_iovec
+tcpdown,Tachyon beta,rust-box,сервер,29,0.61,Linux,[kernel.kallsyms],__ip_append_data
+tcpdown,Tachyon beta,rust-box,сервер,30,0.61,Linux,[kernel.kallsyms],_copy_from_iter
+tcpup,rust-box,Tachyon beta,клиент,1,7.67,Linux,[kernel.kallsyms],iowrite16
+tcpup,rust-box,Tachyon beta,клиент,2,3.04,Процесс,rust,ring_core_0_17_14__aes_gcm_enc_update_vaes_avx2
+tcpup,rust-box,Tachyon beta,клиент,3,2.93,Процесс,rust,<tokio::runtime::scheduler::multi_thread::worker::Context>::park_internal
+tcpup,rust-box,Tachyon beta,клиент,4,2.71,Linux,[kernel.kallsyms],_copy_to_iter
+tcpup,rust-box,Tachyon beta,клиент,5,2.59,Процесс,rust,<quinn_proto::connection::Connection>::poll_transmit
+tcpup,rust-box,Tachyon beta,клиент,6,1.47,Linux,[kernel.kallsyms],_copy_from_iter
+tcpup,rust-box,Tachyon beta,клиент,7,1.47,Процесс,rust,<tokio::runtime::scheduler::multi_thread::worker::Context>::run
+tcpup,rust-box,Tachyon beta,клиент,8,1.24,Linux,[kernel.kallsyms],virtqueue_add_split
+tcpup,rust-box,Tachyon beta,клиент,9,1.24,Процесс,[vdso],Без имени
+tcpup,rust-box,Tachyon beta,клиент,10,1.24,Процесс,libc.so.6,epoll_wait
+tcpup,rust-box,Tachyon beta,клиент,11,1.13,Процесс,libc.so.6,clock_gettime
+tcpup,rust-box,Tachyon beta,клиент,12,1.01,Linux,[kernel.kallsyms],clear_page_erms
+tcpup,rust-box,Tachyon beta,клиент,13,1.01,Linux,[kernel.kallsyms],do_syscall_64
+tcpup,rust-box,Tachyon beta,клиент,14,1.01,Процесс,rust,<mvpn_hysteria2::bbr::Sender>::event
+tcpup,rust-box,Tachyon beta,клиент,15,0.9,Процесс,rust,<quinn_proto::connection::Connection>::process_payload
+tcpup,rust-box,Tachyon beta,клиент,16,0.9,Процесс,rust,<quinn::endpoint::RecvState>::poll_socket
+tcpup,rust-box,Tachyon beta,клиент,17,0.79,Linux,[kernel.kallsyms],__memset
+tcpup,rust-box,Tachyon beta,клиент,18,0.79,Linux,[kernel.kallsyms],finish_task_switch.isra.0
+tcpup,rust-box,Tachyon beta,клиент,19,0.79,Процесс,rust,<quinn_proto::connection::streams::state::StreamsState>::received_ack_of
+tcpup,rust-box,Tachyon beta,клиент,20,0.79,Процесс,rust,<quinn_proto::connection::streams::state::StreamsState>::write_stream_frames
+tcpup,rust-box,Tachyon beta,клиент,21,0.68,Linux,[kernel.kallsyms],__fdget
+tcpup,rust-box,Tachyon beta,клиент,22,0.68,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpup,rust-box,Tachyon beta,клиент,23,0.68,Процесс,rust,<quinn_proto::connection::Connection>::on_ack_received
+tcpup,rust-box,Tachyon beta,клиент,24,0.68,Процесс,rust,<quinn_proto::connection::Connection>::pto_time_and_space
+tcpup,rust-box,Tachyon beta,клиент,25,0.68,Процесс,rust,<tokio::time::instant::Instant>::now
+tcpup,rust-box,Tachyon beta,клиент,26,0.68,Процесс,rust,<quinn::endpoint::EndpointDriver as core::future::future::Future>::poll
+tcpup,rust-box,Tachyon beta,клиент,27,0.56,Linux,[kernel.kallsyms],__check_object_size.part.0
+tcpup,rust-box,Tachyon beta,клиент,28,0.56,Linux,[kernel.kallsyms],__put_user_nocheck_4
+tcpup,rust-box,Tachyon beta,клиент,29,0.56,Linux,[kernel.kallsyms],do_recvmmsg
+tcpup,rust-box,Tachyon beta,клиент,30,0.56,Linux,[kernel.kallsyms],skb_segment
+tcpup,rust-box,Tachyon beta,сервер,1,11.2,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpup,rust-box,Tachyon beta,сервер,2,2.78,Linux,[kernel.kallsyms],iowrite16
+tcpup,rust-box,Tachyon beta,сервер,3,1.23,Linux,[kernel.kallsyms],do_syscall_64
+tcpup,rust-box,Tachyon beta,сервер,4,0.9,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpup,rust-box,Tachyon beta,сервер,5,0.84,Linux,[kernel.kallsyms],_copy_to_iter
+tcpup,rust-box,Tachyon beta,сервер,6,0.84,Linux,[kernel.kallsyms],fib_table_lookup
+tcpup,rust-box,Tachyon beta,сервер,7,0.84,Linux,[kernel.kallsyms],handle_softirqs
+tcpup,rust-box,Tachyon beta,сервер,8,0.84,Процесс,libc.so.6,recvmmsg
+tcpup,rust-box,Tachyon beta,сервер,9,0.81,Linux,[kernel.kallsyms],_copy_from_iter
+tcpup,rust-box,Tachyon beta,сервер,10,0.68,Процесс,[vdso],Без имени
+tcpup,rust-box,Tachyon beta,сервер,11,0.65,Linux,[kernel.kallsyms],do_recvmmsg
+tcpup,rust-box,Tachyon beta,сервер,12,0.65,Linux,[kernel.kallsyms],ip_route_input_slow
+tcpup,rust-box,Tachyon beta,сервер,13,0.61,Linux,[kernel.kallsyms],__tcp_transmit_skb
+tcpup,rust-box,Tachyon beta,сервер,14,0.61,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+tcpup,rust-box,Tachyon beta,сервер,15,0.58,Linux,[kernel.kallsyms],ip_protocol_deliver_rcu
+tcpup,rust-box,Tachyon beta,сервер,16,0.52,Linux,[kernel.kallsyms],__sys_sendto
+tcpup,rust-box,Tachyon beta,сервер,17,0.52,Linux,[kernel.kallsyms],aa_inet_msg_perm
+tcpup,rust-box,Tachyon beta,сервер,18,0.52,Linux,[kernel.kallsyms],mod_memcg_state
+tcpup,rust-box,Tachyon beta,сервер,19,0.48,Linux,[kernel.kallsyms],clear_page_erms
+tcpup,rust-box,Tachyon beta,сервер,20,0.48,Linux,[kernel.kallsyms],ip_finish_output2
+tcpup,rust-box,Tachyon beta,сервер,21,0.45,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+tcpup,rust-box,Tachyon beta,сервер,22,0.45,Linux,[kernel.kallsyms],tcp_data_queue
+tcpup,rust-box,Tachyon beta,сервер,23,0.42,Linux,[kernel.kallsyms],__fib_validate_source
+tcpup,rust-box,Tachyon beta,сервер,24,0.42,Linux,[kernel.kallsyms],udp_recvmsg
+tcpup,rust-box,Tachyon beta,сервер,25,0.39,Linux,[kernel.kallsyms],__alloc_skb
+tcpup,rust-box,Tachyon beta,сервер,26,0.39,Linux,[kernel.kallsyms],__skb_recv_udp
+tcpup,rust-box,Tachyon beta,сервер,27,0.39,Linux,[kernel.kallsyms],__virt_addr_valid
+tcpup,rust-box,Tachyon beta,сервер,28,0.39,Linux,[kernel.kallsyms],ip_rcv_core
+tcpup,rust-box,Tachyon beta,сервер,29,0.39,Linux,[kernel.kallsyms],kmem_cache_free
+tcpup,rust-box,Tachyon beta,сервер,30,0.39,Linux,[kernel.kallsyms],loopback_xmit
+tcpup,Tachyon beta,Tachyon beta,клиент,1,3.04,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpup,Tachyon beta,Tachyon beta,клиент,2,2.28,Процесс,[vdso],Без имени
+tcpup,Tachyon beta,Tachyon beta,клиент,3,2.0,Процесс,libc.so.6,Без имени
+tcpup,Tachyon beta,Tachyon beta,клиент,4,1.52,Linux,[kernel.kallsyms],finish_task_switch.isra.0
+tcpup,Tachyon beta,Tachyon beta,клиент,5,1.43,Linux,[kernel.kallsyms],iowrite16
+tcpup,Tachyon beta,Tachyon beta,клиент,6,1.43,Процесс,libc.so.6,epoll_wait
+tcpup,Tachyon beta,Tachyon beta,клиент,7,1.33,Linux,[kernel.kallsyms],virtqueue_add_split
+tcpup,Tachyon beta,Tachyon beta,клиент,8,1.24,Процесс,libc.so.6,clock_gettime
+tcpup,Tachyon beta,Tachyon beta,клиент,9,1.14,Linux,[kernel.kallsyms],do_syscall_64
+tcpup,Tachyon beta,Tachyon beta,клиент,10,1.05,Linux,[kernel.kallsyms],__memset
+tcpup,Tachyon beta,Tachyon beta,клиент,11,0.95,Linux,[kernel.kallsyms],_copy_to_iter
+tcpup,Tachyon beta,Tachyon beta,клиент,12,0.95,Linux,[kernel.kallsyms],check_heap_object
+tcpup,Tachyon beta,Tachyon beta,клиент,13,0.95,Linux,[kernel.kallsyms],kmem_cache_free
+tcpup,Tachyon beta,Tachyon beta,клиент,14,0.86,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpup,Tachyon beta,Tachyon beta,клиент,15,0.86,Linux,[kernel.kallsyms],skb_segment
+tcpup,Tachyon beta,Tachyon beta,клиент,16,0.76,Процесс,beta,Без имени
+tcpup,Tachyon beta,Tachyon beta,клиент,17,0.76,Процесс,libc.so.6,recvmmsg
+tcpup,Tachyon beta,Tachyon beta,клиент,18,0.67,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+tcpup,Tachyon beta,Tachyon beta,клиент,19,0.67,Linux,[kernel.kallsyms],clear_page_erms
+tcpup,Tachyon beta,Tachyon beta,клиент,20,0.67,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+tcpup,Tachyon beta,Tachyon beta,клиент,21,0.67,Linux,[kernel.kallsyms],tun_net_xmit
+tcpup,Tachyon beta,Tachyon beta,клиент,22,0.67,Процесс,beta,Без имени
+tcpup,Tachyon beta,Tachyon beta,клиент,23,0.67,Процесс,libc.so.6,malloc
+tcpup,Tachyon beta,Tachyon beta,клиент,24,0.57,Linux,[kernel.kallsyms],__check_object_size.part.0
+tcpup,Tachyon beta,Tachyon beta,клиент,25,0.57,Linux,[kernel.kallsyms],__hrtimer_init
+tcpup,Tachyon beta,Tachyon beta,клиент,26,0.57,Linux,[kernel.kallsyms],_copy_from_iter
+tcpup,Tachyon beta,Tachyon beta,клиент,27,0.57,Linux,[kernel.kallsyms],ep_poll
+tcpup,Tachyon beta,Tachyon beta,клиент,28,0.57,Linux,[kernel.kallsyms],tun_put_user.isra.0
+tcpup,Tachyon beta,Tachyon beta,клиент,29,0.57,Процесс,beta,Без имени
+tcpup,Tachyon beta,Tachyon beta,клиент,30,0.57,Процесс,beta,Без имени
+tcpup,Tachyon beta,Tachyon beta,сервер,1,11.21,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpup,Tachyon beta,Tachyon beta,сервер,2,6.36,Linux,[kernel.kallsyms],iowrite16
+tcpup,Tachyon beta,Tachyon beta,сервер,3,1.21,Linux,[kernel.kallsyms],do_syscall_64
+tcpup,Tachyon beta,Tachyon beta,сервер,4,0.95,Linux,[kernel.kallsyms],fib_table_lookup
+tcpup,Tachyon beta,Tachyon beta,сервер,5,0.81,Процесс,[vdso],Без имени
+tcpup,Tachyon beta,Tachyon beta,сервер,6,0.78,Linux,[kernel.kallsyms],ip_route_input_slow
+tcpup,Tachyon beta,Tachyon beta,сервер,7,0.72,Linux,[kernel.kallsyms],_copy_to_iter
+tcpup,Tachyon beta,Tachyon beta,сервер,8,0.72,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpup,Tachyon beta,Tachyon beta,сервер,9,0.66,Linux,[kernel.kallsyms],__netif_receive_skb_core.constprop.0
+tcpup,Tachyon beta,Tachyon beta,сервер,10,0.66,Linux,[kernel.kallsyms],_copy_from_iter
+tcpup,Tachyon beta,Tachyon beta,сервер,11,0.66,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+tcpup,Tachyon beta,Tachyon beta,сервер,12,0.58,Linux,[kernel.kallsyms],_copy_from_user
+tcpup,Tachyon beta,Tachyon beta,сервер,13,0.55,Linux,[kernel.kallsyms],__tcp_transmit_skb
+tcpup,Tachyon beta,Tachyon beta,сервер,14,0.55,Linux,[kernel.kallsyms],aa_inet_msg_perm
+tcpup,Tachyon beta,Tachyon beta,сервер,15,0.55,Linux,[kernel.kallsyms],ip_finish_output2
+tcpup,Tachyon beta,Tachyon beta,сервер,16,0.55,Процесс,libc.so.6,__send
+tcpup,Tachyon beta,Tachyon beta,сервер,17,0.55,Процесс,libc.so.6,recvmmsg
+tcpup,Tachyon beta,Tachyon beta,сервер,18,0.52,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+tcpup,Tachyon beta,Tachyon beta,сервер,19,0.49,Linux,[kernel.kallsyms],__dev_queue_xmit
+tcpup,Tachyon beta,Tachyon beta,сервер,20,0.49,Linux,[kernel.kallsyms],tcp_sendmsg_locked
+tcpup,Tachyon beta,Tachyon beta,сервер,21,0.49,Linux,[kernel.kallsyms],udp_recvmsg
+tcpup,Tachyon beta,Tachyon beta,сервер,22,0.46,Linux,[kernel.kallsyms],copy_msghdr_from_user
+tcpup,Tachyon beta,Tachyon beta,сервер,23,0.46,Linux,[kernel.kallsyms],ip_rcv_core
+tcpup,Tachyon beta,Tachyon beta,сервер,24,0.43,Linux,[kernel.kallsyms],handle_softirqs
+tcpup,Tachyon beta,Tachyon beta,сервер,25,0.43,Linux,[kernel.kallsyms],kmem_cache_free
+tcpup,Tachyon beta,Tachyon beta,сервер,26,0.43,Linux,[kernel.kallsyms],x64_sys_call
+tcpup,Tachyon beta,Tachyon beta,сервер,27,0.4,Linux,[kernel.kallsyms],____sys_recvmsg
+tcpup,Tachyon beta,Tachyon beta,сервер,28,0.4,Linux,[kernel.kallsyms],__rcu_read_lock
+tcpup,Tachyon beta,Tachyon beta,сервер,29,0.4,Linux,[kernel.kallsyms],__rcu_read_unlock
+tcpup,Tachyon beta,Tachyon beta,сервер,30,0.4,Linux,[kernel.kallsyms],mod_memcg_state
+tcpdown,rust-box,Tachyon beta,клиент,1,3.41,Процесс,rust,ring_core_0_17_14__aes_gcm_dec_update_vaes_avx2
+tcpdown,rust-box,Tachyon beta,клиент,2,3.21,Linux,[kernel.kallsyms],_copy_to_iter
+tcpdown,rust-box,Tachyon beta,клиент,3,3.21,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpdown,rust-box,Tachyon beta,клиент,4,3.01,Linux,[kernel.kallsyms],_copy_from_iter
+tcpdown,rust-box,Tachyon beta,клиент,5,2.4,Linux,[kernel.kallsyms],iowrite16
+tcpdown,rust-box,Tachyon beta,клиент,6,1.6,Linux,[kernel.kallsyms],finish_task_switch.isra.0
+tcpdown,rust-box,Tachyon beta,клиент,7,1.6,Процесс,rust,ring::aead::aes_gcm::open
+tcpdown,rust-box,Tachyon beta,клиент,8,1.4,Linux,[kernel.kallsyms],do_syscall_64
+tcpdown,rust-box,Tachyon beta,клиент,9,1.4,Процесс,rust,<quinn_proto::connection::Connection>::process_payload
+tcpdown,rust-box,Tachyon beta,клиент,10,1.4,Процесс,rust,ring_core_0_17_14__gcm_ghash_vpclmulqdq_avx2_1
+tcpdown,rust-box,Tachyon beta,клиент,11,1.2,Процесс,[vdso],Без имени
+tcpdown,rust-box,Tachyon beta,клиент,12,1.2,Процесс,libc.so.6,Без имени
+tcpdown,rust-box,Tachyon beta,клиент,13,1.0,Linux,[kernel.kallsyms],mod_memcg_state
+tcpdown,rust-box,Tachyon beta,клиент,14,1.0,Linux,[kernel.kallsyms],tcp_v4_rcv
+tcpdown,rust-box,Tachyon beta,клиент,15,1.0,Процесс,libc.so.6,epoll_wait
+tcpdown,rust-box,Tachyon beta,клиент,16,1.0,Процесс,libc.so.6,writev
+tcpdown,rust-box,Tachyon beta,клиент,17,1.0,Процесс,rust,<tokio::runtime::io::scheduled_io::Readiness as core::future::future::Future>::poll
+tcpdown,rust-box,Tachyon beta,клиент,18,0.8,Linux,[kernel.kallsyms],__check_object_size.part.0
+tcpdown,rust-box,Tachyon beta,клиент,19,0.8,Linux,[kernel.kallsyms],apparmor_file_permission
+tcpdown,rust-box,Tachyon beta,клиент,20,0.8,Linux,[kernel.kallsyms],clear_page_erms
+tcpdown,rust-box,Tachyon beta,клиент,21,0.8,Linux,[kernel.kallsyms],get_page_from_freelist
+tcpdown,rust-box,Tachyon beta,клиент,22,0.8,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpdown,rust-box,Tachyon beta,клиент,23,0.8,Процесс,libc.so.6,Без имени
+tcpdown,rust-box,Tachyon beta,клиент,24,0.8,Процесс,rust,<mvpn_core::tun::Prepared>::run::{closure#0}::{closure#4}
+tcpdown,rust-box,Tachyon beta,клиент,25,0.8,Процесс,rust,<quinn_proto::endpoint::Endpoint>::handle
+tcpdown,rust-box,Tachyon beta,клиент,26,0.6,Linux,[kernel.kallsyms],__alloc_skb
+tcpdown,rust-box,Tachyon beta,клиент,27,0.6,Linux,[kernel.kallsyms],__netif_receive_skb_core.constprop.0
+tcpdown,rust-box,Tachyon beta,клиент,28,0.6,Linux,[kernel.kallsyms],__tcp_transmit_skb
+tcpdown,rust-box,Tachyon beta,клиент,29,0.6,Linux,[kernel.kallsyms],check_heap_object
+tcpdown,rust-box,Tachyon beta,клиент,30,0.6,Linux,[kernel.kallsyms],free_unref_page
+tcpdown,rust-box,Tachyon beta,сервер,1,7.69,Linux,[kernel.kallsyms],_copy_to_iter
+tcpdown,rust-box,Tachyon beta,сервер,2,5.26,Linux,[kernel.kallsyms],clear_page_erms
+tcpdown,rust-box,Tachyon beta,сервер,3,2.83,Процесс,libc.so.6,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,4,2.02,Процесс,libc.so.6,recvmmsg
+tcpdown,rust-box,Tachyon beta,сервер,5,1.21,Linux,[kernel.kallsyms],netem_enqueue
+tcpdown,rust-box,Tachyon beta,сервер,6,1.21,Процесс,[vdso],Без имени
+tcpdown,rust-box,Tachyon beta,сервер,7,1.21,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,8,0.81,Linux,[kernel.kallsyms],__get_user_8
+tcpdown,rust-box,Tachyon beta,сервер,9,0.81,Linux,[kernel.kallsyms],__rcu_read_unlock
+tcpdown,rust-box,Tachyon beta,сервер,10,0.81,Linux,[kernel.kallsyms],_raw_spin_unlock_irq
+tcpdown,rust-box,Tachyon beta,сервер,11,0.81,Linux,[kernel.kallsyms],import_iovec
+tcpdown,rust-box,Tachyon beta,сервер,12,0.81,Linux,[kernel.kallsyms],ip_route_input_slow
+tcpdown,rust-box,Tachyon beta,сервер,13,0.81,Linux,[kernel.kallsyms],ip_route_output_key_hash_rcu
+tcpdown,rust-box,Tachyon beta,сервер,14,0.81,Linux,[kernel.kallsyms],select_estimate_accuracy
+tcpdown,rust-box,Tachyon beta,сервер,15,0.81,Linux,[kernel.kallsyms],syscall_exit_to_user_mode
+tcpdown,rust-box,Tachyon beta,сервер,16,0.81,Процесс,libc.so.6,clock_gettime
+tcpdown,rust-box,Tachyon beta,сервер,17,0.81,Процесс,libc.so.6,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,18,0.81,Процесс,libc.so.6,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,19,0.81,Процесс,libc.so.6,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,20,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,21,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,22,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,23,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,24,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,25,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,26,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,27,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,28,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,29,0.81,Процесс,peer,Без имени
+tcpdown,rust-box,Tachyon beta,сервер,30,0.4,Linux,[kernel.kallsyms],____sys_recvmsg
+tcpdown,Tachyon beta,Tachyon beta,клиент,1,6.74,Процесс,beta,Без имени
+tcpdown,Tachyon beta,Tachyon beta,клиент,2,3.52,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpdown,Tachyon beta,Tachyon beta,клиент,3,3.37,Linux,[kernel.kallsyms],iowrite16
+tcpdown,Tachyon beta,Tachyon beta,клиент,4,2.3,Linux,[kernel.kallsyms],tun_get_user
+tcpdown,Tachyon beta,Tachyon beta,клиент,5,1.99,Linux,[kernel.kallsyms],do_syscall_64
+tcpdown,Tachyon beta,Tachyon beta,клиент,6,1.84,Процесс,beta,Без имени
+tcpdown,Tachyon beta,Tachyon beta,клиент,7,1.68,Linux,[kernel.kallsyms],handle_softirqs
+tcpdown,Tachyon beta,Tachyon beta,клиент,8,1.53,Процесс,beta,Без имени
+tcpdown,Tachyon beta,Tachyon beta,клиент,9,1.38,Linux,[kernel.kallsyms],__memset
+tcpdown,Tachyon beta,Tachyon beta,клиент,10,1.38,Linux,[kernel.kallsyms],_copy_to_iter
+tcpdown,Tachyon beta,Tachyon beta,клиент,11,1.38,Linux,[kernel.kallsyms],tcp_v4_rcv
+tcpdown,Tachyon beta,Tachyon beta,клиент,12,1.07,Linux,[kernel.kallsyms],__kmalloc_node_track_caller
+tcpdown,Tachyon beta,Tachyon beta,клиент,13,0.92,Linux,[kernel.kallsyms],__inet_lookup_established
+tcpdown,Tachyon beta,Tachyon beta,клиент,14,0.92,Linux,[kernel.kallsyms],__rcu_read_unlock
+tcpdown,Tachyon beta,Tachyon beta,клиент,15,0.92,Linux,[kernel.kallsyms],check_heap_object
+tcpdown,Tachyon beta,Tachyon beta,клиент,16,0.92,Linux,[kernel.kallsyms],ip_rcv
+tcpdown,Tachyon beta,Tachyon beta,клиент,17,0.92,Linux,[kernel.kallsyms],pvclock_clocksource_read_nowd
+tcpdown,Tachyon beta,Tachyon beta,клиент,18,0.92,Linux,[kernel.kallsyms],skb_release_data
+tcpdown,Tachyon beta,Tachyon beta,клиент,19,0.92,Процесс,libc.so.6,Без имени
+tcpdown,Tachyon beta,Tachyon beta,клиент,20,0.77,Linux,[kernel.kallsyms],__alloc_skb
+tcpdown,Tachyon beta,Tachyon beta,клиент,21,0.77,Linux,[kernel.kallsyms],__xfrm_policy_check2.constprop.0
+tcpdown,Tachyon beta,Tachyon beta,клиент,22,0.77,Linux,[kernel.kallsyms],csum_partial
+tcpdown,Tachyon beta,Tachyon beta,клиент,23,0.77,Linux,[kernel.kallsyms],kmem_cache_alloc_node
+tcpdown,Tachyon beta,Tachyon beta,клиент,24,0.77,Linux,[kernel.kallsyms],tcp_add_backlog
+tcpdown,Tachyon beta,Tachyon beta,клиент,25,0.77,Linux,[kernel.kallsyms],vfs_write
+tcpdown,Tachyon beta,Tachyon beta,клиент,26,0.77,Процесс,libc.so.6,write
+tcpdown,Tachyon beta,Tachyon beta,клиент,27,0.61,Linux,[kernel.kallsyms],sk_filter_trim_cap
+tcpdown,Tachyon beta,Tachyon beta,клиент,28,0.61,Linux,[kernel.kallsyms],sock_alloc_send_pskb
+tcpdown,Tachyon beta,Tachyon beta,клиент,29,0.61,Linux,[kernel.kallsyms],tcp_v4_early_demux
+tcpdown,Tachyon beta,Tachyon beta,клиент,30,0.61,Linux,[kernel.kallsyms],tun_chr_write_iter
+tcpdown,Tachyon beta,Tachyon beta,сервер,1,5.13,Linux,[kernel.kallsyms],_copy_to_iter
+tcpdown,Tachyon beta,Tachyon beta,сервер,2,3.42,Процесс,libc.so.6,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,3,2.99,Linux,[kernel.kallsyms],clear_page_erms
+tcpdown,Tachyon beta,Tachyon beta,сервер,4,2.56,Linux,[kernel.kallsyms],_copy_from_iter
+tcpdown,Tachyon beta,Tachyon beta,сервер,5,2.56,Процесс,libc.so.6,malloc
+tcpdown,Tachyon beta,Tachyon beta,сервер,6,1.71,Linux,[kernel.kallsyms],finish_task_switch.isra.0
+tcpdown,Tachyon beta,Tachyon beta,сервер,7,1.28,Linux,[kernel.kallsyms],_copy_from_user
+tcpdown,Tachyon beta,Tachyon beta,сервер,8,1.28,Linux,[kernel.kallsyms],_raw_spin_unlock_irqrestore
+tcpdown,Tachyon beta,Tachyon beta,сервер,9,1.28,Linux,[kernel.kallsyms],blkcg_maybe_throttle_current
+tcpdown,Tachyon beta,Tachyon beta,сервер,10,1.28,Процесс,peer,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,11,0.85,Linux,[kernel.kallsyms],__get_user_8
+tcpdown,Tachyon beta,Tachyon beta,сервер,12,0.85,Linux,[kernel.kallsyms],_raw_spin_unlock_bh
+tcpdown,Tachyon beta,Tachyon beta,сервер,13,0.85,Linux,[kernel.kallsyms],handle_softirqs
+tcpdown,Tachyon beta,Tachyon beta,сервер,14,0.85,Linux,[kernel.kallsyms],netem_enqueue
+tcpdown,Tachyon beta,Tachyon beta,сервер,15,0.85,Linux,[kernel.kallsyms],put_cmsg
+tcpdown,Tachyon beta,Tachyon beta,сервер,16,0.85,Linux,[kernel.kallsyms],syscall_exit_to_user_mode
+tcpdown,Tachyon beta,Tachyon beta,сервер,17,0.85,Процесс,libc.so.6,epoll_wait
+tcpdown,Tachyon beta,Tachyon beta,сервер,18,0.85,Процесс,libc.so.6,recvmmsg
+tcpdown,Tachyon beta,Tachyon beta,сервер,19,0.85,Процесс,libc.so.6,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,20,0.85,Процесс,libc.so.6,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,21,0.85,Процесс,peer,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,22,0.85,Процесс,peer,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,23,0.85,Процесс,peer,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,24,0.85,Процесс,peer,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,25,0.85,Процесс,peer,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,26,0.85,Процесс,peer,Без имени
+tcpdown,Tachyon beta,Tachyon beta,сервер,27,0.43,Linux,[kernel.kallsyms],____sys_recvmsg
+tcpdown,Tachyon beta,Tachyon beta,сервер,28,0.43,Linux,[kernel.kallsyms],__check_object_size
+tcpdown,Tachyon beta,Tachyon beta,сервер,29,0.43,Linux,[kernel.kallsyms],__check_object_size.part.0
+tcpdown,Tachyon beta,Tachyon beta,сервер,30,0.43,Linux,[kernel.kallsyms],__dev_xmit_skb

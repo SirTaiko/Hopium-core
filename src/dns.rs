@@ -4,8 +4,10 @@ mod cache;
 mod fakeip;
 pub(crate) use cache::RequestKey;
 mod transport;
+#[cfg(feature = "fakeip")]
 use hickory_proto::rr::{Record, rdata::A};
 use ipnet::Ipv4Net;
+#[cfg(feature = "fakeip")]
 use std::sync::Arc;
 
 use std::collections::{HashMap, HashSet};
@@ -337,6 +339,12 @@ impl DnsConfig {
                 return Err(config_error(format!("{p}/tag"), "duplicate DNS server tag"));
             }
             if s.kind == "fakeip" {
+                if !cfg!(feature = "fakeip") {
+                    return Err(config_error(
+                        format!("{p}/type"),
+                        "FakeIP requires fakeip feature",
+                    ));
+                }
                 if fake {
                     return Err(config_error(
                         format!("{p}/type"),
@@ -537,13 +545,16 @@ struct CacheKey {
 }
 pub(crate) struct Resolver {
     config: DnsConfig,
+    max_entries: usize,
+    #[cfg(feature = "fakeip")]
     fake: Option<Arc<fakeip::FakeIp>>,
     cache: Mutex<cache::WireCache>,
     #[cfg(windows)]
     physical_transports: transport::PhysicalTransports,
 }
 impl Resolver {
-    pub(crate) fn new(config: DnsConfig) -> io::Result<Self> {
+    pub(crate) fn new(config: DnsConfig, profile: crate::config::Optimisation) -> io::Result<Self> {
+        #[cfg(feature = "fakeip")]
         let fake = config
             .fake_identity()
             .map(|(pool, path, migration)| {
@@ -552,6 +563,11 @@ impl Resolver {
             .transpose()?;
         Ok(Self {
             config,
+            max_entries: match profile {
+                crate::config::Optimisation::Client => 1024,
+                crate::config::Optimisation::Server => 8192,
+            },
+            #[cfg(feature = "fakeip")]
             fake,
             cache: Mutex::default(),
             #[cfg(windows)]
@@ -559,9 +575,16 @@ impl Resolver {
         })
     }
     pub(crate) async fn reverse(&self, ip: IpAddr) -> io::Result<Option<String>> {
+        #[cfg(not(feature = "fakeip"))]
+        {
+            let _ = ip;
+            Ok(None)
+        }
+        #[cfg(feature = "fakeip")]
         if ip.to_canonical().is_ipv6() {
             return Ok(None);
         }
+        #[cfg(feature = "fakeip")]
         match &self.fake {
             Some(store) => store.on_worker(move |store| store.reverse(ip)).await,
             None => Ok(None),
@@ -741,6 +764,7 @@ impl Resolver {
             || (self.config.strategy == "ipv6_only" && ty == RecordType::A);
         if !filtered && let Some(server) = self.select(&name, ty, None, mode, true)? {
             if self.config.servers[server].kind == "fakeip" {
+                #[cfg(feature = "fakeip")]
                 if ty == RecordType::A {
                     if !crate::wire::valid_host(&name) {
                         return Err(invalid("invalid FakeIP domain"));

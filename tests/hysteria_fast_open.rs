@@ -18,6 +18,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_server(|config| Server::bind("127.0.0.1:0".parse().unwrap(), config).unwrap())
+    }
+
+    fn with_server(bind: impl FnOnce(ServerConfig) -> Server) -> Self {
         let key = rcgen::KeyPair::generate().unwrap();
         let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
         let now = rcgen::date_time_ymd(1970, 1, 1) + std::time::UNIX_EPOCH.elapsed().unwrap();
@@ -27,7 +31,7 @@ impl Fixture {
         let password = getrandom::u64().unwrap().to_string();
         let config =
             ServerConfig::new(&cert, &key.serialize_pem(), vec![password.clone()]).unwrap();
-        let server = Server::bind("127.0.0.1:0".parse().unwrap(), config).unwrap();
+        let server = bind(config);
         Self {
             server,
             cert,
@@ -43,7 +47,7 @@ impl Fixture {
         request
     }
 
-    async fn client(&self) -> Client {
+    fn client_config(&self) -> ClientConfig {
         ClientConfig::new(
             "127.0.0.1".into(),
             self.server.local_addr().unwrap().port(),
@@ -52,9 +56,10 @@ impl Fixture {
             Some(self.cert.clone()),
         )
         .unwrap()
-        .connect()
-        .await
-        .unwrap()
+    }
+
+    async fn client(&self) -> Client {
+        self.client_config().connect().await.unwrap()
     }
 
     async fn proxy(&self, protocol: &str, fast: bool) -> Engine {
@@ -368,6 +373,81 @@ async fn parallel_streams_make_progress_across_half_close_and_backpressure() {
         }
         while let Some(done) = jobs.join_next().await {
             done.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn multiple_udp_sockets_share_one_live_peer_limit() {
+    timeout(Duration::from_secs(8), async {
+        let (limit, current) = tokio::sync::watch::channel(1);
+        let fixture = Fixture::with_server(|config| {
+            assert!(config.clone().with_udp_sockets(0).is_err());
+            assert!(config.clone().with_udp_sockets(17).is_err());
+            Server::bind_with_peer_limit(
+                "127.0.0.1:0".parse().unwrap(),
+                config.with_udp_sockets(4).unwrap(),
+                current,
+            )
+            .unwrap()
+        });
+        let first = fixture.client().await;
+        for _ in 0..4 {
+            assert!(fixture.client_config().connect().await.is_err());
+        }
+        limit.send(2).unwrap();
+        let second = fixture.client().await;
+        limit.send(1).unwrap();
+        assert!(fixture.client_config().connect().await.is_err());
+        for (i, client) in [first, second].iter().enumerate() {
+            let mut stream = client.open_tcp_fast("127.0.0.1:8080").await.unwrap();
+            let mut peer = fixture.request().await.accept().await.unwrap();
+            peer.write_u8(i as u8).await.unwrap();
+            peer.shutdown().await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap() as usize, i);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn three_backpressured_streams_leave_room_for_another_request() {
+    // Stay below the individual 8 MiB credits. A slow application has not
+    // consumed any payload, so only connection-level credit is relevant.
+    const SIZE: usize = 7 * 1024 * 1024;
+    timeout(Duration::from_secs(30), async {
+        let fixture = Fixture::new();
+        let client = fixture.client().await;
+        let mut idle = Vec::new();
+        for id in 0..3 {
+            let (stream, peer) = tokio::join!(client.open_tcp("127.0.0.1:8080"), async {
+                fixture.request().await.accept().await
+            });
+            let mut stream = stream.unwrap();
+            let mut peer = peer.unwrap();
+            let data = vec![id; SIZE];
+            tokio::try_join!(peer.write_all(&data), stream.write_all(&data)).unwrap();
+            idle.push((stream, peer));
+        }
+        let mut stream = client.open_tcp_fast("127.0.0.1:8080").await.unwrap();
+        stream.write_all(b"ok").await.unwrap();
+        let mut peer = fixture.request().await.accept().await.unwrap();
+        let mut msg = [0; 2];
+        peer.read_exact(&mut msg).await.unwrap();
+        assert_eq!(&msg, b"ok");
+        peer.write_all(b"hi").await.unwrap();
+        stream.read_exact(&mut msg).await.unwrap();
+        assert_eq!(&msg, b"hi");
+        let mut data = vec![0; SIZE];
+        for (i, (mut stream, mut peer)) in idle.into_iter().enumerate() {
+            stream.read_exact(&mut data).await.unwrap();
+            assert!(data.iter().all(|&b| usize::from(b) == i));
+            peer.read_exact(&mut data).await.unwrap();
+            assert!(data.iter().all(|&b| usize::from(b) == i));
         }
     })
     .await

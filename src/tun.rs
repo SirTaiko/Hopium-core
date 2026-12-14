@@ -860,7 +860,7 @@ async fn udp_flows(
             };
             tokio::select! {
                 _ = flow.cancel.cancelled() => {}
-                _ = forward(&flow, &dst, packets, send, Some(ptb)) => {}
+                _ = forward(&flow, &dst, packets, crate::datagram::Replies::DropWhenFull(send), Some(ptb)) => {}
                 _ = respond => {}
             }
         });

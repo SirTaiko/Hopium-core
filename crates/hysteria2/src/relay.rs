@@ -22,10 +22,23 @@ struct DownloadStart {
 
 #[cfg(feature = "server")]
 impl DownloadStart {
+    const START: usize = 2 * 1024 * 1024;
+    const SMALL_READS: usize = 256 * 1024;
+
     fn new(inbound: bool) -> Self {
         Self {
-            remaining: if inbound { 2 * 1024 * 1024 } else { 0 },
+            remaining: if inbound { Self::START } else { 0 },
             since_yield: 0,
+        }
+    }
+
+    // Give siblings a chance to enqueue their first response before this
+    // stream can fill the connection budget. Bulk reads still grow to 128 KiB.
+    fn read_limit(&self, limit: usize) -> usize {
+        if self.remaining > Self::START - Self::SMALL_READS {
+            limit.min(16 * 1024)
+        } else {
+            limit
         }
     }
 
@@ -34,7 +47,7 @@ impl DownloadStart {
             return false;
         }
         self.since_yield += written;
-        if self.since_yield < 256 * 1024 {
+        if self.since_yield < 8 * 1024 {
             return false;
         }
         self.remaining = self.remaining.saturating_sub(self.since_yield);
@@ -71,6 +84,8 @@ impl Stream {
                 if n == 0 {
                     return self.send.shutdown().await;
                 }
+                #[cfg(feature = "server")]
+                let limit = start.read_limit(limit);
                 if n == capacity && capacity < limit {
                     capacity *= 2;
                 }
@@ -164,18 +179,21 @@ mod tests {
     fn download_start_is_bounded_and_skips_client_uploads() {
         let mut client = DownloadStart::new(false);
         let mut server = DownloadStart::new(true);
-        for turn in 0..16 {
-            for _ in 0..31 {
-                assert!(!server.should_yield(8192));
-            }
-            assert_eq!(server.should_yield(8192), turn < 8);
-            assert!(!client.should_yield(256 * 1024));
+        assert_eq!(client.read_limit(32 * 1024), 32 * 1024);
+        for turn in 0..=256 {
+            let expected = if turn < 32 { 16 * 1024 } else { 128 * 1024 };
+            assert_eq!(server.read_limit(128 * 1024), expected);
+            assert!(!server.should_yield(8191));
+            assert_eq!(server.should_yield(1), turn < 256);
+            assert!(!client.should_yield(8 * 1024));
         }
         let mut partial = DownloadStart::new(true);
-        for _ in 0..8 {
-            assert!(!partial.should_yield(128 * 1024));
-            assert!(!partial.should_yield(127 * 1024));
-            assert!(partial.should_yield(2048));
+        assert!(partial.should_yield(DownloadStart::SMALL_READS - 1));
+        assert_eq!(partial.read_limit(128 * 1024), 16 * 1024);
+        assert!(partial.should_yield(16 * 1024));
+        assert_eq!(partial.read_limit(128 * 1024), 128 * 1024);
+        for _ in 0..14 {
+            assert!(partial.should_yield(128 * 1024));
         }
         assert!(!partial.should_yield(256 * 1024));
     }

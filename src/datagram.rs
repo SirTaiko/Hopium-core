@@ -7,6 +7,7 @@ use bytes::Bytes;
 use std::{
     collections::HashMap,
     io,
+    pin::{Pin, pin},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -15,6 +16,81 @@ use std::{
 use tokio::{net::UdpSocket, sync::mpsc, task::JoinSet, time::timeout};
 
 pub(crate) type Packet = (Target, Bytes);
+
+/// The inbound owns the reply queue and chooses how to handle a busy writer.
+#[derive(Clone)]
+pub(crate) enum Replies {
+    Backpressure(mpsc::Sender<Packet>),
+    #[cfg(any(
+        test,
+        feature = "tun",
+        feature = "vless-inbound",
+        feature = "hysteria2-inbound"
+    ))]
+    DropWhenFull(mpsc::Sender<Packet>),
+    #[cfg(feature = "vless-inbound")]
+    Xudp(u16, mpsc::Sender<vless::xudp::Response>),
+}
+
+fn send_or_wait<T>(
+    tx: &mpsc::Sender<T>,
+    item: T,
+) -> Option<impl Future<Output = io::Result<()>> + '_> {
+    let item = tx.try_send(item).err()?.into_inner();
+    Some(async move {
+        tx.send(item)
+            .await
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    })
+}
+
+impl Replies {
+    /// Fast path for a free slot. Only a full queue with backpressure retains
+    /// a packet, and only the task for that destination stops reading.
+    fn offer(
+        &self,
+        _drops: &AtomicU64,
+        packet: Packet,
+    ) -> Option<impl Future<Output = io::Result<()>> + '_> {
+        match self {
+            #[cfg(any(
+                test,
+                feature = "tun",
+                feature = "vless-inbound",
+                feature = "hysteria2-inbound"
+            ))]
+            Self::DropWhenFull(tx) => {
+                let len = packet.1.len();
+                UdpQueueDrops::enqueue(_drops, tx, packet, len);
+                None
+            }
+            #[cfg(feature = "vless-inbound")]
+            Self::Xudp(_, tx) => send_or_wait(tx, vless::xudp::Response::Routed(packet))
+                .map(futures_util::future::Either::Right),
+            #[cfg(feature = "vless-inbound")]
+            Self::Backpressure(tx) => {
+                send_or_wait(tx, packet).map(futures_util::future::Either::Left)
+            }
+            #[cfg(not(feature = "vless-inbound"))]
+            Self::Backpressure(tx) => send_or_wait(tx, packet),
+        }
+    }
+
+    async fn deliver(&self, drops: &AtomicU64, packet: Packet) -> io::Result<()> {
+        if let Some(wait) = self.offer(drops, packet) {
+            wait.await?;
+        }
+        Ok(())
+    }
+}
+
+// Keep the same reservation future across select! iterations. Unrelated
+// uploads must not send a waiting destination to the back of the line.
+async fn flush_reply<F: Future<Output = io::Result<()>>>(
+    pending: Pin<&mut Option<F>>,
+) -> io::Result<()> {
+    pending.as_pin_mut().expect("pending reply").await
+}
 
 // A 16 Mbit/s sender can deliver ~195 packets of 160 bytes in one 15.6 ms
 // scheduling interval. Only small payloads may use the extra slots.
@@ -135,7 +211,7 @@ pub(crate) async fn dispatch(
     inbound: &str,
     peer: Option<crate::process::Peer>,
     mut packets: mpsc::Receiver<Packet>,
-    responses: mpsc::Sender<Packet>,
+    responses: Replies,
 ) {
     let capacity = packets.max_capacity();
     let mut flows: HashMap<Target, mpsc::Sender<Bytes>> = HashMap::new();
@@ -176,7 +252,7 @@ pub(crate) async fn forward(
     flow: &Flow,
     dst: &Target,
     mut recv: crate::sniff::UdpPackets,
-    send: mpsc::Sender<Packet>,
+    replies: Replies,
     ptb: Option<mpsc::Sender<(Vec<u8>, usize)>>,
 ) -> io::Result<()> {
     let drops = &flow.shared.udp_queue_drops;
@@ -185,14 +261,14 @@ pub(crate) async fn forward(
     } else {
         &drops.response
     };
-    let reply = |packet: Packet| {
-        let len = packet.1.len();
-        UdpQueueDrops::enqueue(counter, &send, packet, len);
-    };
     let Some(out) = flow.out() else {
         while let Some(q) = timeout(UDP_IDLE, recv.recv()).await? {
             if let Ok(response) = flow.context.dns_reply(&q, true).await {
-                reply((dst.clone(), response.into()));
+                timeout(
+                    UDP_IDLE,
+                    replies.deliver(counter, (dst.clone(), response.into())),
+                )
+                .await??;
             }
         }
         return Ok(());
@@ -232,12 +308,41 @@ pub(crate) async fn forward(
             })
             .await??;
             let source = socket.peer_addr()?;
+            #[cfg(feature = "vless-inbound")]
+            if let Replies::Xudp(session_id, tx) = &replies {
+                let mut frames = vless::xudp::Direct::new(*session_id, source)?;
+                let idle = AssociationIdle::new();
+                let upload = async {
+                    while let Some(data) = recv.recv().await {
+                        socket.send(&data).await?;
+                        flow.sent(data.len());
+                        idle.record_packet();
+                    }
+                    Ok(())
+                };
+                let download = async {
+                    loop {
+                        let (frame, size) = frames.receive(&socket).await?;
+                        flow.received(size);
+                        idle.record_packet();
+                        tx.send(vless::xudp::Response::Frame(frame))
+                            .await
+                            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                    }
+                };
+                return tokio::select! {
+                    r = upload => r,
+                    r = download => r,
+                    _ = idle.expired() => Ok(()),
+                };
+            }
             #[cfg(feature = "tun")]
             let v6 = source.is_ipv6();
             #[cfg(feature = "tun")]
             let mut fragmentation = None;
             let source = Target::new(&source.ip().to_string(), source.port())?;
             let mut buffer = Vec::with_capacity(u16::MAX as usize);
+            let mut pending = pin!(None);
             loop {
                 tokio::select! {
                     _=tokio::time::sleep(UDP_IDLE)=>break,
@@ -265,13 +370,17 @@ pub(crate) async fn forward(
                         sent?;
                         flow.sent(d.len());
                     }
-                    packet=recv_direct(&socket, &mut buffer)=>{
+                    done=flush_reply(pending.as_mut()), if pending.is_some()=>{
+                        done?;
+                        pending.set(None);
+                    }
+                    packet=recv_direct(&socket, &mut buffer), if pending.is_none()=>{
                         // A delayed error is not proof about a particular request.
                         #[cfg(feature = "tun")]
                         if ptb.is_some() && packet.as_ref().is_err_and(crate::tun::direct_mtu::too_large){continue;}
                         let packet = packet?;
                         flow.received(packet.len());
-                        reply((source.clone(), packet));
+                        pending.set(replies.offer(counter, (source.clone(), packet)));
                     }
                 }
             }
@@ -279,6 +388,7 @@ pub(crate) async fn forward(
         "hysteria2" => {
             let mut session = timeout(DEADLINE, flow.snapshot.hy_udp(&flow.context, out)).await??;
             let destination = dst.authority();
+            let mut pending = pin!(None);
             loop {
                 tokio::select! {
                     _=tokio::time::sleep(UDP_IDLE)=>break,
@@ -288,9 +398,13 @@ pub(crate) async fn forward(
                     session.send_frame(&destination,frame,offset)?;
                     flow.sent(size);
                 }
-                    packet=session.recv_bytes()=>{
+                    done=flush_reply(pending.as_mut()), if pending.is_some()=>{
+                        done?;
+                        pending.set(None);
+                    }
+                    packet=session.recv_bytes(), if pending.is_none()=>{
                         let (src,d)=packet?;flow.received(d.len());
-                        reply((Target::parse(&src)?,d));
+                        pending.set(replies.offer(counter, (Target::parse(&src)?,d)));
                     }
                 }
             }
@@ -334,7 +448,7 @@ pub(crate) async fn forward(
                         None => dst.clone(),
                     };
                     flow.received(bytes.len());
-                    reply((source, bytes.into()));
+                    replies.deliver(counter, (source, bytes.into())).await?;
                 }
             };
             tokio::select! {r=upload=>return r,r=download=>return r,_=idle.expired()=>return Ok(())}
@@ -348,6 +462,72 @@ pub(crate) async fn forward(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn response(seq: u8) -> Packet {
+        (
+            Target::new("192.0.2.1", 53).unwrap(),
+            Bytes::from(vec![seq; 160]),
+        )
+    }
+
+    #[tokio::test]
+    async fn waiting_replies_keep_their_turn_and_resume_without_duplication() {
+        let drops = AtomicU64::default();
+        let (tx, mut rx) = mpsc::channel(4);
+        let replies = Replies::Backpressure(tx);
+        for i in 0..4 {
+            assert!(replies.offer(&drops, response(i)).is_none());
+        }
+        let mut first = pin!(replies.offer(&drops, response(4)));
+        let mut second = pin!(replies.offer(&drops, response(5)));
+        for _ in 0..3 {
+            assert!(futures_util::poll!(pin!(flush_reply(first.as_mut()))).is_pending());
+            assert!(futures_util::poll!(pin!(flush_reply(second.as_mut()))).is_pending());
+        }
+        assert_eq!(rx.recv().await.unwrap().1, response(0).1);
+        assert!(futures_util::poll!(pin!(flush_reply(second.as_mut()))).is_pending());
+        flush_reply(first.as_mut()).await.unwrap();
+        assert_eq!(rx.recv().await.unwrap().1, response(1).1);
+        flush_reply(second.as_mut()).await.unwrap();
+        for i in 2..6 {
+            assert_eq!(rx.try_recv().unwrap().1, response(i).1);
+        }
+        assert!(rx.try_recv().is_err());
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn cancellation_releases_a_waiting_slot_and_a_closed_receiver_ends_delivery() {
+        let drops = AtomicU64::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        let replies = Replies::Backpressure(tx);
+        replies.deliver(&drops, response(1)).await.unwrap();
+        {
+            let mut pending = pin!(replies.offer(&drops, response(2)));
+            assert!(futures_util::poll!(pin!(flush_reply(pending.as_mut()))).is_pending());
+            rx.recv().await.unwrap();
+        }
+        assert!(replies.offer(&drops, response(3)).is_none());
+        let mut last = pin!(replies.offer(&drops, response(4)));
+        assert!(futures_util::poll!(pin!(flush_reply(last.as_mut()))).is_pending());
+        drop(rx);
+        assert_eq!(
+            flush_reply(last.as_mut()).await.unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn datagram_paths_keep_their_existing_drop_policy() {
+        let drops = AtomicU64::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        let replies = Replies::DropWhenFull(tx);
+        assert!(replies.offer(&drops, response(1)).is_none());
+        assert!(replies.offer(&drops, response(2)).is_none());
+        assert_eq!(rx.try_recv().unwrap().1, response(1).1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn small_bursts_leave_large_replies_bounded() {

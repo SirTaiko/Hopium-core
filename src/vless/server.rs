@@ -1,4 +1,4 @@
-use super::{Command, vision::Vision};
+use super::{Command, vision::Vision, xudp::Response};
 use mvpn_reality_server::{Accepted, Server, Session};
 use std::{
     io,
@@ -7,7 +7,7 @@ use std::{
     task::{Context, Poll},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::TcpStream,
     sync::mpsc,
     time::timeout,
@@ -15,7 +15,7 @@ use tokio::{
 
 use crate::{
     config::Inbound,
-    datagram::{Packet, dispatch},
+    datagram::{Replies, dispatch},
     engine::{DEADLINE, Shared, UDP_IDLE},
     wire::Target,
 };
@@ -64,10 +64,10 @@ pub(crate) async fn serve(
         Ok::<_, io::Error>((user, destination))
     })
     .await??;
+    // Only the authenticated branch needs prompt writes. Vision can send
+    // adjacent TLS records and XUDP may have only one small reply ready.
+    tls.set_nodelay(true)?;
     if let Some(dst) = destination {
-        // The small VLESS response may still be unacknowledged when the
-        // destination's TLS handshake arrives. Avoid waiting for a delayed ACK.
-        tls.set_nodelay(true)?;
         let mut payload = crate::sniff::TcpSource::new(async {
             super::respond(&mut tls).await?;
             Ok(Vision::server(Box::new(Carrier(tls)), user, Command::Tcp))
@@ -94,7 +94,7 @@ pub(crate) async fn serve(
     send.send((dst.clone(), initial.into()))
         .await
         .map_err(|_| io::ErrorKind::BrokenPipe)?;
-    let (back, mut result) = mpsc::channel::<Packet>(4);
+    let (back, result) = mpsc::channel(4);
     let idle = crate::datagram::AssociationIdle::new();
     let up = async {
         while let Some((_, target, data)) = read_frame(&mut r, Some((session_id, &dst))).await? {
@@ -106,17 +106,53 @@ pub(crate) async fn serve(
         }
         Ok(())
     };
-    let down = async {
-        let mut encoder = super::xudp::Encoder::default();
-        while let Some((src, data)) = result.recv().await {
-            idle.record_packet();
-            encoder
-                .write(&mut w, session_id, &src.host, src.port, false, &data)
-                .await?;
+    let down = write_responses(&mut w, session_id, result, &idle);
+    let run = dispatch(
+        shared,
+        &inbound.tag,
+        peer,
+        recv,
+        Replies::Xudp(session_id, back),
+    );
+    tokio::select! {
+        r = up => r,
+        r = down => r,
+        _ = idle.expired() => Ok(()),
+        _ = run => Ok(()),
+    }
+}
+
+async fn write_responses(
+    w: &mut (impl AsyncWrite + Unpin),
+    session_id: u16,
+    mut result: mpsc::Receiver<Response>,
+    idle: &crate::datagram::AssociationIdle,
+) -> io::Result<()> {
+    let mut encoder = super::xudp::Encoder::default();
+    let mut next = None;
+    loop {
+        let mut response = match next.take() {
+            Some(queued) => queued,
+            None => match result.recv().await {
+                Some(queued) => queued,
+                None => break,
+            },
+        };
+        next = response.coalesce(&mut result);
+        idle.record_packet();
+        match response {
+            Response::Routed((src, data)) => {
+                encoder
+                    .write(w, session_id, &src.host, src.port, false, &data)
+                    .await?
+            }
+            Response::Frame(frame) => {
+                w.write_all(&frame).await?;
+                w.flush().await?;
+            }
         }
-        Ok(())
-    };
-    tokio::select! {r=up=>r,r=down=>r,_=idle.expired()=>Ok(()),_=dispatch(shared,&inbound.tag,peer,recv,back)=>Ok(())}
+    }
+    Ok(())
 }
 
 async fn read_frame<S: AsyncRead + Unpin>(
@@ -236,5 +272,55 @@ impl xray_transport::TransportStream for Carrier {
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
         self.0.raw_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vless::{reality::read_xudp_from, xudp::Encoder};
+
+    #[tokio::test]
+    async fn alternating_xudp_destinations_survive_a_stalled_writer() -> io::Result<()> {
+        // The channel is full and the TCP writer cannot finish even one
+        // frame. Keep the same future alive while the reader catches up.
+        let (mut output, mut input) = tokio::io::duplex(7);
+        let (tx, rx) = mpsc::channel(4);
+        let mut encoder = Encoder::default();
+        for seq in 0..4 {
+            let item = if seq % 2 == 0 {
+                let mut wire = Vec::new();
+                encoder
+                    .write(&mut wire, 0, "192.0.2.1", 53, false, &[seq; 160])
+                    .await?;
+                Response::Frame(wire[..].into())
+            } else {
+                Response::Routed((Target::new("2001:db8::1", 443)?, vec![seq; 160].into()))
+            };
+            tx.try_send(item).unwrap();
+        }
+        let idle = crate::datagram::AssociationIdle::new();
+        let mut write = std::pin::pin!(write_responses(&mut output, 0, rx, &idle));
+        assert!(futures_util::poll!(write.as_mut()).is_pending());
+        assert_eq!(tx.capacity(), 2);
+        drop(tx);
+        let read = async {
+            for i in 0..4 {
+                let (src, data) = read_xudp_from(&mut input).await?;
+                let expected = if i % 2 == 0 {
+                    ("192.0.2.1", 53)
+                } else {
+                    ("2001:db8::1", 443)
+                };
+                assert_eq!(src, Some((expected.0.into(), expected.1)));
+                assert_eq!(data, [i; 160]);
+            }
+            Ok::<_, io::Error>(())
+        };
+        timeout(std::time::Duration::from_secs(3), async {
+            tokio::try_join!(write, read)
+        })
+        .await??;
+        Ok(())
     }
 }

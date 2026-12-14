@@ -4,7 +4,7 @@ use crate::datagram::{UDP_BURST_QUEUE, UdpQueueDrops};
 use crate::vless;
 use crate::{
     config::{Inbound, Optimisation, User},
-    datagram::{Packet, dispatch},
+    datagram::{Packet, Replies, dispatch},
     engine::{DEADLINE, Shared, UDP_IDLE},
     wire::{Target, encode_addr, invalid, read_addr},
 };
@@ -100,7 +100,7 @@ pub(crate) async fn serve(
                                 }
                                 Ok(())
                             };
-                            tokio::select! {r=up=>r,r=down=>r,_=idle.expired()=>Ok(()),_=dispatch(shared,&inbound.tag,peer,rx,back)=>Ok(())}
+                            tokio::select! {r=up=>r,r=down=>r,_=idle.expired()=>Ok(()),_=dispatch(shared,&inbound.tag,peer,rx,Replies::DropWhenFull(back))=>Ok(())}
                         }
                     }
                 }
@@ -150,7 +150,7 @@ pub(crate) async fn serve(
                     }
                 }
             };
-            tokio::select! {r=io=>r,_=dispatch(shared,&inbound.tag,None,rx,back)=>Ok(())}
+            tokio::select! {r=io=>r,_=dispatch(shared,&inbound.tag,None,rx,Replies::DropWhenFull(back))=>Ok(())}
         }
     }
 }
@@ -300,7 +300,7 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
                     }
                 }
             };
-            tokio::select! {r=io=>r,_=dispatch(shared,&inbound.tag,owner_peer,rx,back)=>Ok(())}
+            tokio::select! {r=io=>r,_=dispatch(shared,&inbound.tag,owner_peer,rx,Replies::Backpressure(back))=>Ok(())}
         }
         _ => {
             reply(&mut tcp, 7, zero).await?;

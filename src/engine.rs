@@ -1117,11 +1117,15 @@ impl Engine {
             let (socket, addr) = match entry.kind.as_str() {
                 #[cfg(feature = "hysteria2-inbound")]
                 "hysteria2" => {
-                    let s = hy::Server::bind_with_peer_limit(
-                        entry.addr(),
-                        entry.hy_server()?,
-                        limit.clone(),
-                    )?;
+                    let server = entry.hy_server()?;
+                    #[cfg(target_os = "linux")]
+                    let server = if cfg.optimisation == Optimisation::Server {
+                        let workers = tokio::runtime::Handle::current().metrics().num_workers();
+                        server.with_udp_sockets(workers.clamp(1, 4))?
+                    } else {
+                        server
+                    };
+                    let s = hy::Server::bind_with_peer_limit(entry.addr(), server, limit.clone())?;
                     let addr = s.local_addr()?;
                     (Listener::Hy(s), addr)
                 }

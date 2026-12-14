@@ -1,9 +1,11 @@
-use crate::send_window::{SINGLE_STREAM_WINDOW, SendWindow};
+use crate::send_window::Budget;
 use bytes::Bytes;
 use quinn::{Connection, Endpoint, RecvStream, SendStream, crypto::rustls::QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
+#[cfg(target_os = "linux")]
+mod sockets;
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::{JoinHandle, JoinSet},
@@ -18,6 +20,8 @@ pub struct ServerConfig {
     receive_bytes_per_second: u64,
     ignore_client_bandwidth: bool,
     crypto: quinn::ServerConfig,
+    #[cfg(target_os = "linux")]
+    udp_sockets: usize,
     passwords: Arc<Vec<String>>,
 }
 
@@ -50,8 +54,21 @@ impl ServerConfig {
             receive_bytes_per_second: 0,
             ignore_client_bandwidth: false,
             crypto,
+            #[cfg(target_os = "linux")]
+            udp_sockets: 1,
             passwords: Arc::new(passwords),
         })
+    }
+
+    /// Use a bounded SO_REUSEPORT group sharing one QUIC connection table.
+    /// One socket keeps the default exclusive bind semantics.
+    #[cfg(target_os = "linux")]
+    pub fn with_udp_sockets(mut self, count: usize) -> io::Result<Self> {
+        if !(1..=16).contains(&count) {
+            return Err(invalid("expected 1 to 16 UDP sockets"));
+        }
+        self.udp_sockets = count;
+        Ok(self)
     }
 
     /// Select the adaptive sender used when the Hysteria bandwidth negotiation chooses BBR.
@@ -132,20 +149,10 @@ impl Server {
         let endpoint = Endpoint::server(config.crypto.clone(), addr)?;
         #[cfg(target_os = "linux")]
         let endpoint = {
-            let socket = std::net::UdpSocket::bind(addr)?;
             let runtime = quinn::default_runtime()
                 .ok_or_else(|| io::Error::other("no async runtime found"))?;
-            let sock = socket2::SockRef::from(&socket);
-            // Leave room for several back-to-back UDP/GSO bursts. Linux caps
-            // the requests at rmem_max/wmem_max and accounts for overhead.
-            const BUFFER: usize = 256 * 1024;
-            if sock.recv_buffer_size().is_ok_and(|size| size < BUFFER) {
-                let _ = sock.set_recv_buffer_size(BUFFER);
-            }
-            if sock.send_buffer_size().is_ok_and(|size| size < BUFFER) {
-                let _ = sock.set_send_buffer_size(BUFFER);
-            }
-            Endpoint::new(
+            let socket = sockets::bind(addr, config.udp_sockets, runtime.as_ref())?;
+            Endpoint::new_with_abstract_socket(
                 Default::default(),
                 Some(config.crypto.clone()),
                 socket,
@@ -217,10 +224,10 @@ async fn serve_peer(
     // concurrent senders can raise the budget for the rest of the session.
     let adaptive =
         cfg!(target_os = "linux") && matches!(rate.control(), crate::CongestionControl::Bbr(_));
-    let mut budget = SendWindow::new(adaptive, conn.rtt());
+    let mut budget = Budget::new(adaptive, conn.rtt());
     if budget.compact() {
-        tracing::debug!("Hysteria2 compact send window");
-        conn.set_send_window(SINGLE_STREAM_WINDOW);
+        tracing::debug!(bytes = budget.limit(), "Hysteria2 compact send window");
+        conn.set_send_window(budget.limit());
     }
     let router = Router::new(conn.clone());
     let mut tasks = JoinSet::new();
@@ -236,9 +243,12 @@ async fn serve_peer(
             streams = conn.accept_bi() => {
                 let (send, recv) = streams.map_err(io::Error::other)?;
                 if tasks.len() > 64 { continue; }
-                if budget.compact() && budget.opened(conn.rtt(), send.stopped()) {
-                    conn.set_send_window(budget.limit());
-                    tracing::debug!(bytes = budget.limit(), "Hysteria2 send window increased on new stream");
+                if budget.compact() {
+                    let rtt = conn.rtt();
+                    if let Some(limit) = budget.opened(rtt, send.stopped()) {
+                        conn.set_send_window(limit);
+                        tracing::debug!(bytes = limit, "Hysteria2 send window increased on new stream");
+                    }
                 }
                 let sender = sender.clone();
                 tasks.spawn(deadline(async move {
@@ -249,9 +259,10 @@ async fn serve_peer(
             // A long-running stream can migrate without opening a new stream.
             // Recheck only while there is an outstanding writer.
             _ = async { tokio::time::sleep(Duration::from_secs(1)).await }, if budget.writing() => {
-                if budget.refresh(conn.rtt()) {
-                    conn.set_send_window(budget.limit());
-                    tracing::debug!("Hysteria2 full send window on RTT change");
+                let rtt = conn.rtt();
+                if let Some(limit) = budget.refresh(rtt) {
+                    conn.set_send_window(limit);
+                    tracing::debug!(bytes = limit, "Hysteria2 send window increased on RTT change");
                 }
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}

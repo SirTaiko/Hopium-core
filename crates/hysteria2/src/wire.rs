@@ -1,5 +1,5 @@
 use crate::invalid;
-use bytes::{Buf, Bytes};
+use bytes::{Buf, BufMut, Bytes};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -19,13 +19,13 @@ pub(crate) fn address(value: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn put_number(value: usize, buf: &mut Vec<u8>) {
+pub(crate) fn put_number(value: usize, buf: &mut impl BufMut) {
     if value < 64 {
-        buf.push(value as u8);
+        buf.put_u8(value as u8);
     } else if value < 16384 {
-        buf.extend_from_slice(&(0x4000 | value as u16).to_be_bytes());
+        buf.put_u16(0x4000 | value as u16);
     } else {
-        buf.extend_from_slice(&(0x80000000 | value as u32).to_be_bytes());
+        buf.put_u32(0x80000000 | value as u32);
     }
 }
 

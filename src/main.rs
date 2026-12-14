@@ -166,11 +166,15 @@ fn command() -> Result<(), Box<dyn std::error::Error>> {
         "format" => println!("{}", serde_json::to_string_pretty(&document.json)?),
         "run" => {
             let mut runtime = tokio::runtime::Builder::new_multi_thread();
-            if document.json["optimisation"].as_str() != Some("server")
-                && std::env::var_os("TOKIO_WORKER_THREADS").is_none()
-            {
-                let available = std::thread::available_parallelism().map_or(1, usize::from);
-                runtime.worker_threads(available.min(2));
+            if document.json["optimisation"].as_str() != Some("server") {
+                if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+                    let available = std::thread::available_parallelism().map_or(1, usize::from);
+                    runtime.worker_threads(available.min(2));
+                }
+                // mio clears the entire completion buffer on each Windows
+                // poll. Limit the batch, leaving pending events in the OS.
+                #[cfg(windows)]
+                runtime.max_io_events_per_tick(64);
             }
             runtime.enable_all().build()?.block_on(run(
                 document,

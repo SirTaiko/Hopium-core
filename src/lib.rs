@@ -15,8 +15,6 @@ mod route;
 mod ruleset;
 mod sniff;
 #[cfg(feature = "tun")]
-mod system_stack;
-#[cfg(feature = "tun")]
 mod tun;
 mod urltest;
 pub mod vless;

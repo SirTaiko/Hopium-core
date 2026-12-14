@@ -136,11 +136,14 @@ impl Server {
             let runtime = quinn::default_runtime()
                 .ok_or_else(|| io::Error::other("no async runtime found"))?;
             let sock = socket2::SockRef::from(&socket);
-            // Leave room for several back-to-back UDP/GSO bursts. Linux can
-            // cap the request at rmem_max and doubles it for bookkeeping.
+            // Leave room for several back-to-back UDP/GSO bursts. Linux caps
+            // the requests at rmem_max/wmem_max and accounts for overhead.
             const BUFFER: usize = 256 * 1024;
             if sock.recv_buffer_size().is_ok_and(|size| size < BUFFER) {
                 let _ = sock.set_recv_buffer_size(BUFFER);
+            }
+            if sock.send_buffer_size().is_ok_and(|size| size < BUFFER) {
+                let _ = sock.set_send_buffer_size(BUFFER);
             }
             Endpoint::new(
                 Default::default(),
@@ -210,8 +213,8 @@ async fn serve_peer(
     // The H3 connection owns control streams. Keep it alive while the raw proxy streams
     // are active and let only one consumer accept bidirectional streams at any instant.
     let _h3 = deadline(authorize(&conn, &config, &rate)).await?;
-    // Bound the retransmission queue for a single short-RTT stream only.
-    // Once there is contention or the path slows, keep the full budget.
+    // Use a bounded retransmission queue on short paths. Both RTT and
+    // concurrent senders can raise the budget for the rest of the session.
     let adaptive =
         cfg!(target_os = "linux") && matches!(rate.control(), crate::CongestionControl::Bbr(_));
     let mut budget = SendWindow::new(adaptive, conn.rtt());
@@ -234,8 +237,8 @@ async fn serve_peer(
                 let (send, recv) = streams.map_err(io::Error::other)?;
                 if tasks.len() > 64 { continue; }
                 if budget.compact() && budget.opened(conn.rtt(), send.stopped()) {
-                    conn.set_send_window(crate::CONNECTION_SEND_WINDOW);
-                    tracing::debug!("Hysteria2 full send window on new stream");
+                    conn.set_send_window(budget.limit());
+                    tracing::debug!(bytes = budget.limit(), "Hysteria2 send window increased on new stream");
                 }
                 let sender = sender.clone();
                 tasks.spawn(deadline(async move {
@@ -247,7 +250,7 @@ async fn serve_peer(
             // Recheck only while there is an outstanding writer.
             _ = async { tokio::time::sleep(Duration::from_secs(1)).await }, if budget.writing() => {
                 if budget.refresh(conn.rtt()) {
-                    conn.set_send_window(crate::CONNECTION_SEND_WINDOW);
+                    conn.set_send_window(budget.limit());
                     tracing::debug!("Hysteria2 full send window on RTT change");
                 }
             }
@@ -350,7 +353,7 @@ async fn tcp_request(send: SendStream, mut recv: RecvStream) -> io::Result<TcpRe
         destination,
         stream: Stream {
             send,
-            recv,
+            recv: crate::Receive::Ready(recv),
             _client: None,
         },
     })

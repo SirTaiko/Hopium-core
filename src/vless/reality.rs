@@ -23,6 +23,8 @@ use xray_transport::{
 };
 
 use super::Command;
+mod framing;
+use framing::VisionWrite;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Browser {
@@ -87,6 +89,28 @@ impl Reality {
 
 type ClientVision = VisionStream<VlessResponseStream<Carrier>>;
 
+/// Setting SO_SNDBUF opts this socket out of Winsock's automatic sizing.
+/// Only raise the limit on a very short path. The measured interval includes
+/// address resolution, routing and the TCP handshake. A slow lookup therefore
+/// conservatively keeps the system default.
+#[cfg(windows)]
+pub(crate) fn tune_send_buffer(
+    socket: &socket2::Socket,
+    command: Command,
+    dial_time: std::time::Duration,
+) {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    if command == Command::Tcp
+        && dial_time < std::time::Duration::from_millis(2)
+        && socket
+            .send_buffer_size()
+            .is_ok_and(|current| current < LIMIT)
+    {
+        // A tuning failure must not discard an established connection.
+        let _ = socket.set_send_buffer_size(LIMIT);
+    }
+}
+
 pub async fn connect(
     tcp: TcpStream,
     cfg: &Reality,
@@ -122,7 +146,10 @@ pub async fn connect(
     tls.write_all(&header).await?;
     tls.flush().await?;
     let stream: ClientVision = VisionStream::new(
-        VlessResponseStream::new(Carrier(tls)),
+        VlessResponseStream::new(Carrier {
+            tls,
+            tx: VisionWrite::new(command),
+        }),
         *user,
         DEFAULT_VISION_SEED,
     );
@@ -223,7 +250,10 @@ pub async fn read_xudp<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u
     Ok(read_xudp_from(stream).await?.1)
 }
 
-struct Carrier(BoxedTransportStream);
+struct Carrier {
+    tls: BoxedTransportStream,
+    tx: VisionWrite,
+}
 
 impl AsyncRead for Carrier {
     fn poll_read(
@@ -231,54 +261,92 @@ impl AsyncRead for Carrier {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.0).poll_read(cx, buf)
+        Pin::new(&mut *self.tls).poll_read(cx, buf)
     }
 }
 impl AsyncWrite for Carrier {
     fn poll_write(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut *self.0).poll_write(cx, bytes)
+        let this = self.get_mut();
+        this.tx.poll_write(Pin::new(&mut *this.tls), cx, bytes)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.0).poll_flush(cx)
+        Pin::new(&mut *self.tls).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.0).poll_shutdown(cx)
+        Pin::new(&mut *self.tls).poll_shutdown(cx)
     }
 }
 impl VisionStreamIo for Carrier {
     #[cfg(target_os = "linux")]
     fn raw_read_direct(&mut self) -> xray_proxy::vless::RawRead<'_> {
-        self.0.raw_read_direct()
+        self.tls.raw_read_direct()
     }
 
     fn release_record_alignment(&mut self) {
-        self.0.release_record_alignment()
+        // Vision calls this hook only after decoding the peer's End command.
+        self.tx.peer_end();
+        self.tls.release_record_alignment()
     }
     fn poll_read_direct(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.0).poll_read_direct(cx, buf)
+        Pin::new(&mut *self.tls).poll_read_direct(cx, buf)
     }
     fn poll_write_direct(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut *self.0).poll_write_direct(cx, bytes)
+        if self.tx.keep_tls() {
+            Pin::new(&mut *self.tls).poll_write(cx, bytes)
+        } else {
+            Pin::new(&mut *self.tls).poll_write_direct(cx, bytes)
+        }
     }
     fn poll_flush_direct(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.0).poll_flush_direct(cx)
+        if self.tx.keep_tls() {
+            Pin::new(&mut *self.tls).poll_flush(cx)
+        } else {
+            Pin::new(&mut *self.tls).poll_flush_direct(cx)
+        }
     }
     fn poll_shutdown_direct(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.0).poll_shutdown_direct(cx)
+        if self.tx.keep_tls() {
+            Pin::new(&mut *self.tls).poll_shutdown(cx)
+        } else {
+            Pin::new(&mut *self.tls).poll_shutdown_direct(cx)
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod socket_tests {
+    use super::*;
+    use socket2::{Domain, Protocol, Socket, Type};
+    use std::time::Duration;
+
+    #[test]
+    fn only_a_short_tcp_dial_raises_the_buffer() {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        socket.set_send_buffer_size(64 * 1024).unwrap();
+        let initial = socket.send_buffer_size().unwrap();
+        for (command, ms) in [(Command::Udp, 0), (Command::Tcp, 2), (Command::Tcp, 170)] {
+            tune_send_buffer(&socket, command, Duration::from_millis(ms));
+            assert_eq!(socket.send_buffer_size().unwrap(), initial);
+        }
+        tune_send_buffer(&socket, Command::Tcp, Duration::from_millis(1));
+        assert_eq!(socket.send_buffer_size().unwrap(), 4 * 1024 * 1024);
+        socket.set_send_buffer_size(8 * 1024 * 1024).unwrap();
+        tune_send_buffer(&socket, Command::Tcp, Duration::ZERO);
+        assert_eq!(socket.send_buffer_size().unwrap(), 8 * 1024 * 1024);
     }
 }

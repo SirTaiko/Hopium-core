@@ -1,0 +1,105 @@
+Машина,Протокол,Вход,Нагрузка,Метрика,smoltcp,"Δ, %",Выгоднее,system,С чем сравнили,Раундов,Серия
+Linux,VLESS,TUN,Новые соединения,"Пик клиента, МиБ",18.662109,58.615539,меньше,11.765625,system,4,stack-linux-vless
+Linux,VLESS,TUN,Новые соединения,"Пик сервера, МиБ",9.539062,2.132996,меньше,9.339844,system,4,stack-linux-vless
+Linux,VLESS,TUN,Новые соединения,"До ответа p50, мс",2.372,7.818182,меньше,2.2,system,4,stack-linux-vless
+Linux,VLESS,TUN,Новые соединения,"До ответа p95, мс",3.163,9.921807,меньше,2.8775,system,4,stack-linux-vless
+Linux,VLESS,TUN,Новые соединения,Подключений/с,358.943291,-10.216565,больше,399.787881,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P1,Мбит/с,2449.587644,-74.266627,больше,9519.108195,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P1,"CPU пары, с/ГиБ",3.35,161.71875,меньше,1.28,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P1,"CPU клиента, с/ГиБ",2.97,386.885246,меньше,0.61,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P1,"CPU сервера, с/ГиБ",0.38,-44.117647,меньше,0.68,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P1,"Пик клиента, МиБ",12.810547,9.75569,меньше,11.671875,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P1,"Пик сервера, МиБ",9.371094,0.904313,меньше,9.287109,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P1,"До ответа p50, мс",3.462,2.259637,меньше,3.3855,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P1,"До ответа p95, мс",3.462,2.259637,меньше,3.3855,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P8,Мбит/с,1754.262322,-83.048655,больше,10348.808815,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P8,"CPU пары, с/ГиБ",5.23,311.811024,меньше,1.27,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P8,"CPU клиента, с/ГиБ",4.78,738.596491,меньше,0.57,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P8,"CPU сервера, с/ГиБ",0.44,-35.294118,меньше,0.68,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P8,"Пик клиента, МиБ",14.917969,25.151561,меньше,11.919922,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P8,"Пик сервера, МиБ",9.828125,0.539457,меньше,9.775391,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P8,"До ответа p50, мс",19.033,-33.784442,меньше,28.744,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↓ P8,"До ответа p95, мс",38.9635,-43.24657,меньше,68.654,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P1,Мбит/с,3043.751692,-49.409181,больше,6016.411211,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P1,"CPU пары, с/ГиБ",3.88,94.0,меньше,2.0,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P1,"CPU клиента, с/ГиБ",2.64,118.181818,меньше,1.21,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P1,"CPU сервера, с/ГиБ",1.24,56.962025,меньше,0.79,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P1,"Пик клиента, МиБ",12.873047,11.674003,меньше,11.527344,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P1,"Пик сервера, МиБ",9.335938,1.443129,меньше,9.203125,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P1,"До ответа p50, мс",85.203,130.739858,меньше,36.926,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P1,"До ответа p95, мс",85.203,130.739858,меньше,36.926,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P8,Мбит/с,2885.588719,-54.420725,больше,6330.922797,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P8,"CPU пары, с/ГиБ",4.89,114.473684,меньше,2.28,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P8,"CPU клиента, с/ГиБ",2.9,176.190476,меньше,1.05,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P8,"CPU сервера, с/ГиБ",1.99,63.114754,меньше,1.22,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P8,"Пик клиента, МиБ",14.808594,15.350672,меньше,12.837891,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P8,"Пик сервера, МиБ",9.960938,-7.875723,меньше,10.8125,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P8,"До ответа p50, мс",754.0935,93.372059,меньше,389.97025,system,4,stack-linux-vless
+Linux,VLESS,TUN,TCP ↑ P8,"До ответа p95, мс",793.5025,70.83049,меньше,464.497,system,4,stack-linux-vless
+Linux,Hysteria2,TUN,Новые соединения,"Пик клиента, МиБ",27.818359,114.212667,меньше,12.986328,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,Новые соединения,"Пик сервера, МиБ",12.076172,-0.032343,меньше,12.080078,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,Новые соединения,"До ответа p50, мс",0.5275,13.992437,меньше,0.46275,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,Новые соединения,"До ответа p95, мс",0.597,8.348457,меньше,0.551,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,Новые соединения,Подключений/с,1419.225255,-7.684519,больше,1537.364304,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P1,Мбит/с,2009.330266,-60.947956,больше,5145.262786,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU пары, с/ГиБ",5.54,87.162162,меньше,2.96,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU клиента, с/ГиБ",3.87,174.468085,меньше,1.41,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU сервера, с/ГиБ",1.67,7.741935,меньше,1.55,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P1,"Пик клиента, МиБ",27.546875,111.359211,меньше,13.033203,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P1,"Пик сервера, МиБ",12.099609,0.291402,меньше,12.064453,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P1,"До ответа p50, мс",2.129,11.001043,меньше,1.918,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P1,"До ответа p95, мс",2.129,11.001043,меньше,1.918,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P8,Мбит/с,1592.026572,-67.528935,больше,4902.908454,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU пары, с/ГиБ",7.36,129.283489,меньше,3.21,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU клиента, с/ГиБ",5.35,236.477987,меньше,1.59,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU сервера, с/ГиБ",2.01,23.312883,меньше,1.63,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P8,"Пик клиента, МиБ",83.662109,523.417256,меньше,13.419922,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P8,"Пик сервера, МиБ",19.546875,0.019989,меньше,19.542969,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P8,"До ответа p50, мс",9.65525,-14.407606,меньше,11.2805,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↓ P8,"До ответа p95, мс",38.914,115.214446,меньше,18.0815,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P1,Мбит/с,2307.160744,-14.193915,больше,2688.807853,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU пары, с/ГиБ",6.75,34.194831,меньше,5.03,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU клиента, с/ГиБ",3.56,69.52381,меньше,2.1,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU сервера, с/ГиБ",3.19,8.87372,меньше,2.93,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P1,"Пик клиента, МиБ",26.955078,97.580531,меньше,13.642578,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P1,"Пик сервера, МиБ",12.123047,1.58756,меньше,11.933594,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P1,"До ответа p50, мс",110.9505,14.594609,меньше,96.82,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P1,"До ответа p95, мс",110.9505,14.594609,меньше,96.82,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P8,Мбит/с,2225.19201,-16.147751,больше,2653.705831,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU пары, с/ГиБ",7.05,32.768362,меньше,5.31,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU клиента, с/ГиБ",3.75,64.473684,меньше,2.28,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU сервера, с/ГиБ",3.32,9.570957,меньше,3.03,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P8,"Пик клиента, МиБ",27.230469,36.032782,меньше,20.017578,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P8,"Пик сервера, МиБ",12.328125,2.784564,меньше,11.994141,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P8,"До ответа p50, мс",945.05075,17.946095,меньше,801.2565,system,4,stack-linux-hy2
+Linux,Hysteria2,TUN,TCP ↑ P8,"До ответа p95, мс",980.1625,-30.091184,меньше,1402.0585,system,4,stack-linux-hy2
+Windows,VLESS,Wintun,Новые соединения,"Пик клиента, МиБ",68.189453,121.683919,меньше,30.759766,system,4,stack-windows-vless
+Windows,VLESS,Wintun,Новые соединения,"До ответа p50, мс",4.826,-2.302748,меньше,4.93975,system,4,stack-windows-vless
+Windows,VLESS,Wintun,Новые соединения,"До ответа p95, мс",5.2205,-48.95375,меньше,10.227,system,4,stack-windows-vless
+Windows,VLESS,Wintun,Новые соединения,Подключений/с,195.781281,11.432838,больше,175.694423,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P1,Мбит/с,1481.100636,-31.833651,больше,2172.773882,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P1,"CPU клиента, с/ГиБ",3.25,112.244898,меньше,1.53125,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P1,"Пик клиента, МиБ",51.402344,66.590706,меньше,30.855469,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P1,"До ответа p50, мс",7.502,-16.255965,меньше,8.95825,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P1,"До ответа p95, мс",12.079,-32.980081,меньше,18.023,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P1,Циклы клиента/байт,10.854186,95.354146,меньше,5.556159,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P8,Мбит/с,1816.981844,-0.564084,больше,1827.289296,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P8,"CPU клиента, с/ГиБ",2.1875,11.111111,меньше,1.96875,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P8,"Пик клиента, МиБ",52.945312,69.732638,меньше,31.193359,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P8,"До ответа p50, мс",101.251,28.369345,меньше,78.87475,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P8,"До ответа p95, мс",133.8775,66.482208,меньше,80.4155,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↓ P8,Циклы клиента/байт,8.116848,19.113478,меньше,6.814382,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↑ P1,Мбит/с,854.465776,-46.686531,больше,1602.720288,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↑ P1,"CPU клиента, с/ГиБ",3.0,-34.246575,меньше,4.5625,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↑ P1,"Пик клиента, МиБ",51.345703,66.893093,меньше,30.765625,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↑ P1,"До ответа p50, мс",309.602,79.640316,меньше,172.3455,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↑ P1,"До ответа p95, мс",368.092,84.45734,меньше,199.554,system,4,stack-windows-vless
+Windows,VLESS,Wintun,TCP ↑ P1,Циклы клиента/байт,15.929088,5.136697,меньше,15.150835,system,4,stack-windows-vless
+Windows,Hysteria2,Wintun,TCP ↓ P1,Мбит/с,1512.945596,-15.624747,больше,1793.115336,system,4,stack-windows-hy2
+Windows,Hysteria2,Wintun,TCP ↓ P1,"CPU клиента, с/ГиБ",4.076313,24.585196,меньше,3.271908,system,4,stack-windows-hy2
+Windows,Hysteria2,Wintun,TCP ↓ P1,"Пик клиента, МиБ",42.814453,4.172408,меньше,41.099609,system,4,stack-windows-hy2
+Windows,Hysteria2,Wintun,TCP ↓ P1,Циклы клиента/байт,14.011437,29.345275,меньше,10.832586,system,4,stack-windows-hy2
+Windows,Hysteria2,Wintun,TCP ↑ P1,Мбит/с,631.62062,-16.78568,больше,759.028757,system,4,stack-windows-hy2
+Windows,Hysteria2,Wintun,TCP ↑ P1,"CPU клиента, с/ГиБ",9.421046,-7.346954,меньше,10.168091,system,4,stack-windows-hy2
+Windows,Hysteria2,Wintun,TCP ↑ P1,"Пик клиента, МиБ",41.90625,1.962648,меньше,41.099609,system,4,stack-windows-hy2
+Windows,Hysteria2,Wintun,TCP ↑ P1,Циклы клиента/байт,35.962678,2.743204,меньше,35.002488,system,4,stack-windows-hy2

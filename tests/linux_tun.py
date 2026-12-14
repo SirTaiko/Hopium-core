@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 def wait_for(predicate):
@@ -73,12 +74,39 @@ def check_upload_only():
     print("72 upload-only UDP packets retained one source endpoint through TUN")
 
 
+def check_backpressure(port):
+    """Force both directions through multiple window and ring wraparounds."""
+    def exchange(address):
+        body = os.urandom(4 * 1024 * 1024 + 19)
+        with socket.create_connection((address, port), timeout=15) as app:
+            app.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+
+            def send():
+                app.sendall(body)
+                app.shutdown(socket.SHUT_WR)
+
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                work = writer.submit(send)
+                # The echo cannot fit in the advertised window. Let it fill
+                # before reading, and require a clean EOF after the last byte.
+                time.sleep(0.25)
+                with app.makefile("rb") as reader:
+                    assert reader.read(len(body) + 1) == body
+                work.result()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        jobs = [workers.submit(exchange, ip) for ip in ("198.51.100.40", "2001:db8:2::10")]
+        for job in jobs:
+            job.result()
+    print("Both TCP streams survived a paused reader, wraparound and half-close")
+
+
 def check_live_mtu(proc, path, config, port, index, initial):
     def current_mtu():
         info = subprocess.check_output(["ip", "-json", "link", "show", "dev", "coretest0"])
         return json.loads(info)[0]["mtu"]
 
-    # Hold both translated flows open across a decrease and an increase.
+    # Hold both flows open across a decrease and an increase.
     with contextlib.ExitStack() as stack:
         streams = []
         for address in ("198.51.100.40", "2001:db8:2::10"):
@@ -99,7 +127,7 @@ def check_live_mtu(proc, path, config, port, index, initial):
     print("IPv4/IPv6 TCP survived live TUN MTU changes")
 
 
-def test(native, reference, mtu=None, stack=None, upload_only=False, optimisation=None):
+def test(native, reference, mtu=None, upload_only=False, optimisation=None, backpressure=False):
     interfaces = {name for _, name in socket.if_nameindex()}
     if interfaces != {"lo"} or os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"):
         raise RuntimeError("requires a fresh network namespace")
@@ -124,18 +152,15 @@ def test(native, reference, mtu=None, stack=None, upload_only=False, optimisatio
                                  "uuid": user, "packet_encoding": ""}]}
         if optimisation:
             config["optimisation"] = optimisation
-        if stack:
-            config["inbounds"][0]["stack"] = stack
-        if stack == "system":
-            config["inbounds"][0]["address"].append("fd00:ab::1/126")
-            server["route"]["rules"][0]["ip_cidr"] = ["198.51.100.40/31", "2001:db8:2::/64"]
-            # Only the original application's TCP sockets match. Passing the accepted
-            # NAT socket (owned by mvpn-core) into process matching would deny the echo.
-            config["outbounds"].append({"type": "block", "tag": "deny"})
-            config["route"] = {"rules": [
-                {"network": "udp", "outbound": "remote"},
-                {"process_name": Path(sys.executable).resolve().name, "outbound": "remote"}
-            ], "final": "deny"}
+        config["inbounds"][0]["address"].append("fd00:ab::1/126")
+        server["route"]["rules"][0]["ip_cidr"] = ["198.51.100.40/31", "2001:db8:2::/64"]
+        # Only the original application's TCP sockets match. Passing the accepted
+        # NAT socket (owned by mvpn-core) into process matching would deny the echo.
+        config["outbounds"].append({"type": "block", "tag": "deny"})
+        config["route"] = {"rules": [
+            {"network": "udp", "outbound": "remote"},
+            {"process_name": Path(sys.executable).resolve().name, "outbound": "remote"}
+        ], "final": "deny"}
 
         if mtu is not None:
             config["inbounds"][0]["mtu"] = mtu
@@ -147,9 +172,8 @@ def test(native, reference, mtu=None, stack=None, upload_only=False, optimisatio
             wait_for(peer_ready)
             wait_for(lambda: "coretest0" in {n for _, n in socket.if_nameindex()})
             subprocess.run(["ip", "route", "add", "198.51.100.40/32", "dev", "coretest0"], check=True)
-            if stack == "system":
-                subprocess.run(["ip","route","add","198.51.100.41/32","dev","coretest0"],check=True)
-                subprocess.run(["ip","-6","route","add","2001:db8:2::/64","dev","coretest0"],check=True)
+            subprocess.run(["ip","route","add","198.51.100.41/32","dev","coretest0"],check=True)
+            subprocess.run(["ip","-6","route","add","2001:db8:2::/64","dev","coretest0"],check=True)
             info = json.loads(subprocess.check_output(["ip", "-json", "link", "show", "dev", "coretest0"]))
             assert info[0]["mtu"] == (mtu or 65535)
             index = socket.if_nametoindex("coretest0")
@@ -164,40 +188,39 @@ def test(native, reference, mtu=None, stack=None, upload_only=False, optimisatio
                                 assert reader.read(len(b"through-real-tun")) == b"through-real-tun"
                         else:
                             assert c.recv(64) == b"through-real-tun"
-                if stack == "system":
-                    # These TCP flows share the local port but have different destinations.
-                    # Interleave payload and half-close to exercise both translation tables.
-                    with contextlib.ExitStack() as sockets:
-                        data = os.urandom(96 * 1024 + 19)
-                        clients = []
-                        origin_port = 0
-                        for dest in ["198.51.100.40", "198.51.100.41"]:
-                            c = sockets.enter_context(socket.socket())
-                            c.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-                            c.bind(("192.0.2.1",origin_port))
-                            origin_port = c.getsockname()[1]
-                            c.settimeout(4)
-                            c.connect((dest,tcp.getsockname()[1]))
-                            clients.append(c)
-                        # A kernel TCP listener and two accepted kernel sockets provide
-                        # independent evidence that this is the system stack.
-                        def established():
-                            rows = subprocess.check_output(["ss","-H","-tn4","state","established"], text=True).splitlines()
-                            return len([r for r in rows if "192.0.2.2:" in r and "192.0.2.1%coretest0:" in r]) >= 2
-                        wait_for(established)
-                        for i,c in enumerate(clients):
-                            c.sendall(bytes([i])+data)
-                            c.shutdown(socket.SHUT_WR)
-                        for i,c in enumerate(clients):
-                            with c.makefile("rb") as r:
-                                assert r.read() == bytes([i])+data
-                    with socket.socket(socket.AF_INET6) as c:
-                        c.settimeout(4); c.connect(("2001:db8:2::10",tcp.getsockname()[1]))
-                        c.sendall(data); c.shutdown(socket.SHUT_WR)
-                        with c.makefile("rb") as r: assert r.read() == data
+                # These TCP flows share the local port but have different destinations.
+                # Interleave payload and half-close to exercise independent TCP sequence spaces.
+                with contextlib.ExitStack() as sockets:
+                    data = os.urandom(96 * 1024 + 19)
+                    clients = []
+                    origin_port = 0
+                    for dest in ["198.51.100.40", "198.51.100.41"]:
+                        c = sockets.enter_context(socket.socket())
+                        c.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                        c.bind(("192.0.2.1",origin_port))
+                        origin_port = c.getsockname()[1]
+                        c.settimeout(4)
+                        c.connect((dest,tcp.getsockname()[1]))
+                        clients.append(c)
+                    # The peer-facing connection must not use a synthetic
+                    # host TCP listener, even while both streams are live.
+                    listeners = subprocess.check_output(["ss","-H","-ltn"], text=True)
+                    assert "192.0.2.1:" not in listeners and "192.0.2.1%coretest0:" not in listeners
+                    for i,c in enumerate(clients):
+                        c.sendall(bytes([i])+data)
+                        c.shutdown(socket.SHUT_WR)
+                    for i,c in enumerate(clients):
+                        with c.makefile("rb") as r:
+                            assert r.read() == bytes([i])+data
+                with socket.socket(socket.AF_INET6) as c:
+                    c.settimeout(4); c.connect(("2001:db8:2::10",tcp.getsockname()[1]))
+                    c.sendall(data); c.shutdown(socket.SHUT_WR)
+                    with c.makefile("rb") as r: assert r.read() == data
             verify()
-            if stack == "system" and mtu in (1400, 1500):
+            if mtu in (1400, 1500):
                 check_live_mtu(proc, path, config, tcp.getsockname()[1], index, mtu)
+            if backpressure:
+                check_backpressure(tcp.getsockname()[1])
             if upload_only:
                 check_upload_only()
             config.setdefault("route", {"rules": []})["rules"].insert(0, {"port": 1, "action": "reject"})
@@ -206,11 +229,10 @@ def test(native, reference, mtu=None, stack=None, upload_only=False, optimisatio
             time.sleep(.15)
             assert socket.if_nametoindex("coretest0") == index
             verify()
-        if stack == "system":
-            listeners = subprocess.check_output(["ss","-H","-ltn"],text=True)
-            assert "192.0.2.1%coretest0:" not in listeners and "fd00:ab::1%coretest0" not in listeners
+        listeners = subprocess.check_output(["ss","-H","-ltn"],text=True)
+        assert "192.0.2.1%coretest0:" not in listeners and "fd00:ab::1%coretest0" not in listeners
         wait_for(lambda: {n for _, n in socket.if_nameindex()} == {"lo"})
-    print(f"Linux TUN {stack or 'default'} TCP/UDP echo, interface preserved on reload, cleanup passed")
+    print(f"Linux TUN native TCP/UDP echo, interface preserved on reload, cleanup passed")
 
 
 if __name__ == "__main__":
@@ -218,8 +240,8 @@ if __name__ == "__main__":
     p.add_argument("native", type=Path)
     p.add_argument("sing_box", type=Path)
     p.add_argument("--mtu", type=int, help="Omit to test the sing-box default of 65535")
-    p.add_argument("--stack", choices=["system","smoltcp"])
     p.add_argument("--optimisation", choices=["client", "server"])
+    p.add_argument("--backpressure", action="store_true", help="Pause the IPv4 and IPv6 TCP readers during a simultaneous echo")
     p.add_argument("--upload-only", action="store_true", help="Check an active one-way UDP flow for 72 seconds")
     a = p.parse_args()
-    test(a.native.resolve(), a.sing_box.resolve(), a.mtu, a.stack, a.upload_only, a.optimisation)
+    test(a.native.resolve(), a.sing_box.resolve(), a.mtu, a.upload_only, a.optimisation, a.backpressure)

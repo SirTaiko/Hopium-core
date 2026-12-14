@@ -260,19 +260,78 @@ impl<T: AsyncWrite + Unpin + ?Sized> AsyncWrite for VisionReadGate<'_, T> {
     }
 }
 
-async fn tcp_to_vision(
+// A stream read can contain a complete TLS 1.3 record followed by a partial
+// one. Give Vision the complete record separately so it can decide whether to
+// switch modes. Never delay the rest of the read or parse across socket reads.
+fn application_record(bytes: &[u8]) -> Option<usize> {
+    let [23, 3, 3, hi, lo, rest @ ..] = bytes else {
+        return None;
+    };
+    let len = usize::from(u16::from_be_bytes([*hi, *lo]));
+    // At least the inner content type and a 16-byte tag for the usual
+    // TLS 1.3 AEAD suites. RFC 8446 section 5.2 bounds the ciphertext.
+    if !(17..=(1 << 14) + 256).contains(&len) {
+        return None;
+    }
+    let tail = rest.get(len..)?;
+    tail.starts_with(&[23, 3, 3][..tail.len().min(3)])
+        .then_some(5 + len)
+}
+
+#[cfg(any(feature = "vless-inbound", test))]
+fn same_host(local: std::net::SocketAddr, remote: std::net::SocketAddr) -> bool {
+    let a = local.ip().to_canonical();
+    let b = remote.ip().to_canonical();
+    if a.is_loopback() && b.is_loopback() {
+        return true;
+    }
+    if a != b {
+        return false;
+    }
+    match (local, remote) {
+        (std::net::SocketAddr::V6(a), std::net::SocketAddr::V6(b)) => a.scope_id() == b.scope_id(),
+        _ => true,
+    }
+}
+
+#[cfg(feature = "vless-inbound")]
+fn tune_local_origin(origin: &TcpStream) {
+    // A fast local producer can queue several MiB ahead of the relay.
+    // Explicit SO_RCVBUF disables receive autotuning, so leave network
+    // connections and sockets with unknown endpoints entirely alone.
+    if let (Ok(local), Ok(peer)) = (origin.local_addr(), origin.peer_addr())
+        && same_host(local, peer)
+    {
+        let _ = SockRef::from(origin).set_recv_buffer_size(64 * 1024);
+    }
+}
+
+async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
     socket: &TcpStream,
     mut writer: impl AsyncWrite + Unpin,
     buffer_size: usize,
-    count_read: impl Fn(usize),
+    mut on_read: impl FnMut(usize),
 ) -> io::Result<()> {
     let mut buf = vec![0; buffer_size];
+    // Bound the effort to the same initial read count as Vision's TLS filter.
+    let mut probes = if SERVER_RESPONSE { 8 } else { 0 };
     loop {
         match socket.try_read(&mut buf) {
             Ok(0) => return writer.shutdown().await,
             Ok(n) => {
-                count_read(n);
-                writer.write_all(&buf[..n]).await?;
+                on_read(n);
+                let mut bytes = &buf[..n];
+                if probes > 0 {
+                    probes -= 1;
+                    if let Some(size) = application_record(bytes) {
+                        probes = 0;
+                        if size < n {
+                            writer.write_all(&bytes[..size]).await?;
+                            bytes = &bytes[size..];
+                        }
+                    }
+                }
+                writer.write_all(bytes).await?;
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 writer.flush().await?;
@@ -332,7 +391,7 @@ async fn relay_vision(flow: &Flow, near: &TcpStream, meter: &mut Meter) -> Optio
         crate::config::Optimisation::Server => 8 * 1024,
     };
     // Meter counts the framed traffic until the socket takes over.
-    let up = tcp_to_vision(near, writer, size, |_| {});
+    let up = tcp_to_vision::<false>(near, writer, size, |_| {});
     let down = vision_to_tcp(reader, &socket, near, pipe, |_| {}, |n| flow.received(n));
     Some(tokio::try_join!(up, down).map(|_| ()))
 }
@@ -364,11 +423,18 @@ async fn relay_server_vision(
         |n| flow.sent(n),
         |n| flow.sent(n),
     );
-    let size = match flow.snapshot.cfg.optimisation {
-        crate::config::Optimisation::Server => 32 * 1024,
-        crate::config::Optimisation::Client => 8192,
+    let (size, mut check_origin) = match flow.snapshot.cfg.optimisation {
+        crate::config::Optimisation::Server => (32 * 1024, true),
+        crate::config::Optimisation::Client => (8192, false),
     };
-    let down = tcp_to_vision(far, writer, size, |n| flow.received(n));
+    let down = tcp_to_vision::<true>(far, writer, size, |n| {
+        flow.received(n);
+        // Leave small replies and upload-only connections alone.
+        if check_origin && n >= 8192 {
+            check_origin = false;
+            tune_local_origin(far);
+        }
+    });
     Some(tokio::try_join!(up, down).map(|_| ()))
 }
 
@@ -377,6 +443,50 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use tokio::{net::TcpListener, time::timeout};
+
+    #[test]
+    fn local_origin_requires_matching_addresses_or_loopback() {
+        for (local, remote, expected) in [
+            ("127.0.0.1:1010", "127.0.0.2:443", true),
+            ("[::1]:1010", "[::1]:443", true),
+            ("192.0.2.1:1010", "192.0.2.1:443", true),
+            ("192.0.2.1:1010", "192.0.2.2:443", false),
+            ("[2001:db8::1]:1010", "[2001:db8::2]:443", false),
+            ("[fe80::1%1]:1010", "[fe80::1%2]:443", false),
+            ("[::ffff:127.0.0.1]:1010", "[::ffff:127.0.0.2]:443", true),
+            ("127.0.0.1:1010", "192.0.2.2:443", false),
+        ] {
+            assert_eq!(
+                same_host(local.parse().unwrap(), remote.parse().unwrap()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_complete_initial_record_can_be_separated() {
+        for size in [17u16, 300, 16384 + 256] {
+            let mut record = vec![23, 3, 3];
+            record.extend_from_slice(&size.to_be_bytes());
+            record.resize(5 + usize::from(size), 29);
+            assert_eq!(application_record(&record[..record.len() - 1]), None);
+            let end = record.len();
+            assert_eq!(application_record(&record), Some(end));
+            for byte in [23, 3, 3, 0, 100, 34] {
+                record.push(byte);
+                assert_eq!(application_record(&record), Some(end));
+            }
+            record[end] = 22;
+            assert_eq!(application_record(&record), None);
+        }
+        for invalid in [0u16, 16, 16384 + 257] {
+            let mut record = vec![23, 3, 3];
+            record.extend_from_slice(&invalid.to_be_bytes());
+            record.resize(5 + usize::from(invalid), 0);
+            assert_eq!(application_record(&record), None);
+        }
+        assert_eq!(application_record(b"plain TCP"), None);
+    }
 
     #[tokio::test]
     async fn buffered_vision_grows_after_full_read_and_preserves_eof() -> io::Result<()> {

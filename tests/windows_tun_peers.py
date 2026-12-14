@@ -92,7 +92,7 @@ def run(native, reference):
                 alias="rbox"+uuid.uuid4().hex[:8]
                 server_cfg={"inbounds":[sin,{"type":"socks","tag":"ready","listen":"127.0.0.1","listen_port":ready}],
                             "outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[server_rule,{"action":"reject"}]}}
-                client_cfg={"inbounds":[{"type":"tun","interface_name":alias,"address":TUN_IP+"/30","mtu":1400,"stack":"system","auto_route":False,"dns_mode":"disabled"}],
+                client_cfg={"inbounds":[{"type":"tun","interface_name":alias,"address":TUN_IP+"/30","mtu":1400,"auto_route":False,"dns_mode":"disabled"}],
                             "outbounds":[out],"route":{"rules":[client_rule,{"action":"reject"}]}}
                 with process(server,server_cfg,"srv",work) as sp:
                     wait_ready(lambda:listening(ready),sp)

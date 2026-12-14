@@ -1,5 +1,7 @@
 # Проверка на Windows
 
+В текущей сборке действует [встроенный TCP/IP-стек](native-stack.md). См. [сравнение на физическом ПК](native-stack-comparison.md). Таблицы исходного release ниже относятся к прежним сборкам.
+
 10 декабря 2026 года CLI и тестовые программы запускались на Windows Server 2022 Standard Evaluation, сборка 20348, x86-64. Эталонные программы и тестовые службы работали на той же системе. Все ключи и данные соединений были синтетическими.
 
 | Файл | Статус Authenticode в Windows | SHA-256 |
@@ -20,13 +22,15 @@ Wintun поставляется отдельно. На проверенной с
 
 ## Управление адаптером и Windows Firewall
 
-Ядро создаёт собственный Wintun, открывая DLL по абсолютному пути рядом с текущим EXE. Встраивающее приложение размещает оригинальную DLL рядом со своим бинарником. Именованный интерфейс получается переименованием нового устройства через встроенный модуль NetAdapter по индексу с проверкой GUID. Исполняемые файлы Windows для этой операции и управления Firewall выбираются по абсолютным системным путям. Проверка второй конфигурации с тем же alias подтвердила отказ запуска при сохранении GUID, индекса и работоспособности первого устройства.
+Ядро создаёт собственный Wintun, открывая DLL по абсолютному пути рядом с текущим EXE. Встраивающее приложение размещает оригинальную DLL рядом со своим бинарником. Именованный интерфейс получается переименованием нового устройства через встроенный модуль NetAdapter по индексу с проверкой GUID. Исполняемые файлы Windows для этой операции выбираются по абсолютным системным путям. Проверка второй конфигурации с тем же alias подтвердила отказ запуска при сохранении GUID, индекса и работоспособности первого устройства.
 
 IP Helper устанавливает маршруты на LUID собственного адаптера. Защита исходящих сокетов выбирает доступный маршрут через иной интерфейс по длине префикса и сумме метрик маршрута и адаптера. Для IPv4 `IP_UNICAST_IF` получает индекс в сетевом порядке байтов, для IPv6 `IPV6_UNICAST_IF` — в порядке хоста. DNS с физических адаптеров читается заново при запросе. [Маршрут для заданного интерфейса](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getbestroute2) · [IP_UNICAST_IF](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options) · [IPV6_UNICAST_IF](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ipv6-socket-options)
 
 Для `strict_route` ядро создаёт динамическую транзакцию Windows Filtering Platform. При режиме `hijack` исходящие запросы TCP/UDP на порт 53 разрешаются через TUN и для процесса ядра. При отсутствии адреса IPv6 блокируется прочее IPv6-соединение приложения, с исключениями для ядра и необходимого NDP. Жизнь этих фильтров привязана к дескриптору WFP-сессии.
 
-В режиме `system` Windows принимает перенаправленные TCP-сегменты на внутреннем сокете ядра. Для каждого адресного семейства требуется обычное входящее разрешение Defender. Системный PowerShell создаёт временное правило в ActiveStore для точного EXE, alias проверенного по GUID виртуального адаптера, локального IP и порта слушателя и служебного адреса peer. Профили Defender продолжают действовать. Между созданием и удалением правила работает один системный cmd.exe на адресное семейство. Он ждёт EOF на приватном stdin. Два коротких запуска Windows PowerShell создают и удаляют правило по уникальному GUID. Приложение получает подтверждение установки до старта обработки трафика. Путь EXE, alias, индексы и адреса передаются как данные через окружение. При штатном завершении и при принудительном завершении только родителя помощник удалил правило и завершился. Для уборки по EOF хранитель должен работать до удаления правила. Явное администраторское блокирующее правило для этого сокета в эксперименте сохранило приоритет. Windows должна разрешать регистрацию динамического правила для выбранного стека. Правила ActiveStore не записываются в PersistentStore. Если Windows разрешила установку, но групповая политика запрещает входящий поток, соединение будет отклонено.
+Новый TCP-стек принимает соединения прямо из Wintun. Для этого не открывается слушающий сокет в Windows и не создаются вспомогательные разрешающие правила брандмауэра. Тест готовности проверяет наличие маршрута, отсутствие слушателя на IP-адресе Wintun, неизменность группы правил и восстановление сети. Проверки `strict_route` и DNS остаются отдельными.
+
+История прежней реализации и её проверки при многократном запуске сохранены в [предыдущем отчёте](reliability-followup.md#восстановление-tcp-после-повторных-запусков-wintun).
 
 ## Фактические проверки до и после изменения ОС
 
@@ -68,10 +72,11 @@ python tests/vless_vision_interop.py .\mvpn-core.exe .\sing-box.exe
 $env:SING_BOX_BIN = (Resolve-Path .\sing-box.exe).Path
 $env:MVPN_CORE_BIN = (Resolve-Path .\mvpn-core.exe).Path
 .\hy2-interop.exe --ignored --test-threads=1
+python tests/windows_wintun_readiness.py .\mvpn-core.exe
 python tests/windows_tun_peers.py .\mvpn-core.exe .\sing-box.exe
-python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe --stack smoltcp
-python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe --stack system --policy strict --named --dual --ctrl-break --explicit-deny
-python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe --stack system --policy strict --named --kill-parent
+python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe
+python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe --policy strict --named --dual --ctrl-break
+python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe --policy strict --named --kill-parent
 python tests/process_route.py --core .\mvpn-core.exe
 python tests/generated_profiles.py --core .\mvpn-core.exe
 ```

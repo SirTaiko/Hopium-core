@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="1020" viewBox="0 0 1560 1020" role="img" aria-labelledby="t d">
+<title id="t">Tachyon-core 0.7.6 и rust-box</title>
+<desc id="d">Сравнение двух клиентов в Linux по скорости, задержке и расходу ресурсов. Один процессор, шесть повторов. Все значения приведены также в таблицах отчёта.</desc>
+<rect x="0" y="0" width="1560" height="1020" rx="23" fill="#141416"/>
+<text x="42" y="58" text-anchor="start" font-family="DejaVu Sans" font-size="37" font-weight="700" fill="#61c7ff">Tachyon-core 0.7.6</text>
+<text x="465" y="57" text-anchor="start" font-family="DejaVu Sans" font-size="27" font-weight="400" fill="#a4a8b4">vs</text>
+<text x="531" y="58" text-anchor="start" font-family="DejaVu Sans" font-size="37" font-weight="700" fill="#5be5af">rust-box</text>
+<text x="1518" y="54" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#bfc3cc">Linux x86-64   /   1 vCPU   /   13.12.2026</text>
+<text x="42" y="104" text-anchor="start" font-family="DejaVu Sans" font-size="25" font-weight="700" fill="#f3f4f6">SOCKS5 → Direct</text>
+<text x="1518" y="104" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#bfc3cc">Клиент и генератор нагрузки на разных vCPU</text>
+<rect x="42" y="126" width="235" height="153" rx="14" fill="#1f2025" stroke="#383b44"/>
+<text x="57" y="157" text-anchor="start" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="#bfc3cc">Память в простое</text>
+<text x="57" y="208" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#61c7ff">10,8</text>
+<text x="262" y="207" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">МиБ</text>
+<text x="57" y="255" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#5be5af">7,8</text>
+<text x="262" y="254" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">МиБ</text>
+<rect x="290" y="126" width="235" height="153" rx="14" fill="#1f2025" stroke="#383b44"/>
+<text x="305" y="157" text-anchor="start" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="#bfc3cc">Холодный старт</text>
+<text x="305" y="208" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#61c7ff">6,40</text>
+<text x="510" y="207" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">мс</text>
+<text x="305" y="255" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#5be5af">3,25</text>
+<text x="510" y="254" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">мс</text>
+<rect x="538" y="126" width="235" height="153" rx="14" fill="#1f2025" stroke="#383b44"/>
+<text x="553" y="157" text-anchor="start" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="#bfc3cc">Задержка p99</text>
+<text x="553" y="208" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#61c7ff">111,9</text>
+<text x="758" y="207" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">мкс</text>
+<text x="553" y="255" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#5be5af">108,3</text>
+<text x="758" y="254" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">мкс</text>
+<rect x="786" y="126" width="235" height="153" rx="14" fill="#1f2025" stroke="#383b44"/>
+<text x="801" y="157" text-anchor="start" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="#bfc3cc">Direct · 8 потоков</text>
+<text x="801" y="208" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#61c7ff">68,74</text>
+<text x="1006" y="207" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">Гбит/с</text>
+<text x="801" y="255" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#5be5af">65,81</text>
+<text x="1006" y="254" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">Гбит/с</text>
+<rect x="1034" y="126" width="235" height="153" rx="14" fill="#1f2025" stroke="#383b44"/>
+<text x="1049" y="157" text-anchor="start" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="#bfc3cc">Выше медиана</text>
+<text x="1049" y="208" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#61c7ff">8</text>
+<text x="1254" y="207" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">из 8</text>
+<text x="1049" y="255" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#5be5af">0</text>
+<text x="1254" y="254" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">из 8</text>
+<rect x="1282" y="126" width="235" height="153" rx="14" fill="#1f2025" stroke="#383b44"/>
+<text x="1297" y="157" text-anchor="start" font-family="DejaVu Sans" font-size="19" font-weight="700" fill="#bfc3cc">Размер CLI</text>
+<text x="1297" y="208" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#61c7ff">15,23</text>
+<text x="1502" y="207" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">МиБ</text>
+<text x="1297" y="255" text-anchor="start" font-family="DejaVu Sans" font-size="29" font-weight="700" fill="#5be5af">23,38</text>
+<text x="1502" y="254" text-anchor="end" font-family="DejaVu Sans" font-size="18" font-weight="400" fill="#bfc3cc">МиБ</text>
+<text x="42" y="334" text-anchor="start" font-family="DejaVu Sans" font-size="27" font-weight="700" fill="#f3f4f6">Скорость скачивания</text>
+<text x="1518" y="334" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#bfc3cc">Гбит/с   ·   выше — лучше</text>
+<text x="42" y="378" text-anchor="start" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Режим</text>
+<text x="582" y="378" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#61c7ff">Tachyon ×1</text>
+<text x="763" y="378" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#5be5af">rust-box ×1</text>
+<text x="917" y="378" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Δ ×1</text>
+<text x="1130" y="378" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#61c7ff">Tachyon ×8</text>
+<text x="1334" y="378" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#5be5af">rust-box ×8</text>
+<text x="1502" y="378" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Δ ×8</text>
+<rect x="33" y="391" width="1494" height="49" rx="7" fill="#1c1d21"/>
+<text x="43" y="423" text-anchor="start" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">SOCKS5 → Direct *</text>
+<text x="582" y="423" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f3f4f6">69,67</text>
+<text x="763" y="423" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#f3f4f6">69,43</text>
+<text x="917" y="423" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffca81">−0,3%</text>
+<text x="1130" y="423" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f3f4f6">68,74</text>
+<text x="1334" y="423" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#f3f4f6">65,81</text>
+<text x="1502" y="423" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffca81">−4,3%</text>
+<text x="43" y="476" text-anchor="start" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">VLESS Plain *</text>
+<text x="582" y="476" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f3f4f6">69,25</text>
+<text x="763" y="476" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#f3f4f6">16,76</text>
+<text x="917" y="476" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffca81">−75,8%</text>
+<text x="1130" y="476" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f3f4f6">66,54</text>
+<text x="1334" y="476" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#f3f4f6">14,34</text>
+<text x="1502" y="476" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffca81">−78,5%</text>
+<rect x="33" y="497" width="1494" height="49" rx="7" fill="#1c1d21"/>
+<text x="43" y="529" text-anchor="start" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">Hysteria2 · QUIC *</text>
+<text x="582" y="529" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f3f4f6">10,81</text>
+<text x="763" y="529" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#f3f4f6">9,97</text>
+<text x="917" y="529" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffca81">−7,7%</text>
+<text x="1130" y="529" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f3f4f6">10,60</text>
+<text x="1334" y="529" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#f3f4f6">9,90</text>
+<text x="1502" y="529" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffca81">−6,7%</text>
+<text x="43" y="582" text-anchor="start" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">VLESS · REALITY · Vision</text>
+<text x="582" y="582" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f3f4f6">22,76</text>
+<text x="763" y="582" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#f3f4f6">10,22</text>
+<text x="917" y="582" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffca81">−55,1%</text>
+<text x="1130" y="582" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="700" fill="#f3f4f6">19,62</text>
+<text x="1334" y="582" text-anchor="end" font-family="DejaVu Sans" font-size="23" font-weight="400" fill="#f3f4f6">9,12</text>
+<text x="1502" y="582" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#ffca81">−53,5%</text>
+<text x="42" y="652" text-anchor="start" font-family="DejaVu Sans" font-size="27" font-weight="700" fill="#f3f4f6">Ресурсы клиента</text>
+<text x="1518" y="652" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#bfc3cc">CPU на переданный ГиБ и пиковый RSS   ·   ниже — лучше</text>
+<text x="42" y="699" text-anchor="start" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Режим</text>
+<text x="683" y="699" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#61c7ff">Tachyon · с/ГиБ</text>
+<text x="979" y="699" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#5be5af">rust-box · с/ГиБ</text>
+<text x="1245" y="699" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#61c7ff">Tachyon · МиБ</text>
+<text x="1502" y="699" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#5be5af">rust-box · МиБ</text>
+<rect x="33" y="712" width="1494" height="44" rx="6" fill="#1c1d21"/>
+<text x="43" y="742" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">SOCKS5 → Direct</text>
+<text x="683" y="742" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">0,120 / 0,121</text>
+<text x="1245" y="742" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">11,8</text>
+<text x="979" y="742" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">0,117 / 0,121</text>
+<text x="1502" y="742" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">8,4</text>
+<text x="43" y="789" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS Plain</text>
+<text x="683" y="789" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">0,123 / 0,126</text>
+<text x="1245" y="789" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">11,9</text>
+<text x="979" y="789" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">0,511 / 0,598</text>
+<text x="1502" y="789" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">8,8</text>
+<rect x="33" y="806" width="1494" height="44" rx="6" fill="#1c1d21"/>
+<text x="43" y="836" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2 · QUIC</text>
+<text x="683" y="836" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">0,776 / 0,794</text>
+<text x="1245" y="836" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">21,8</text>
+<text x="979" y="836" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">0,853 / 0,867</text>
+<text x="1502" y="836" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">21,8</text>
+<text x="43" y="883" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS · REALITY · Vision</text>
+<text x="683" y="883" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">0,376 / 0,420</text>
+<text x="1245" y="883" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">15,1</text>
+<text x="979" y="883" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">0,841 / 0,950</text>
+<text x="1502" y="883" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">14,2</text>
+<rect x="42" y="910" width="1476" height="1" rx="0" fill="#383b44"/>
+<text x="42" y="946" text-anchor="start" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#bfc3cc">CPU указан для 1 / 8 потоков. Δ для rust-box относительно Tachyon. Медианы шести запусков на loopback.</text>
+<text x="42" y="983" text-anchor="start" font-family="DejaVu Sans" font-size="19" font-weight="400" fill="#ffca81">* В части раундов данные получили менее восьми потоков. Контроль с одновременным стартом — в отчёте.</text>
+</svg>

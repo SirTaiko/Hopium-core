@@ -137,7 +137,7 @@ def wait(predicate):
     raise RuntimeError("namespace or listener did not become ready")
 
 
-def test(native, reference):
+def test(native, reference, impaired=False):
     if {n for _, n in socket.if_nameindex()} != {"lo"} or os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"):
         raise RuntimeError("requires sudo unshare --net")
     with contextlib.ExitStack() as s:
@@ -225,7 +225,7 @@ def test(native, reference):
         user = "decafbad-1234-4789-abcd-000000000001"
         server = {"log":{"disabled":True}, "inbounds":[{"type":"vless","listen":"127.0.0.1","listen_port":peer_port,"users":[{"uuid":user}]}],
                   "outbounds":[{"type":"direct","tag":"d"}], "route":{"rules":[{"ip_cidr":[V4+"/32",V6+"/128"],"outbound":"d","override_address":"127.0.0.1"},{"action":"reject"}]}}
-        config = {"inbounds":[{"type":"tun","interface_name":"pmtu0","stack":"system","mtu":1500,
+        config = {"inbounds":[{"type":"tun","interface_name":"pmtu0","mtu":1500,
                                "address":["198.18.30.1/30","fd00:30::1/126"]}],
                   "outbounds":[{"type":"vless","server":"127.0.0.1","server_port":peer_port,"uuid":user,"packet_encoding":""},{"type":"direct","tag":"physical"}],
                   "route":{"rules":[{"ip_cidr":[DIRECT4+"/32",DIRECT6+"/128"],"outbound":"physical"}]}}
@@ -252,15 +252,29 @@ def test(native, reference):
         assert p.stdout.readline().strip() == "ready"
         for router,dev in [(mid, "narrow-a"), (far, "narrow-b")]:
             cmd(router, "ip", "link", "set", dev, "mtu", "1280")
+            if impaired:
+                # Only the two veth links inside this test's private routers.
+                cmd(router, "tc", "qdisc", "add", "dev", dev, "root", "netem",
+                    "delay", "2ms", "loss", "1%", "duplicate", "0.5%",
+                    "reorder", "10%", "25%")
         p.stdin.write("go\n"); p.stdin.flush()
         assert p.stdout.readline().strip() == "streams survived lower MTU"
-        for family, destination in [("-4", "198.18.30.2"), ("-6", "[fd00:30::2]")]:
-            state = subprocess.check_output(["ss", family, "-tnio", "dst", destination], text=True)
+        # Observe both application sockets in the far namespace. There are no
+        # inner kernel listeners on the native side. The downlink could only
+        # cross the narrow hop after the native sender repacketized its data.
+        for family, destination in [("-4", V4), ("-6", "["+V6+"]")]:
+            state = subprocess.check_output([*app,"ss",family,"-tnio","dst",destination],text=True)
             assert "pmtu:1280" in state, (family,state)
+        listeners = subprocess.check_output(["ss","-H","-ltn"],text=True)
+        assert "198.18.30.1:" not in listeners and "[fd00:30::1]:" not in listeners
+        if impaired:
+            for router,dev in [(mid, "narrow-a"), (far, "narrow-b")]:
+                cmd(router, "tc", "-s", "qdisc", "show", "dev", dev)
+                cmd(router, "tc", "qdisc", "del", "dev", dev, "root")
         p.stdin.write("udp\n"); p.stdin.flush()
         print(p.stdout.read(),end="")
         assert p.wait() == 0
-        print("IPv4/IPv6: TCP flows survived 1500 -> 1280, both kernel listeners report PMTU 1280")
+        print("IPv4/IPv6: TCP flows survived 1500 -> 1280, both application sockets report PMTU 1280")
 
 
 if __name__ == "__main__":
@@ -270,4 +284,6 @@ if __name__ == "__main__":
         client(int(sys.argv[2]),int(sys.argv[3]))
     else:
         ap=argparse.ArgumentParser(description=__doc__);ap.add_argument("native",type=Path);ap.add_argument("sing_box",type=Path)
-        a=ap.parse_args();test(a.native.resolve(),a.sing_box.resolve())
+        ap.add_argument("--impaired", action="store_true",
+                        help="Use netem loss, duplication and reordering on the TCP path")
+        a=ap.parse_args();test(a.native.resolve(),a.sing_box.resolve(),a.impaired)

@@ -30,11 +30,7 @@ mod host;
 #[cfg(feature = "tun")]
 pub(crate) use host::{flush_dns_cache, rename_interface};
 #[cfg(feature = "tun")]
-mod tcp_ingress;
-#[cfg(feature = "tun")]
 mod wfp;
-#[cfg(feature = "tun")]
-pub(crate) use tcp_ingress::TcpIngress;
 
 fn check(status: u32) -> io::Result<()> {
     if status == 0 {
@@ -144,8 +140,7 @@ impl Routes {
         // Windows synthesizes an on-link broadcast /32 for each IPv4 network
         // route with a zero next hop. Using the virtual peer keeps overlapping
         // CIDR replacements independent from those kernel-generated routes.
-        crate::system_stack::control_peer(&cfg.address, false)
-            .unwrap_or(Ipv4Addr::UNSPECIFIED.into())
+        crate::tun::control_peer(&cfg.address, false).unwrap_or(Ipv4Addr::UNSPECIFIED.into())
     }
 
     fn row(luid: NET_LUID_LH, net: IpNet, ipv4_gateway: IpAddr) -> MIB_IPFORWARD_ROW2 {
@@ -423,7 +418,10 @@ pub(super) fn protect_path(
     if peer.ip().is_loopback() {
         return Ok(());
     }
-    let index = path.interface;
+    select_interface(socket, peer, path.interface)
+}
+
+fn select_interface(socket: &Socket, peer: SocketAddr, index: u32) -> io::Result<()> {
     // Winsock requires network byte order for IPv4 and host byte order for IPv6.
     let (level, opt) = if peer.is_ipv4() {
         (IPPROTO_IP, IP_UNICAST_IF)

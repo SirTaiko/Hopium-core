@@ -1230,13 +1230,6 @@
               "strict_route": {
                 "type": "boolean"
               },
-              "stack": {
-                "enum": [
-                  "",
-                  "system",
-                  "smoltcp"
-                ]
-              },
               "dns_mode": {
                 "enum": [
                   "disabled",
@@ -1625,6 +1618,11 @@
               },
               "tls": {
                 "$ref": "#/$defs/clientTls"
+              },
+              "fast_open": {
+                "type": "boolean",
+                "default": false,
+                "description": "Hysteria2 extension. Allow TCP data after authentication before the destination confirms the connection. A later refusal closes the stream."
               },
               "bbr_profile": {
                 "enum": [

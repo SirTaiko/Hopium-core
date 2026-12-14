@@ -1,0 +1,901 @@
+suite,client,op,trial,bytes,kind,name,samples,total,pct,app_samples,app_pct,text_sha256
+p01,once,get,1,805306368,module,ntoskrnl.exe,1434,2800,51.214286,,,
+p01,once,get,1,805306368,module,native.exe,952,2800,34.0,,,
+p01,once,get,1,805306368,module,ntdll.dll,266,2800,9.5,,,
+p01,once,get,1,805306368,module,netio.sys,42,2800,1.5,,,
+p01,once,get,1,805306368,module,afd.sys,28,2800,1.0,,,
+p01,once,get,1,805306368,module,msvcrt.dll,23,2800,0.821429,,,
+p01,once,get,1,805306368,module,wintun.dll,16,2800,0.571429,,,
+p01,once,get,1,805306368,module,ws2_32.dll,10,2800,0.357143,,,
+p01,once,get,1,805306368,module,tcpip.sys,9,2800,0.321429,,,
+p01,once,get,1,805306368,module,rt640x64.sys,5,2800,0.178571,,,
+p01,once,get,1,805306368,module,kernel32.dll,5,2800,0.178571,,,
+p01,once,get,1,805306368,module,kernelbase.dll,4,2800,0.142857,,,
+p01,once,get,1,805306368,module,mswsock.dll,3,2800,0.107143,,,
+p01,once,get,1,805306368,module,unresolved,2,2800,0.071429,,,
+p01,once,get,1,805306368,module,ndis.sys,1,2800,0.035714,,,
+p01,once,get,1,805306368,function,<mio::sys::windows::selector::Selector>::select,276,2800,9.857143,952,28.991597,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::runtime::scheduler::multi_thread::worker::Context>::run,81,2800,2.892857,952,8.508403,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,mvpn_core::tun::ip::transport_parts,61,2800,2.178571,952,6.407563,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::register_by_ref,48,2800,1.714286,952,5.042017,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::Prepared>::run::{closure#0}::{closure#3},43,2800,1.535714,952,4.516807,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<std::time::Instant>::now,35,2800,1.25,952,3.676471,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::drive,28,2800,1.0,952,2.941176,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write,26,2800,0.928571,952,2.731092,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle> as tokio::runtime::task::Schedule>::schedule,19,2800,0.678571,952,1.995798,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::sync::notify::Notified as core::future::future::Future>::poll,19,2800,0.678571,952,1.995798,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::input,18,2800,0.642857,952,1.890756,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<core::pin::Pin<&mut <mvpn_core::tun::Control>::recv::{closure#0}> as core::future::future::Future>::poll,17,2800,0.607143,952,1.785714,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::wire::Output>::data,16,2800,0.571429,952,1.680672,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::time::interval::Interval>::poll_tick,15,2800,0.535714,952,1.57563,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::Control>::flush_tcp::{closure#0},14,2800,0.5,952,1.470588,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::time::sleep::Sleep as core::future::future::Future>::poll,14,2800,0.5,952,1.470588,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::runtime::time::Driver>::park,14,2800,0.5,952,1.470588,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio_util::sync::cancellation_token::WaitForCancellationFuture as core::future::future::Future>::poll,9,2800,0.321429,952,0.945378,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<&mio::net::tcp::stream::TcpStream as std::io::Read>::read,9,2800,0.321429,952,0.945378,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}> as core::future::future::Future>::poll,8,2800,0.285714,952,0.840336,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}>, allo…ead::handle::Handle>>>::poll",7,2800,0.25,952,0.735294,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,mvpn_core::tun::ip::checksum,7,2800,0.25,952,0.735294,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<core::future::poll_fn::PollFn<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}::{closure#0}> as core::future::future::Future>::poll,7,2800,0.25,952,0.735294,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::wintun::Session as mvpn_core::tun::tcp::wire::SegmentWriter>::try_write,6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,tokio::macros::support::thread_rng_n,6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::wintun::Session>::try_recv,6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,___chkstk_ms,6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::wire::Output>::begin,6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<std::time::Instant>::checked_duration_since,6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(mvpn_core::tun::tcp::wire::Key, u64)>>::pop",6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<std::sync::poison::mutex::Mutex<tokio::runtime::scheduler::inject::synced::Synced>>::lock,6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,internal_modf,6,2800,0.214286,952,0.630252,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::runtime::time::entry::TimerEntry as core::ops::drop::Drop>::drop,5,2800,0.178571,952,0.52521,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<std::sys::thread_local::os::Storage<tokio::runtime::context::Context, 8>>::get::<tokio::runtime::context::CONTEXT::__rust_std_internal_init_fn>",5,2800,0.178571,952,0.52521,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<core::net::socket_addr::SocketAddr as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>,5,2800,0.178571,952,0.52521,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::net::tcp::stream::TcpStream as tokio::io::async_read::AsyncRead>::poll_read,4,2800,0.142857,952,0.420168,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio_util::task::task_tracker::TrackedFuture<mvpn_core::tun::spawn_tcp::{closure#0}> as core::future::future::Future>::poll,4,2800,0.142857,952,0.420168,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::download::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,4,2800,0.142857,952,0.420168,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<xray_proxy::vless::vision_stream::VisionStream<xray_proxy::vless::response_stream::VlessResponseStream<mvpn_core::vless::reality::Carrier>> as tokio::io::async_read::AsyncRead>::poll_read,4,2800,0.142857,952,0.420168,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr, (bytes::bytes::Bytes, mvpn_core::sniff::IpQuote))>>::pop",4,2800,0.142857,952,0.420168,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&mvpn_core::tun::tcp::wire::Key>,4,2800,0.142857,952,0.420168,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,core::ptr::drop_glue::<tokio::time::sleep::Sleep>,4,2800,0.142857,952,0.420168,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,tokio::runtime::task::waker::wake_by_val,4,2800,0.142857,952,0.420168,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::sync::mpsc::unbounded::UnboundedSender<(mvpn_core::tun::tcp::wire::Key, u64)>>::send",3,2800,0.107143,952,0.315126,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(bytes::bytes::Bytes, core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr), tokio::sync::mpsc::bounded::Semaphore>>::recv",3,2800,0.107143,952,0.315126,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::send::Send>::plan,3,2800,0.107143,952,0.315126,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::wire::Segment>::parse,3,2800,0.107143,952,0.315126,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,TlsGetValue,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,tokio::time::sleep::sleep_until,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::send::Send>::ack,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<xray_transport::penetrating_tls::PenetratingTlsStream as xray_transport::TransportStream>::poll_read_direct,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_running,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,tokio::runtime::task::raw::schedule::<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::immediate,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(bytes::bytes::Bytes, core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr)>>::pop",2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(alloc::vec::Vec<u8>, usize)>>::pop",2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::upload::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::send::Send>::arm,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::stream::Queue>::reserve,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(alloc::vec::Vec<u8>, usize), tokio::sync::mpsc::bounded::Semaphore>>::recv",2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::util::linked_list::LinkedList<tokio::sync::notify::Waiter>>::pop_back,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::notice,2,2800,0.071429,952,0.210084,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<xray_transport::tls_stream::ClientTlsStream<tokio::net::tcp::stream::TcpStream>>::take_decrypted,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,pow,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<mvpn_core::tun::spawn_tcp::{closure#0}>, alloc::sync::Arc<tokio::runtime:…ead::handle::Handle>>>::poll",1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,tokio::sync::notify::notify_locked,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::runtime::time::Driver>::park_internal,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<std::time::Instant as core::ops::arith::Add<core::time::Duration>>::add,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<core::future::poll_fn::PollFn<mvpn_core::tun::spawn_tcp::{closure#0}::{closure#1}> as core::future::future::Future>::poll,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::ip::Ip>::parse,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::sync::mpsc::unbounded::Semaphore as tokio::sync::mpsc::chan::Semaphore>::add_permit,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::meter::Meter as tokio::io::async_read::AsyncRead>::poll_read,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,memcpy,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<xray_proxy::vless::response_stream::VlessResponseStream<mvpn_core::vless::reality::Carrier>>::poll_discard_response_header,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_idle,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,tokio::runtime::task::waker::clone_waker,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<mvpn_core::tun::tcp::send::Rtt>::timeout,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,core::ptr::drop_glue::<std::sync::poison::mutex::MutexGuard<tokio::util::linked_list::LinkedList<tokio::sync::notify::Waiter>>>,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,<tokio::task::coop::RestoreOnPending as core::ops::drop::Drop>::drop,1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,get,1,805306368,function,"<tokio::runtime::task::core::Core<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}>, alloc::syn…ead::handle::Handle>>>::poll",1,2800,0.035714,952,0.105042,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,module,native.exe,315,845,37.278107,,,
+p01,once,put,1,805306368,module,ntoskrnl.exe,298,845,35.266272,,,
+p01,once,put,1,805306368,module,ntdll.dll,65,845,7.692308,,,
+p01,once,put,1,805306368,module,netio.sys,41,845,4.852071,,,
+p01,once,put,1,805306368,module,afd.sys,32,845,3.786982,,,
+p01,once,put,1,805306368,module,msvcrt.dll,29,845,3.431953,,,
+p01,once,put,1,805306368,module,tcpip.sys,15,845,1.775148,,,
+p01,once,put,1,805306368,module,rt640x64.sys,14,845,1.656805,,,
+p01,once,put,1,805306368,module,other,13,845,1.538462,,,
+p01,once,put,1,805306368,module,ndis.sys,7,845,0.828402,,,
+p01,once,put,1,805306368,module,wintun.dll,5,845,0.591716,,,
+p01,once,put,1,805306368,module,ws2_32.dll,5,845,0.591716,,,
+p01,once,put,1,805306368,module,kernel32.dll,2,845,0.236686,,,
+p01,once,put,1,805306368,module,mswsock.dll,1,845,0.118343,,,
+p01,once,put,1,805306368,module,unresolved,1,845,0.118343,,,
+p01,once,put,1,805306368,module,kernelbase.dll,1,845,0.118343,,,
+p01,once,put,1,805306368,module,wdf01000.sys,1,845,0.118343,,,
+p01,once,put,1,805306368,function,mvpn_core::tun::ip::transport_parts,58,845,6.863905,315,18.412698,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mio::sys::windows::selector::Selector>::select,37,845,4.378698,315,11.746032,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::Prepared>::run::{closure#0}::{closure#3},34,845,4.023669,315,10.793651,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::input,26,845,3.076923,315,8.253968,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write,18,845,2.130178,315,5.714286,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::runtime::scheduler::multi_thread::worker::Context>::run,12,845,1.420118,315,3.809524,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::register_by_ref,11,845,1.301775,315,3.492063,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&mvpn_core::tun::tcp::wire::Key>,8,845,0.946746,315,2.539683,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::time::sleep::Sleep as core::future::future::Future>::poll,7,845,0.828402,315,2.222222,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::receive::Receive>::accept,6,845,0.710059,315,1.904762,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<std::time::Instant>::now,6,845,0.710059,315,1.904762,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::time::interval::Interval>::poll_tick,5,845,0.591716,315,1.587302,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::wire::Segment>::parse,5,845,0.591716,315,1.587302,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle> as tokio::runtime::task::Schedule>::schedule,4,845,0.473373,315,1.269841,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::sync::notify::Notified as core::future::future::Future>::poll,4,845,0.473373,315,1.269841,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<xray_proxy::vless::vision_stream::VisionStream<xray_proxy::vless::response_stream::VlessResponseStream<mvpn_core::vless::reality::Carrier>> as tokio::io::asyn…ite::AsyncWrite>::poll_write,4,845,0.473373,315,1.269841,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::Control>::flush_tcp::{closure#0},4,845,0.473373,315,1.269841,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::upload::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,4,845,0.473373,315,1.269841,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,___chkstk_ms,4,845,0.473373,315,1.269841,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::Control>::send::{closure#0},3,845,0.35503,315,0.952381,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio_util::sync::cancellation_token::WaitForCancellationFuture as core::future::future::Future>::poll,3,845,0.35503,315,0.952381,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<core::net::socket_addr::SocketAddr as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>,3,845,0.35503,315,0.952381,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::download::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,3,845,0.35503,315,0.952381,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::stream::Queue>::reserve,3,845,0.35503,315,0.952381,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,"<std::sys::thread_local::os::Storage<tokio::runtime::context::Context, 8>>::get::<tokio::runtime::context::CONTEXT::__rust_std_internal_init_fn>",2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<core::pin::Pin<&mut <mvpn_core::tun::Control>::recv::{closure#0}> as core::future::future::Future>::poll,2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::runtime::time::Driver>::park,2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,mvpn_core::tun::ip::checksum,2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::net::tcp::stream::TcpStream as tokio::io::async_read::AsyncRead>::poll_read,2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::send::Send>::ack,2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}> as core::future::future::Future>::poll,2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,tokio::macros::support::thread_rng_n,2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,"<tokio::sync::mpsc::unbounded::UnboundedSender<(mvpn_core::tun::tcp::wire::Key, u64)>>::send",2,845,0.236686,315,0.634921,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,TlsGetValue,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::runtime::task::core::TaskIdGuard as core::ops::drop::Drop>::drop,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,memcpy,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::wire::Output>::begin,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::runtime::time::entry::TimerEntry as core::ops::drop::Drop>::drop,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::drive,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::meter::Meter as tokio::io::async_write::AsyncWrite>::poll_write,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<xray_transport::penetrating_tls::PenetratingTlsStream as xray_transport::TransportStream>::poll_read_direct,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<tokio::runtime::time::handle::Handle>::process,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<core::future::poll_fn::PollFn<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}::{closure#0}> as core::future::future::Future>::poll,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<xray_proxy::vless::response_stream::VlessResponseStream<mvpn_core::vless::reality::Carrier>>::poll_discard_response_header,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::notice,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,core::ptr::drop_glue::<std::sync::poison::mutex::MutexGuard<tokio::util::linked_list::LinkedList<tokio::sync::notify::Waiter>>>,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<std::sync::poison::mutex::Mutex<tokio::runtime::scheduler::inject::synced::Synced>>::lock,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<xray_transport::penetrating_tls::PenetratingTlsStream as xray_transport::TransportStream>::poll_flush_direct,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(mvpn_core::tun::tcp::wire::Key, u64)>>::pop",1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,tokio::runtime::task::waker::wake_by_val,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::meter::Meter as tokio::io::async_read::AsyncRead>::poll_read,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::wintun::Delivery as core::ops::drop::Drop>::drop,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::wintun::Session>::try_send,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr, (bytes::bytes::Bytes, mvpn_core::sniff::IpQuote)), tokio:…::bounded::Semaphore>>::recv",1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,internal_modf,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,"<tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}>, allo…ead::handle::Handle>>>::poll",1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,<mvpn_core::tun::tcp::send::Send>::plan,1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,once,put,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(bytes::bytes::Bytes, core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr), tokio::sync::mpsc::bounded::Semaphore>>::recv",1,845,0.118343,315,0.31746,b478d77305cd70933acbdaec00c2e2b93c0f85a90d15ead8655de7b49e048bc2
+p01,Tachyon 0.7.6,get,1,805306368,module,stable.exe,1439,2912,49.416209,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,ntoskrnl.exe,1124,2912,38.598901,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,ntdll.dll,178,2912,6.112637,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,other,64,2912,2.197802,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,netio.sys,34,2912,1.167582,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,afd.sys,33,2912,1.133242,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,kernelbase.dll,14,2912,0.480769,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,ws2_32.dll,10,2912,0.343407,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,kernel32.dll,7,2912,0.240385,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,mswsock.dll,4,2912,0.137363,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,tcpip.sys,3,2912,0.103022,,,
+p01,Tachyon 0.7.6,get,1,805306368,module,ndis.sys,2,2912,0.068681,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,stable.exe,605,1142,52.977233,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,ntoskrnl.exe,208,1142,18.21366,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,ntdll.dll,180,1142,15.761821,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,other,82,1142,7.180385,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,afd.sys,25,1142,2.189142,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,netio.sys,15,1142,1.313485,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,ndis.sys,6,1142,0.525394,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,kernel32.dll,6,1142,0.525394,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,rt640x64.sys,6,1142,0.525394,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,tcpip.sys,5,1142,0.437828,,,
+p01,Tachyon 0.7.6,put,1,805306368,module,kernelbase.dll,4,1142,0.350263,,,
+profile-hy,q2,get,1,805306368,module,ntoskrnl.exe,1636,3630,45.068871,,,
+profile-hy,q2,get,1,805306368,module,native.exe,1170,3630,32.231405,,,
+profile-hy,q2,get,1,805306368,module,ntdll.dll,373,3630,10.275482,,,
+profile-hy,q2,get,1,805306368,module,msvcrt.dll,106,3630,2.92011,,,
+profile-hy,q2,get,1,805306368,module,tcpip.sys,77,3630,2.121212,,,
+profile-hy,q2,get,1,805306368,module,netio.sys,63,3630,1.735537,,,
+profile-hy,q2,get,1,805306368,module,afd.sys,61,3630,1.680441,,,
+profile-hy,q2,get,1,805306368,module,other,44,3630,1.212121,,,
+profile-hy,q2,get,1,805306368,module,wintun.dll,26,3630,0.716253,,,
+profile-hy,q2,get,1,805306368,module,rt640x64.sys,20,3630,0.550964,,,
+profile-hy,q2,get,1,805306368,module,ndis.sys,19,3630,0.523416,,,
+profile-hy,q2,get,1,805306368,module,kernel32.dll,13,3630,0.358127,,,
+profile-hy,q2,get,1,805306368,module,mswsock.dll,10,3630,0.275482,,,
+profile-hy,q2,get,1,805306368,module,ws2_32.dll,4,3630,0.110193,,,
+profile-hy,q2,get,1,805306368,module,kernelbase.dll,3,3630,0.082645,,,
+profile-hy,q2,get,1,805306368,module,unresolved,2,3630,0.055096,,,
+profile-hy,q2,get,1,805306368,module,fwpkclnt.sys,2,3630,0.055096,,,
+profile-hy,q2,get,1,805306368,module,wdf01000.sys,1,3630,0.027548,,,
+profile-hy,q2,get,1,805306368,function,<mio::sys::windows::selector::Selector>::select,69,3630,1.900826,1170,5.897436,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$aes128__func2,68,3630,1.873278,1170,5.811966,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::scheduler::multi_thread::worker::Context>::run,64,3630,1.763085,1170,5.470085,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::register_by_ref,52,3630,1.432507,1170,4.444444,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,mvpn_core::tun::ip::transport_parts,51,3630,1.404959,1170,4.358974,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::endpoint::Endpoint>::handle,48,3630,1.322314,1170,4.102564,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::Prepared>::run::{closure#0}::{closure#3},45,3630,1.239669,1170,3.846154,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::time::Instant>::now,36,3630,0.991736,1170,3.076923,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::input,36,3630,0.991736,1170,3.076923,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::handle_event,35,3630,0.964187,1170,2.991453,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,ring::aead::aes_gcm::open,31,3630,0.853994,1170,2.649573,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::process_decrypted_packet,28,3630,0.77135,1170,2.393162,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::time::sleep::Sleep as core::future::future::Future>::poll,22,3630,0.606061,1170,1.880342,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::time::Driver>::park,21,3630,0.578512,1170,1.794872,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write,21,3630,0.578512,1170,1.794872,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::drive,19,3630,0.523416,1170,1.623932,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::streams::recv::Chunks>::next,18,3630,0.495868,1170,1.538462,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle> as tokio::runtime::task::Schedule>::schedule,18,3630,0.495868,1170,1.538462,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::poll_transmit,16,3630,0.440771,1170,1.367521,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,mvpn_core::tun::ip::checksum,15,3630,0.413223,1170,1.282051,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::time::interval::Interval>::poll_tick,15,3630,0.413223,1170,1.282051,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<bytes::bytes_mut::BytesMut>::split_to,15,3630,0.413223,1170,1.282051,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<core::pin::Pin<&mut <mvpn_core::tun::Control>::recv::{closure#0}> as core::future::future::Future>::poll,14,3630,0.385675,1170,1.196581,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,bytes::bytes_mut::shared_v_drop,13,3630,0.358127,1170,1.111111,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::Control>::flush_tcp::{closure#0},12,3630,0.330579,1170,1.025641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,tokio::macros::support::thread_rng_n,12,3630,0.330579,1170,1.025641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::sync::notify::Notified as core::future::future::Future>::poll,12,3630,0.330579,1170,1.025641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn::connection::ConnectionDriver as core::future::future::Future>::poll,11,3630,0.30303,1170,0.940171,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::time::entry::TimerEntry as core::ops::drop::Drop>::drop,11,3630,0.30303,1170,0.940171,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::wire::Output>::data,11,3630,0.30303,1170,0.940171,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::wake,10,3630,0.275482,1170,0.854701,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn::endpoint::RecvState>::poll_socket,10,3630,0.275482,1170,0.854701,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,tokio::runtime::task::waker::wake_by_val,10,3630,0.275482,1170,0.854701,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$ghash_lastblock,9,3630,0.247934,1170,0.769231,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$vaesenc_loop_tail_2__func2,8,3630,0.220386,1170,0.683761,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::wire::Output>::begin,8,3630,0.220386,1170,0.683761,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,___chkstk_ms,8,3630,0.220386,1170,0.683761,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::metrics,7,3630,0.192837,1170,0.598291,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&mvpn_core::tun::tcp::wire::Key>,7,3630,0.192837,1170,0.598291,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio_util::sync::cancellation_token::WaitForCancellationFuture as core::future::future::Future>::poll,7,3630,0.192837,1170,0.598291,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::immediate,7,3630,0.192837,1170,0.598291,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_udp::imp::UdpSocketState>::recv,6,3630,0.165289,1170,0.512821,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<rustls::crypto::ring::quic::PacketKey as rustls::quic::PacketKey>::decrypt_in_place,6,3630,0.165289,1170,0.512821,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::frame::Iter as core::iter::traits::iterator::Iterator>::next,6,3630,0.165289,1170,0.512821,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,tokio::time::sleep::sleep_until,6,3630,0.165289,1170,0.512821,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::time::Instant>::checked_duration_since,6,3630,0.165289,1170,0.512821,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::send::Send>::plan,6,3630,0.165289,1170,0.512821,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::wintun::Delivery as core::ops::drop::Drop>::drop,6,3630,0.165289,1170,0.512821,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<core::net::socket_addr::SocketAddr as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>,5,3630,0.137741,1170,0.42735,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<std::sys::thread_local::os::Storage<tokio::runtime::context::Context, 8>>::get::<tokio::runtime::context::CONTEXT::__rust_std_internal_init_fn>",5,3630,0.137741,1170,0.42735,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<core::future::poll_fn::PollFn<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}::{closure#0}> as core::future::future::Future>::poll,5,3630,0.137741,1170,0.42735,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::packet_builder::PacketBuilder>::finish_and_track,5,3630,0.137741,1170,0.42735,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::wintun::Session as mvpn_core::tun::tcp::wire::SegmentWriter>::try_write,5,3630,0.137741,1170,0.42735,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$aes192__func2,4,3630,0.110193,1170,0.34188,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::send::Send>::ack,4,3630,0.110193,1170,0.34188,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<ring::aead::quic::HeaderProtectionKey>::new_mask,4,3630,0.110193,1170,0.34188,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,internal_modf,4,3630,0.110193,1170,0.34188,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::send::Send>::arm,4,3630,0.110193,1170,0.34188,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$oop_enc1_1,4,3630,0.110193,1170,0.34188,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::wintun::Session>::try_recv,4,3630,0.110193,1170,0.34188,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$crypt_loop_4x__func2,4,3630,0.110193,1170,0.34188,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio_util::task::task_tracker::TrackedFuture<mvpn_core::tun::spawn_tcp::{closure#0}> as core::future::future::Future>::poll,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<core::future::poll_fn::PollFn<mvpn_core::tun::spawn_tcp::{closure#0}::{closure#1}> as core::future::future::Future>::poll,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::sync::poison::mutex::Mutex<tokio::runtime::scheduler::inject::synced::Synced>>::lock,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::io::scheduled_io::Readiness as core::ops::drop::Drop>::drop,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}> as core::future::future::Future>::poll,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<quinn::runtime::UdpPollHelper<<quinn::runtime::tokio::UdpSocket as quinn::runtime::AsyncUdpSocket>::create_io_poller::{closure#0}, <quinn::runtime::tokio::Udp…e::UdpPoller>::poll_writable",3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::sync::mpsc::unbounded::Semaphore as tokio::sync::mpsc::chan::Semaphore>::add_permit,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::sync::notify::Notify>::notify_with_strategy,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::runtime::task::core::Core<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}>, alloc::syn…ead::handle::Handle>>>::poll",3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$done__func2,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::ip::Ip>::parse,3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr, (bytes::bytes::Bytes, mvpn_core::sniff::IpQuote))>>::pop",3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(alloc::vec::Vec<u8>, usize)>>::pop",3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(mvpn_core::tun::tcp::wire::Key, u64)>>::pop",3,3630,0.082645,1170,0.25641,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::meter::Meter as tokio::io::async_read::AsyncRead>::poll_read,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,ring::aead::aes_gcm::seal,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::streams::RecvStream>::read,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_udp::imp::UdpSocketState>::send,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::net::udp::UdpSocket>::poll_recv_ready,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<socket2::sockaddr::SockAddr as core::convert::From<core::net::socket_addr::SocketAddr>>::from,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<hashbrown::map::HashMap<quinn_proto::StreamId, core::task::wake::Waker, rustc_hash::FxBuildHasher>>::insert",2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(bytes::bytes::Bytes, core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr)>>::pop",2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<ring::aead::algorithm::Algorithm>::open_within,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::task::coop::RestoreOnPending as core::ops::drop::Drop>::drop,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::download::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_idle,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::notice,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,tokio::runtime::task::waker::drop_waker,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::sync::mpsc::unbounded::UnboundedSender<(mvpn_core::tun::tcp::wire::Key, u64)>>::send",2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr, (bytes::bytes::Bytes, mvpn_core::sniff::IpQuote)), tokio:…::bounded::Semaphore>>::recv",2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"tokio::runtime::task::raw::poll::<core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = ()> + core::marker::Send>>, alloc::sync::Arc<tokio…lti_thread::handle::Handle>>",2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,TlsGetValue,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::task::core::TaskIdGuard>::enter,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::task::core::TaskIdGuard as core::ops::drop::Drop>::drop,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,core::ptr::drop_glue::<tokio::time::sleep::Sleep>,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,pow,2,3630,0.055096,1170,0.17094,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::Timer>::reset,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::poll,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(quinn_proto::endpoint::ConnectionHandle, quinn_proto::shared::EndpointEvent), tokio::sync::mpsc::unbounded::Semaphore>>::recv",1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,tokio::runtime::task::raw::schedule::<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tracing::instrument::Instrumented<<quinn::endpoint::Endpoint>::new_with_abstract_socket::{closure#0}> as core::future::future::Future>::poll,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,std::sys::io::error::windows::errno,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::time::handle::Handle>::process,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mio::sys::windows::selector::SelectorInner>::reregister,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::wintun::Delivery>::bytes,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,ring_core_0_17_14__CRYPTO_memcmp,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,memcpy,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$lessthan64bytes__func2,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,NtDeviceIoControlFile,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::io::scheduled_io::ScheduledIo>::ready_event,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::set_loss_detection_timer,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::io::scheduled_io::Readiness as core::future::future::Future>::poll,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::time::Instant as core::ops::arith::Sub>::sub,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::time::Instant as core::ops::arith::Add<core::time::Duration>>::add,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<bytes::bytes_mut::BytesMut as core::ops::drop::Drop>::drop,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::on_ack_received,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<mvpn_core::tun::spawn_tcp::{closure#0}>, alloc::sync::Arc<tokio::runtime:…ead::handle::Handle>>>::poll",1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_sent,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<bytes::bytes_mut::BytesMut as core::convert::From<&[u8]>>::from,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<mio::sys::windows::IoSourceState>::do_io::<std::net::udp::UdpSocket, <mio::net::udp::UdpSocket>::try_io<<quinn::runtime::tokio::UdpSocket as quinn::runtime::A…re#0}, ()>::{closure#0}, ()>",1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$reduce__func2,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$SEH_prologue_aes_gcm_dec_update_vaes_avx2_15,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::net::udp::UdpSocket as std::os::windows::io::socket::AsSocket>::as_socket,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,quinn_udp::imp::send,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<rustls::crypto::ring::quic::PacketKey as rustls::quic::PacketKey>::encrypt_in_place,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn::recv_stream::RecvStream>::poll_read_buf,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,__rustc::__rdl_dealloc,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,std::sys::alloc::windows::process_heap_alloc,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::time::Instant>::saturating_duration_since,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$SEH_prologue_gcm_ghash_vpclmulqdq_avx2_1_6,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$SEH_prologue_gcm_ghash_vpclmulqdq_avx2_1_2,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,mvpn_core::tun::ip::unicast,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn::endpoint::EndpointDriver as core::future::future::Future>::poll,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::recv_stream,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::stream::Queue>::reserve,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::time::Instant>::elapsed,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::util::linked_list::LinkedList<tokio::sync::notify::Waiter>>::pop_back,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mio::waker::Waker>::wake,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<rustls::crypto::ring::quic::HeaderProtectionKey as rustls::quic::HeaderProtectionKey>::decrypt_in_place,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::detect_lost_packets,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,L$SEH_prologue_aes_gcm_dec_update_vaes_avx2_2,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,tokio::sync::notify::notify_locked,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::Control>::try_recv,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<quinn_proto::connection::Connection>::poll_timeout,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<alloc::collections::btree::node::BalancingContext<u64, quinn_proto::connection::spaces::SentPacket>>::merge_tracking_child_edge::<alloc::alloc::Global>",1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_running,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(alloc::vec::Vec<u8>, usize), tokio::sync::mpsc::bounded::Semaphore>>::recv",1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::wire::Segment>::parse,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::upload::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,<std::io::error::Error>::kind,1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,get,1,805306368,function,"<tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}>, allo…ead::handle::Handle>>>::poll",1,3630,0.027548,1170,0.08547,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,module,native.exe,639,1915,33.368146,,,
+profile-hy,q2,put,1,805306368,module,ntoskrnl.exe,621,1915,32.428198,,,
+profile-hy,q2,put,1,805306368,module,rt640x64.sys,178,1915,9.295039,,,
+profile-hy,q2,put,1,805306368,module,msvcrt.dll,130,1915,6.788512,,,
+profile-hy,q2,put,1,805306368,module,ntdll.dll,96,1915,5.013055,,,
+profile-hy,q2,put,1,805306368,module,tcpip.sys,74,1915,3.86423,,,
+profile-hy,q2,put,1,805306368,module,afd.sys,47,1915,2.454308,,,
+profile-hy,q2,put,1,805306368,module,other,38,1915,1.984334,,,
+profile-hy,q2,put,1,805306368,module,netio.sys,33,1915,1.723238,,,
+profile-hy,q2,put,1,805306368,module,ndis.sys,20,1915,1.044386,,,
+profile-hy,q2,put,1,805306368,module,ws2_32.dll,12,1915,0.626632,,,
+profile-hy,q2,put,1,805306368,module,kernel32.dll,7,1915,0.365535,,,
+profile-hy,q2,put,1,805306368,module,fwpkclnt.sys,5,1915,0.261097,,,
+profile-hy,q2,put,1,805306368,module,unresolved,4,1915,0.208877,,,
+profile-hy,q2,put,1,805306368,module,wdf01000.sys,4,1915,0.208877,,,
+profile-hy,q2,put,1,805306368,module,kernelbase.dll,3,1915,0.156658,,,
+profile-hy,q2,put,1,805306368,module,wintun.dll,2,1915,0.104439,,,
+profile-hy,q2,put,1,805306368,module,mswsock.dll,2,1915,0.104439,,,
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::Connection>::poll_transmit,119,1915,6.214099,639,18.622848,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$aes128__func1,58,1915,3.028721,639,9.076682,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,mvpn_core::tun::ip::transport_parts,52,1915,2.715405,639,8.137715,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::Connection>::on_ack_received,27,1915,1.409922,639,4.225352,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$ghash_lastblock,26,1915,1.357702,639,4.068858,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::input,23,1915,1.201044,639,3.599374,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mio::sys::windows::selector::Selector>::select,23,1915,1.201044,639,3.599374,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,ring::aead::aes_gcm::seal,22,1915,1.148825,639,3.442879,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::Prepared>::run::{closure#0}::{closure#3},15,1915,0.78329,639,2.347418,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::runtime::scheduler::multi_thread::worker::Context>::run,12,1915,0.626632,639,1.877934,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::metrics,12,1915,0.626632,639,1.877934,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_packet_sent,11,1915,0.574413,639,1.72144,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::window,11,1915,0.574413,639,1.72144,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,ring::aead::aes_gcm::open,8,1915,0.417755,639,1.251956,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::endpoint::Endpoint>::handle,8,1915,0.417755,639,1.251956,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$oop_enc1_1,7,1915,0.365535,639,1.095462,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::Connection>::handle_event,7,1915,0.365535,639,1.095462,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$crypt_loop_4x__func1,7,1915,0.365535,639,1.095462,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write,6,1915,0.313316,639,0.938967,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<std::time::Instant>::checked_duration_since,6,1915,0.313316,639,0.938967,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_hysteria2::bbr::sampler::Sampler>::delivered,6,1915,0.313316,639,0.938967,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::packet_builder::PacketBuilder>::finish_and_track,5,1915,0.261097,639,0.782473,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<std::time::Instant>::now,5,1915,0.261097,639,0.782473,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<rustls::crypto::ring::quic::PacketKey as rustls::quic::PacketKey>::encrypt_in_place,5,1915,0.261097,639,0.782473,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::runtime::time::Driver>::park,5,1915,0.261097,639,0.782473,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::time::sleep::Sleep as core::future::future::Future>::poll,5,1915,0.261097,639,0.782473,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$SEH_prologue_gcm_ghash_vpclmulqdq_avx2_1_6,5,1915,0.261097,639,0.782473,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_hysteria2::bbr::Sender>::event,4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::tcp::receive::Receive>::accept,4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::Connection>::process_decrypted_packet,4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&mvpn_core::tun::tcp::wire::Key>,4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<core::pin::Pin<&mut <mvpn_core::tun::Control>::recv::{closure#0}> as core::future::future::Future>::poll,4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$aes192__func1,4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::register_by_ref,4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<quinn::runtime::UdpPollHelper<<quinn::runtime::tokio::UdpSocket as quinn::runtime::AsyncUdpSocket>::create_io_poller::{closure#0}, <quinn::runtime::tokio::Udp…e::UdpPoller>::poll_writable",4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn::connection::ConnectionDriver as core::future::future::Future>::poll,4,1915,0.208877,639,0.625978,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$vaesenc_loop_tail_2__func1,3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$ghash_last_ciphertext_4x__func1,3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<alloc::collections::btree::node::BalancingContext<u64, quinn_proto::connection::spaces::SentPacket>>::merge_tracking_child_edge::<alloc::alloc::Global>",3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::time::interval::Interval>::poll_tick,3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::Connection>::detect_lost_packets,3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<ring::aead::quic::HeaderProtectionKey>::new_mask,3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_packet_acked,3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::tcp::wire::Segment>::parse,3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,__udivti3,3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, quinn_proto::connection::spaces::SentPacket, alloc::collections:…:range::RangeInclusive<u64>>",3,1915,0.156658,639,0.469484,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::streams::RecvStream>::read,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::Connection>::set_loss_detection_timer,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::tcp::stream::Queue>::reserve,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mio::sys::windows::selector::SelectorInner>::reregister,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn::endpoint::RecvState>::poll_socket,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<tokio::runtime::io::registration::Registration>::try_io::<(), <tokio::net::udp::UdpSocket>::try_io<(), <quinn::runtime::tokio::UdpSocket as quinn::runtime::As…::{closure#0}>::{closure#0}>",2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::Control>::try_recv,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::net::udp::UdpSocket>::poll_recv_ready,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"tokio::runtime::task::raw::poll::<core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = ()> + core::marker::Send>>, alloc::sync::Arc<tokio…lti_thread::handle::Handle>>",2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,bytes::bytes_mut::shared_v_drop,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<alloc::collections::btree::node::BalancingContext<u64, mvpn_hysteria2::bbr::sampler::Packet>>::merge_tracking_child_edge::<alloc::alloc::Global>",2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::frame::Iter as core::iter::traits::iterator::Iterator>::next,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn::endpoint::EndpointDriver as core::future::future::Future>::poll,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::wake,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<bytes::bytes_mut::BytesMut>::split_to,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_end_acks,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$reduce__func1,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_hysteria2::congestion::feedback::Feedback>::finish,2,1915,0.104439,639,0.312989,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,tokio::runtime::task::waker::wake_by_val,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<tokio::sync::mpsc::list::Rx<(alloc::vec::Vec<u8>, usize)>>::pop",1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::tcp::wire::Output>::begin,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,__rustc::__rdl_alloc,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,tokio::macros::support::thread_rng_n,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<mvpn_hysteria2::bbr::sampler::Window<(u64, u64)>>::observe",1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_udp::imp::UdpSocketState>::send,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$ghash_mul_one_vec_unreduced__func1,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle> as tokio::runtime::task::Schedule>::schedule,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_running,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<alloc::collections::btree::node::BalancingContext<u64, quinn_proto::connection::spaces::SentPacket>>::bulk_steal_right",1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,tokio::time::sleep::sleep_until,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,pow,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::time::instant::Instant>::now,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::runtime::task::core::TaskIdGuard>::enter,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn_proto::connection::streams::SendStream>::write,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<std::sys::thread_local::os::Storage<tokio::runtime::context::Context, 8>>::get::<tokio::runtime::context::CONTEXT::__rust_std_internal_init_fn>",1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::immediate,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,quinn_udp::imp::send,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<core::net::socket_addr::SocketAddr as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::runtime::driver::Driver>::park_timeout,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::wintun::Delivery as core::ops::drop::Drop>::drop,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,ring::aead::algorithm::aes_gcm_seal,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,__floattidf,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,std::sys::alloc::windows::process_heap_alloc,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::Control>::flush_tcp::{closure#0},1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio_util::sync::cancellation_token::WaitForCancellationFuture as core::future::future::Future>::poll,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<tokio::runtime::task::harness::Harness<tokio_util::task::task_tracker::TrackedFuture<mvpn_core::tun::spawn_tcp::{closure#0}>, alloc::sync::Arc<tokio::runtime:…ead::handle::Handle>>>::poll",1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,tokio::runtime::task::raw::schedule::<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$done__func1,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,tokio::runtime::task::waker::drop_waker,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<alloc::collections::btree::node::BalancingContext<u64, quinn_proto::connection::spaces::SentPacket>>::do_merge::<<alloc::collections::btree::node::BalancingCo…rnal>, alloc::alloc::Global>",1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<core::future::poll_fn::PollFn<mvpn_core::tun::spawn_tcp::{closure#0}::{closure#1}> as core::future::future::Future>::poll,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::upload::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$lessthan64bytes__func1,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<quinn::send_stream::SendStream>::poll_write,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::drive,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<rustls::crypto::ring::quic::PacketKey as rustls::quic::PacketKey>::decrypt_in_place,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,<tokio::time::sleep::Sleep>::reset,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,"<mio::sys::windows::IoSourceState>::do_io::<std::net::udp::UdpSocket, <mio::net::udp::UdpSocket>::try_io<<quinn::runtime::tokio::UdpSocket as quinn::runtime::A…re#0}, ()>::{closure#0}, ()>",1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,q2,put,1,805306368,function,L$vaesenc_loop_first_4_vecs__func1,1,1915,0.052219,639,0.156495,5db9607af8e8f4c6e12131b487f553087e90ee6c1967caaf59978a3b9ef76c95
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,stable.exe,1793,4118,43.540554,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,ntoskrnl.exe,1546,4118,37.542496,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,ntdll.dll,285,4118,6.920835,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,other,169,4118,4.103934,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,tcpip.sys,87,4118,2.112676,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,afd.sys,59,4118,1.432734,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,netio.sys,55,4118,1.3356,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,rt640x64.sys,27,4118,0.655658,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,kernelbase.dll,27,4118,0.655658,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,ws2_32.dll,18,4118,0.437105,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,ndis.sys,17,4118,0.412822,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,mswsock.dll,15,4118,0.364254,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,kernel32.dll,12,4118,0.291404,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,fwpkclnt.sys,6,4118,0.145702,,,
+profile-hy,Tachyon 0.7.6,get,1,805306368,module,unresolved,2,4118,0.048567,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,stable.exe,1237,3021,40.946706,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,ntoskrnl.exe,875,3021,28.963919,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,ntdll.dll,289,3021,9.566369,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,rt640x64.sys,180,3021,5.958292,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,other,179,3021,5.92519,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,tcpip.sys,114,3021,3.773585,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,afd.sys,50,3021,1.655081,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,netio.sys,27,3021,0.893744,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,ndis.sys,24,3021,0.794439,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,ws2_32.dll,14,3021,0.463423,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,kernel32.dll,12,3021,0.397219,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,fwpkclnt.sys,7,3021,0.231711,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,mswsock.dll,6,3021,0.19861,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,unresolved,3,3021,0.099305,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,wdf01000.sys,2,3021,0.066203,,,
+profile-hy,Tachyon 0.7.6,put,1,805306368,module,kernelbase.dll,2,3021,0.066203,,,
+final-profile,optimized,get,1,805306368,module,ntoskrnl.exe,1083,2132,50.797373,,,
+final-profile,optimized,get,1,805306368,module,native.exe,694,2132,32.551595,,,
+final-profile,optimized,get,1,805306368,module,ntdll.dll,190,2132,8.91182,,,
+final-profile,optimized,get,1,805306368,module,msvcrt.dll,46,2132,2.157598,,,
+final-profile,optimized,get,1,805306368,module,netio.sys,32,2132,1.500938,,,
+final-profile,optimized,get,1,805306368,module,afd.sys,27,2132,1.266417,,,
+final-profile,optimized,get,1,805306368,module,wintun.dll,21,2132,0.984991,,,
+final-profile,optimized,get,1,805306368,module,kernelbase.dll,14,2132,0.65666,,,
+final-profile,optimized,get,1,805306368,module,ws2_32.dll,12,2132,0.562852,,,
+final-profile,optimized,get,1,805306368,module,tcpip.sys,7,2132,0.32833,,,
+final-profile,optimized,get,1,805306368,module,kernel32.dll,6,2132,0.281426,,,
+final-profile,optimized,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::drive,141,2132,6.613508,694,20.317003,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<mio::sys::windows::selector::Selector>::select,74,2132,3.470919,694,10.662824,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<core::future::poll_fn::PollFn<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}::{closure#0}> as core::future::future::Future>::poll,65,2132,3.04878,694,9.365994,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::runtime::scheduler::multi_thread::worker::Context>::run,61,2132,2.861163,694,8.789625,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::register_by_ref,46,2132,2.157598,694,6.628242,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<std::time::Instant>::now,39,2132,1.829268,694,5.619597,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::runtime::time::Driver>::park,27,2132,1.266417,694,3.89049,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::input,27,2132,1.266417,694,3.89049,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::sync::notify::Notified as core::future::future::Future>::poll,26,2132,1.219512,694,3.746398,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,"std::sys::backtrace::__rust_begin_short_backtrace::<<mvpn_core::tun::wintun::ReadWait>::new::{closure#0}, ()>",17,2132,0.797373,694,2.449568,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::download::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,14,2132,0.65666,694,2.017291,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,internal_modf,14,2132,0.65666,694,2.017291,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::time::sleep::Sleep as core::future::future::Future>::poll,13,2132,0.609756,694,1.873199,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle> as tokio::runtime::task::Schedule>::schedule,12,2132,0.562852,694,1.729107,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::sync::notify::Notify>::notify_one,11,2132,0.515947,694,1.585014,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::time::interval::Interval>::poll_tick,10,2132,0.469043,694,1.440922,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio_util::sync::cancellation_token::WaitForCancellationFuture as core::future::future::Future>::poll,10,2132,0.469043,694,1.440922,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::immediate,7,2132,0.32833,694,1.008646,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,tokio::macros::support::thread_rng_n,7,2132,0.32833,694,1.008646,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::runtime::time::entry::TimerEntry as core::ops::drop::Drop>::drop,6,2132,0.281426,694,0.864553,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::task::coop::RestoreOnPending as core::ops::drop::Drop>::drop,6,2132,0.281426,694,0.864553,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,___chkstk_ms,6,2132,0.281426,694,0.864553,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr, mvpn_core::sniff::Captured), tokio::sync::mpsc::bounded::Semaphore>>::recv",6,2132,0.281426,694,0.864553,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<core::future::poll_fn::PollFn<mvpn_core::tun::spawn_tcp::{closure#0}::{closure#1}> as core::future::future::Future>::poll,5,2132,0.234522,694,0.720461,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,tokio::runtime::task::waker::wake_by_val,4,2132,0.187617,694,0.576369,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(bytes::bytes::Bytes, core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr), tokio::sync::mpsc::bounded::Semaphore>>::recv",4,2132,0.187617,694,0.576369,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,__floattidf,4,2132,0.187617,694,0.576369,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::runtime::time::Driver>::park_internal,3,2132,0.140713,694,0.432277,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<&mio::net::tcp::stream::TcpStream as std::io::Read>::read,3,2132,0.140713,694,0.432277,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::net::tcp::stream::TcpStream as tokio::io::async_read::AsyncRead>::poll_read,3,2132,0.140713,694,0.432277,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,tokio::time::sleep::sleep_until,2,2132,0.093809,694,0.288184,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::runtime::time::handle::Handle>::process,2,2132,0.093809,694,0.288184,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<std::time::Instant>::checked_duration_since,2,2132,0.093809,694,0.288184,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::sync::mpsc::unbounded::Semaphore as tokio::sync::mpsc::chan::Semaphore>::add_permit,2,2132,0.093809,694,0.288184,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_running,2,2132,0.093809,694,0.288184,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<mvpn_core::tun::wintun::Session>::try_recv,2,2132,0.093809,694,0.288184,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<xray_transport::utls_shaping::HelloDraws>::draw,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,pow,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::runtime::task::core::TaskIdGuard as core::ops::drop::Drop>::drop,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_idle,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<std::time::Instant>::saturating_duration_since,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<std::time::Instant as core::ops::arith::Sub>::sub,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,TlsGetValue,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<std::time::Instant as core::ops::arith::Add<core::time::Duration>>::add,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,tokio::runtime::task::raw::schedule::<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,"tokio::runtime::task::raw::poll::<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}>, alloc::syn…lti_thread::handle::Handle>>",1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,get,1,805306368,function,<tokio::sync::notify::Notified as core::ops::drop::Drop>::drop,1,2132,0.046904,694,0.144092,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,module,ntoskrnl.exe,276,702,39.316239,,,
+final-profile,optimized,put,1,805306368,module,native.exe,205,702,29.202279,,,
+final-profile,optimized,put,1,805306368,module,netio.sys,43,702,6.125356,,,
+final-profile,optimized,put,1,805306368,module,msvcrt.dll,40,702,5.698006,,,
+final-profile,optimized,put,1,805306368,module,ntdll.dll,36,702,5.128205,,,
+final-profile,optimized,put,1,805306368,module,afd.sys,26,702,3.703704,,,
+final-profile,optimized,put,1,805306368,module,tcpip.sys,21,702,2.991453,,,
+final-profile,optimized,put,1,805306368,module,other,18,702,2.564103,,,
+final-profile,optimized,put,1,805306368,module,rt640x64.sys,9,702,1.282051,,,
+final-profile,optimized,put,1,805306368,module,wintun.dll,8,702,1.139601,,,
+final-profile,optimized,put,1,805306368,module,ndis.sys,7,702,0.997151,,,
+final-profile,optimized,put,1,805306368,module,ws2_32.dll,4,702,0.569801,,,
+final-profile,optimized,put,1,805306368,module,unresolved,3,702,0.42735,,,
+final-profile,optimized,put,1,805306368,module,kernel32.dll,3,702,0.42735,,,
+final-profile,optimized,put,1,805306368,module,kernelbase.dll,3,702,0.42735,,,
+final-profile,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::input,77,702,10.968661,205,37.560976,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<core::future::poll_fn::PollFn<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}::{closure#0}> as core::future::future::Future>::poll,24,702,3.418803,205,11.707317,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::runtime::scheduler::multi_thread::worker::Context>::run,15,702,2.136752,205,7.317073,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<std::time::Instant>::now,9,702,1.282051,205,4.390244,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mio::sys::windows::selector::Selector>::select,9,702,1.282051,205,4.390244,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::time::sleep::Sleep as core::future::future::Future>::poll,6,702,0.854701,205,2.926829,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::register_by_ref,5,702,0.712251,205,2.439024,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::runtime::time::Driver>::park,4,702,0.569801,205,1.95122,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::drive,4,702,0.569801,205,1.95122,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::sync::notify::Notified as core::future::future::Future>::poll,3,702,0.42735,205,1.463415,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::download::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,3,702,0.42735,205,1.463415,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::wire::Output>::finish,3,702,0.42735,205,1.463415,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,"<tokio::sync::mpsc::unbounded::UnboundedSender<(mvpn_core::tun::tcp::wire::Key, u64)>>::send",3,702,0.42735,205,1.463415,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<core::future::poll_fn::PollFn<mvpn_core::tun::spawn_tcp::{closure#0}::{closure#1}> as core::future::future::Future>::poll,3,702,0.42735,205,1.463415,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,internal_modf,3,702,0.42735,205,1.463415,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::net::tcp::stream::TcpStream as tokio::io::async_write::AsyncWrite>::poll_write,2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<xray_proxy::vless::vision_stream::VisionStream<xray_proxy::vless::response_stream::VlessResponseStream<mvpn_core::vless::reality::Carrier>> as tokio::io::asyn…ite::AsyncWrite>::poll_write,2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::immediate,2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mvpn_core::tun::ip::Ip>::parse,2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(bytes::bytes::Bytes, core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr), tokio::sync::mpsc::bounded::Semaphore>>::recv",2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio_util::sync::cancellation_token::WaitForCancellationFuture as core::future::future::Future>::poll,2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,"std::sys::backtrace::__rust_begin_short_backtrace::<<mvpn_core::tun::wintun::ReadWait>::new::{closure#0}, ()>",2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle> as tokio::runtime::task::Schedule>::schedule,2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mvpn_core::tun::Control>::send::{closure#0},2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,tokio::runtime::task::waker::wake_by_val,2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::time::interval::Interval>::poll_tick,2,702,0.2849,205,0.97561,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::runtime::task::core::TaskIdGuard>::enter,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<std::time::Instant>::saturating_duration_since,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mvpn_core::meter::Meter as tokio::io::async_write::AsyncWrite>::poll_flush,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,WSAGetLastError,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,"<std::sys::thread_local::os::Storage<tokio::runtime::context::Context, 8>>::get::<tokio::runtime::context::CONTEXT::__rust_std_internal_init_fn>",1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr, mvpn_core::sniff::Captured), tokio::sync::mpsc::bounded::Semaphore>>::recv",1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,___chkstk_ms,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<mvpn_core::meter::Meter as tokio::io::async_write::AsyncWrite>::poll_write,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,tokio::macros::support::thread_rng_n,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<tokio::net::tcp::stream::TcpStream as tokio::io::async_read::AsyncRead>::poll_read,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<std::time::Instant>::checked_duration_since,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,optimized,put,1,805306368,function,<xray_transport::penetrating_tls::PenetratingTlsStream as xray_transport::TransportStream>::poll_write_direct,1,702,0.14245,205,0.487805,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile,Tachyon 0.7.6,get,1,805306368,module,stable.exe,1599,3321,48.148148,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,ntoskrnl.exe,1288,3321,38.783499,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,ntdll.dll,226,3321,6.805179,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,other,63,3321,1.897019,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,netio.sys,37,3321,1.114122,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,afd.sys,34,3321,1.023788,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,kernelbase.dll,21,3321,0.63234,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,kernel32.dll,15,3321,0.451671,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,ws2_32.dll,13,3321,0.391448,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,rt640x64.sys,13,3321,0.391448,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,tcpip.sys,5,3321,0.150557,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,ndis.sys,4,3321,0.120446,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,mswsock.dll,2,3321,0.060223,,,
+final-profile,Tachyon 0.7.6,get,1,805306368,module,unresolved,1,3321,0.030111,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,stable.exe,598,1163,51.418745,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,ntoskrnl.exe,243,1163,20.894239,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,ntdll.dll,184,1163,15.821152,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,other,62,1163,5.33104,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,afd.sys,34,1163,2.923474,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,tcpip.sys,13,1163,1.117799,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,netio.sys,10,1163,0.859845,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,rt640x64.sys,6,1163,0.515907,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,ndis.sys,5,1163,0.429923,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,kernelbase.dll,4,1163,0.343938,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,kernel32.dll,2,1163,0.171969,,,
+final-profile,Tachyon 0.7.6,put,1,805306368,module,wdf01000.sys,2,1163,0.171969,,,
+final-profile-hy,optimized,get,1,805306368,module,ntoskrnl.exe,1408,3123,45.084854,,,
+final-profile-hy,optimized,get,1,805306368,module,native.exe,934,3123,29.907141,,,
+final-profile-hy,optimized,get,1,805306368,module,ntdll.dll,270,3123,8.645533,,,
+final-profile-hy,optimized,get,1,805306368,module,msvcrt.dll,134,3123,4.290746,,,
+final-profile-hy,optimized,get,1,805306368,module,tcpip.sys,81,3123,2.59366,,,
+final-profile-hy,optimized,get,1,805306368,module,afd.sys,78,3123,2.497598,,,
+final-profile-hy,optimized,get,1,805306368,module,netio.sys,55,3123,1.761127,,,
+final-profile-hy,optimized,get,1,805306368,module,other,44,3123,1.408902,,,
+final-profile-hy,optimized,get,1,805306368,module,wintun.dll,24,3123,0.768492,,,
+final-profile-hy,optimized,get,1,805306368,module,rt640x64.sys,23,3123,0.736471,,,
+final-profile-hy,optimized,get,1,805306368,module,ndis.sys,19,3123,0.608389,,,
+final-profile-hy,optimized,get,1,805306368,module,kernelbase.dll,19,3123,0.608389,,,
+final-profile-hy,optimized,get,1,805306368,module,kernel32.dll,14,3123,0.448287,,,
+final-profile-hy,optimized,get,1,805306368,module,ws2_32.dll,10,3123,0.320205,,,
+final-profile-hy,optimized,get,1,805306368,module,unresolved,5,3123,0.160102,,,
+final-profile-hy,optimized,get,1,805306368,module,mswsock.dll,3,3123,0.096061,,,
+final-profile-hy,optimized,get,1,805306368,module,fwpkclnt.sys,1,3123,0.03202,,,
+final-profile-hy,optimized,get,1,805306368,module,wdf01000.sys,1,3123,0.03202,,,
+final-profile-hy,optimized,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::drive,98,3123,3.138008,934,10.492505,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::Connection>::handle_decode,69,3123,2.209414,934,7.38758,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::runtime::scheduler::multi_thread::worker::Context>::run,60,3123,1.92123,934,6.423983,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mio::sys::windows::selector::Selector>::select,59,3123,1.889209,934,6.316916,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$aes128__func2,57,3123,1.825168,934,6.102784,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::register_by_ref,48,3123,1.536984,934,5.139186,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<core::future::poll_fn::PollFn<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}::{closure#0}> as core::future::future::Future>::poll,42,3123,1.344861,934,4.496788,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::endpoint::Endpoint>::handle,36,3123,1.152738,934,3.85439,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,ring::aead::aes_gcm::open,33,3123,1.056676,934,3.533191,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<std::time::Instant>::now,30,3123,0.960615,934,3.211991,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::sync::notify::Notified as core::future::future::Future>::poll,23,3123,0.736471,934,2.462527,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<bytes::bytes_mut::BytesMut>::split_to,20,3123,0.64041,934,2.141328,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::input,19,3123,0.608389,934,2.034261,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::runtime::time::Driver>::park,18,3123,0.576369,934,1.927195,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::sync::notify::Notify>::notify_one,17,3123,0.544348,934,1.820128,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::Connection>::poll_transmit,15,3123,0.480307,934,1.605996,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::time::sleep::Sleep as core::future::future::Future>::poll,14,3123,0.448287,934,1.498929,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::task::coop::RestoreOnPending as core::ops::drop::Drop>::drop,14,3123,0.448287,934,1.498929,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$ghash_lastblock,14,3123,0.448287,934,1.498929,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle> as tokio::runtime::task::Schedule>::schedule,13,3123,0.416266,934,1.391863,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::streams::recv::Chunks>::next,13,3123,0.416266,934,1.391863,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::frame::Iter as core::iter::traits::iterator::Iterator>::next,13,3123,0.416266,934,1.391863,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::time::interval::Interval>::poll_tick,11,3123,0.352225,934,1.17773,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,"std::sys::backtrace::__rust_begin_short_backtrace::<<mvpn_core::tun::wintun::ReadWait>::new::{closure#0}, ()>",11,3123,0.352225,934,1.17773,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn::endpoint::EndpointDriver as core::future::future::Future>::poll,10,3123,0.320205,934,1.070664,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,internal_modf,10,3123,0.320205,934,1.070664,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<rustls::crypto::ring::quic::PacketKey as rustls::quic::PacketKey>::decrypt_in_place,9,3123,0.288184,934,0.963597,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$SEH_prologue_gcm_ghash_vpclmulqdq_avx2_1_6,9,3123,0.288184,934,0.963597,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn::connection::ConnectionDriver as core::future::future::Future>::poll,8,3123,0.256164,934,0.856531,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::runtime::time::entry::TimerEntry as core::ops::drop::Drop>::drop,8,3123,0.256164,934,0.856531,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$vaesenc_loop_tail_2__func2,7,3123,0.224143,934,0.749465,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::download::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,7,3123,0.224143,934,0.749465,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,tokio::macros::support::thread_rng_n,6,3123,0.192123,934,0.642398,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,bytes::bytes_mut::shared_v_drop,5,3123,0.160102,934,0.535332,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$aes192__func2,5,3123,0.160102,934,0.535332,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::Connection>::on_ack_received,4,3123,0.128082,934,0.428266,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,tokio::runtime::task::waker::drop_waker,4,3123,0.128082,934,0.428266,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<bytes::bytes_mut::BytesMut as core::ops::drop::Drop>::drop,4,3123,0.128082,934,0.428266,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,tokio::runtime::task::waker::wake_by_val,4,3123,0.128082,934,0.428266,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mvpn_core::tun::tcp::Stack>::immediate,4,3123,0.128082,934,0.428266,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio_util::sync::cancellation_token::WaitForCancellationFuture as core::future::future::Future>::poll,4,3123,0.128082,934,0.428266,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<std::time::Instant>::saturating_duration_since,3,3123,0.096061,934,0.321199,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::wake,3,3123,0.096061,934,0.321199,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<ring::aead::quic::HeaderProtectionKey>::new_mask,3,3123,0.096061,934,0.321199,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_udp::imp::UdpSocketState>::recv,3,3123,0.096061,934,0.321199,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn::recv_stream::RecvStream>::poll_read_buf,3,3123,0.096061,934,0.321199,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$crypt_loop_4x__func2,3,3123,0.096061,934,0.321199,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<bytes::bytes_mut::BytesMut as core::convert::From<&[u8]>>::from,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr, mvpn_core::sniff::Captured), tokio::sync::mpsc::bounded::Semaphore>>::recv",2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$ghash_mul_one_vec_unreduced__func2,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<core::future::poll_fn::PollFn<mvpn_core::tun::spawn_tcp::{closure#0}::{closure#1}> as core::future::future::Future>::poll,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::Connection>::poll,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::runtime::io::scheduled_io::ScheduledIo>::ready_event,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,tokio::time::sleep::sleep_until,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,QueryPerformanceCounter,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::metrics,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::streams::recv::Chunks>::finalize,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,"<std::sys::thread_local::os::Storage<tokio::runtime::context::Context, 8>>::get::<tokio::runtime::context::CONTEXT::__rust_std_internal_init_fn>",2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::Connection>::handle_event,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<ring::aead::algorithm::Algorithm>::open_within,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<std::time::Instant as core::ops::arith::Add<core::time::Duration>>::add,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,___chkstk_ms,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_running,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::sync::mpsc::unbounded::Semaphore as tokio::sync::mpsc::chan::Semaphore>::add_permit,2,3123,0.064041,934,0.214133,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::time::sleep::Sleep>::reset,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,GetLastError,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mvpn_core::tun::Control>::link,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::packet_builder::PacketBuilder>::finish_and_track,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mvpn_core::tun::wintun::Session>::try_recv,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mio::sys::windows::selector::SelectorInner>::reregister,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,TlsGetValue,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$SEH_prologue_gcm_ghash_vpclmulqdq_avx2_1_3,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,__powi,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<std::time::Instant>::checked_duration_since,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,"tokio::runtime::task::raw::poll::<tokio_util::task::task_tracker::TrackedFuture<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}>, alloc::syn…lti_thread::handle::Handle>>",1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::runtime::time::Driver>::park_internal,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$SEH_begin_aes_hw_ctr32_encrypt_blocks,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,"<hashbrown::map::HashMap<quinn_proto::StreamId, core::option::Option<quinn_proto::connection::streams::state::StreamRecv>, rustc_hash::FxBuildHasher>>::insert",1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,L$SEH_prologue_gcm_ghash_vpclmulqdq_avx2_1_2,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,ring::aead::aes_gcm::seal,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,__rustc::__rdl_alloc,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,memcpy,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<mvpn_core::tun::wintun::Delivery as core::ops::drop::Drop>::drop,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<quinn_proto::connection::Connection>::poll_timeout,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_idle,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,__udivti3,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,<tokio::runtime::task::core::TaskIdGuard as core::ops::drop::Drop>::drop,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,__rustc::__rdl_dealloc,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,"<tokio::sync::mpsc::chan::Rx<(bytes::bytes::Bytes, core::net::socket_addr::SocketAddr, core::net::socket_addr::SocketAddr), tokio::sync::mpsc::bounded::Semaphore>>::recv",1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,pow,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,get,1,805306368,function,__floattidf,1,3123,0.03202,934,0.107066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,module,native.exe,610,1718,35.506403,,,
+final-profile-hy,optimized,put,1,805306368,module,ntoskrnl.exe,519,1718,30.209546,,,
+final-profile-hy,optimized,put,1,805306368,module,rt640x64.sys,146,1718,8.498254,,,
+final-profile-hy,optimized,put,1,805306368,module,msvcrt.dll,135,1718,7.857974,,,
+final-profile-hy,optimized,put,1,805306368,module,ntdll.dll,90,1718,5.23865,,,
+final-profile-hy,optimized,put,1,805306368,module,tcpip.sys,73,1718,4.249127,,,
+final-profile-hy,optimized,put,1,805306368,module,afd.sys,45,1718,2.619325,,,
+final-profile-hy,optimized,put,1,805306368,module,netio.sys,28,1718,1.629802,,,
+final-profile-hy,optimized,put,1,805306368,module,other,27,1718,1.571595,,,
+final-profile-hy,optimized,put,1,805306368,module,ndis.sys,11,1718,0.640279,,,
+final-profile-hy,optimized,put,1,805306368,module,ws2_32.dll,10,1718,0.582072,,,
+final-profile-hy,optimized,put,1,805306368,module,kernel32.dll,6,1718,0.349243,,,
+final-profile-hy,optimized,put,1,805306368,module,wdf01000.sys,6,1718,0.349243,,,
+final-profile-hy,optimized,put,1,805306368,module,fwpkclnt.sys,5,1718,0.291036,,,
+final-profile-hy,optimized,put,1,805306368,module,unresolved,2,1718,0.116414,,,
+final-profile-hy,optimized,put,1,805306368,module,mswsock.dll,2,1718,0.116414,,,
+final-profile-hy,optimized,put,1,805306368,module,wintun.dll,2,1718,0.116414,,,
+final-profile-hy,optimized,put,1,805306368,module,kernelbase.dll,1,1718,0.058207,,,
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::connection::Connection>::poll_transmit,121,1718,7.043073,610,19.836066,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::input,76,1718,4.423749,610,12.459016,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$aes128__func1,55,1718,3.201397,610,9.016393,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::connection::Connection>::on_ack_received,35,1718,2.037253,610,5.737705,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,ring::aead::aes_gcm::seal,23,1718,1.338766,610,3.770492,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::window,19,1718,1.105937,610,3.114754,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$ghash_lastblock,18,1718,1.04773,610,2.95082,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::connection::Connection>::handle_decode,17,1718,0.989523,610,2.786885,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<core::future::poll_fn::PollFn<<mvpn_core::engine::Engine>::start_inner::{closure#0}::{closure#2}::{closure#0}> as core::future::future::Future>::poll,17,1718,0.989523,610,2.786885,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mio::sys::windows::selector::Selector>::select,16,1718,0.931315,610,2.622951,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::bbr::sampler::Sampler>::delivered,14,1718,0.814901,610,2.295082,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_packet_sent,14,1718,0.814901,610,2.295082,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::runtime::scheduler::multi_thread::worker::Context>::run,8,1718,0.465658,610,1.311475,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<std::time::Instant>::checked_duration_since,8,1718,0.465658,610,1.311475,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<rustls::crypto::ring::quic::PacketKey as rustls::quic::PacketKey>::encrypt_in_place,8,1718,0.465658,610,1.311475,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn::endpoint::EndpointDriver as core::future::future::Future>::poll,8,1718,0.465658,610,1.311475,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn::connection::ConnectionDriver as core::future::future::Future>::poll,7,1718,0.407451,610,1.147541,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<ring::aead::quic::HeaderProtectionKey>::new_mask,6,1718,0.349243,610,0.983607,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<std::time::Instant>::now,6,1718,0.349243,610,0.983607,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,__udivti3,6,1718,0.349243,610,0.983607,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::runtime::time::Driver>::park,5,1718,0.291036,610,0.819672,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$ghash_last_ciphertext_4x__func1,5,1718,0.291036,610,0.819672,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$crypt_loop_4x__func1,4,1718,0.232829,610,0.655738,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::sync::task::atomic_waker::AtomicWaker>::register_by_ref,4,1718,0.232829,610,0.655738,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$reduce__func1,4,1718,0.232829,610,0.655738,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::frame::Iter as core::iter::traits::iterator::Iterator>::next,4,1718,0.232829,610,0.655738,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::endpoint::Endpoint>::handle,4,1718,0.232829,610,0.655738,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::bbr::Sender>::event,4,1718,0.232829,610,0.655738,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::runtime::io::scheduled_io::Readiness as core::ops::drop::Drop>::drop,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle> as tokio::runtime::task::Schedule>::schedule,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::time::sleep::Sleep as core::future::future::Future>::poll,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$SEH_prologue_gcm_ghash_vpclmulqdq_avx2_1_6,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$vaesenc_loop_tail_2__func1,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$aes192__func1,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,ring::aead::aes_gcm::open,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<bytes::bytes_mut::BytesMut as core::convert::From<&[u8]>>::from,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::wire::Output>::finish,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$oop_enc1_1,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$ghash_done,3,1718,0.174622,610,0.491803,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,internal_modf,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<bytes::bytes_mut::BytesMut as core::ops::drop::Drop>::drop,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::task::coop::RestoreOnPending as core::ops::drop::Drop>::drop,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::runtime::time::entry::TimerEntry as core::ops::drop::Drop>::drop,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,"<alloc::collections::btree::node::BalancingContext<u64, quinn_proto::connection::spaces::SentPacket>>::bulk_steal_right",2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::download::<alloc::boxed::Box<dyn mvpn_core::engine::IoStream>>,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<bytes::bytes::Bytes>::split_to,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::connection::Connection>::set_loss_detection_timer,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<core::future::poll_fn::PollFn<mvpn_core::tun::spawn_tcp::{closure#0}::{closure#1}> as core::future::future::Future>::poll,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::drive,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,bytes::bytes_mut::shared_v_drop,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,"chacha20::backends::avx2::rng_inner::<chacha20::R12, chacha20::variants::Legacy>",2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$ghash_mul_one_vec_unreduced__func1,2,1718,0.116414,610,0.327869,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::runtime::scheduler::multi_thread::idle::Idle>::worker_to_notify,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,"<chacha20::ChaChaCore<chacha20::R12, chacha20::variants::Legacy> as rand_core::block::Generator>::generate",1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::connection::Connection>::detect_lost_packets,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_sent,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$done__func1,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,ring_core_0_17_14__CRYPTO_memcmp,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_ack,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_core::tun::wintun::Delivery as core::ops::drop::Drop>::drop,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::metrics,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::time::sleep::Sleep>::reset,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_end_acks,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,std::sys::alloc::windows::process_heap_alloc,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,bytes::bytes::promotable_even_drop,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<alloc::boxed::Box<dyn rustls::quic::PacketKey> as quinn_proto::crypto::PacketKey>::tag_len,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<ring::aead::algorithm::Algorithm>::open_within,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<std::time::Instant>::saturating_duration_since,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::frame::Ack>::encode::<alloc::vec::Vec<u8>>,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<socket2::socket::Socket as std::os::windows::io::raw::FromRawSocket>::from_raw_socket,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::Stack>::immediate,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$ctr32_epilogue,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$crypt_loop_4x_done__func1,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,"<tokio::sync::mpsc::unbounded::UnboundedSender<(mvpn_core::tun::tcp::wire::Key, u64)>>::send",1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mio::sys::windows::selector::SelectorInner>::reregister,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_hysteria2::congestion::Negotiated as quinn_proto::congestion::Controller>::on_packet_acked,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,tokio::runtime::task::raw::schedule::<alloc::sync::Arc<tokio::runtime::scheduler::multi_thread::handle::Handle>>,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::connection::packet_builder::PacketBuilder>::finish_and_track,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,L$xor_one_block__func1,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,core::ptr::drop_glue::<quinn_proto::connection::spaces::Retransmits>,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::runtime::task::state::State>::transition_to_running,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<rustls::crypto::ring::quic::PacketKey as rustls::quic::PacketKey>::decrypt_in_place,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<bytes::bytes_mut::BytesMut>::split_to,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<quinn_proto::connection::streams::SendStream>::write,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<mvpn_core::tun::tcp::stream::Stream>::consumed,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::runtime::time::handle::Handle>::process,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,optimized,put,1,805306368,function,<tokio::time::interval::Interval>::poll_tick,1,1718,0.058207,610,0.163934,9b3d2bddad15de04ae7f2ef311e293e20563c04123595203a16c6cbbaaf29f48
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,stable.exe,2028,4511,44.956772,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,ntoskrnl.exe,1631,4511,36.156063,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,ntdll.dll,300,4511,6.65041,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,other,157,4511,3.480381,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,tcpip.sys,102,4511,2.261139,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,afd.sys,82,4511,1.817779,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,netio.sys,66,4511,1.46309,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,rt640x64.sys,32,4511,0.709377,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,kernelbase.dll,32,4511,0.709377,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,ndis.sys,23,4511,0.509865,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,kernel32.dll,16,4511,0.354689,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,ws2_32.dll,16,4511,0.354689,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,mswsock.dll,15,4511,0.332521,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,unresolved,5,4511,0.11084,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,fwpkclnt.sys,4,4511,0.088672,,,
+final-profile-hy,Tachyon 0.7.6,get,1,805306368,module,wdf01000.sys,2,4511,0.044336,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,stable.exe,1282,3011,42.577217,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,ntoskrnl.exe,805,3011,26.735304,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,ntdll.dll,298,3011,9.897044,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,other,205,3011,6.808369,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,rt640x64.sys,156,3011,5.181003,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,tcpip.sys,103,3011,3.42079,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,afd.sys,50,3011,1.660578,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,netio.sys,37,3011,1.228828,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,ndis.sys,31,3011,1.029558,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,kernel32.dll,10,3011,0.332116,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,ws2_32.dll,8,3011,0.265692,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,mswsock.dll,7,3011,0.232481,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,fwpkclnt.sys,7,3011,0.232481,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,kernelbase.dll,7,3011,0.232481,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,unresolved,4,3011,0.132846,,,
+final-profile-hy,Tachyon 0.7.6,put,1,805306368,module,wdf01000.sys,1,3011,0.033212,,,

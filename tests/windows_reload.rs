@@ -127,7 +127,6 @@ async fn changing_owned_wintun_optimisation_requires_restart() {
                 "tag": "test",
                 "interface_name": name,
                 "address": ["192.0.2.1/30"],
-                "stack": "smoltcp",
                 "dns_mode": "disabled"
             }]
         });
@@ -194,7 +193,7 @@ async fn exercise_reload() {
         sleep(Duration::from_millis(25)).await;
     }
     let name = format!("rbox{:x}", getrandom::u32().unwrap());
-    let mut config = json!({"inbounds":[{"type":"tun","tag":"test","interface_name":name,"address":["192.0.2.1/30","2001:db8:23::1/126"],"stack":"system","mtu":1400,"auto_route":true,"route_address":["198.51.100.32/28","203.0.113.66/32","203.0.113.68/32"],"route_exclude_address":["198.51.100.41/32","203.0.113.66/32","203.0.113.68/32"],"dns_mode":"disabled"}],
+    let mut config = json!({"inbounds":[{"type":"tun","tag":"test","interface_name":name,"address":["192.0.2.1/30","2001:db8:23::1/126"],"mtu":1400,"auto_route":true,"route_address":["198.51.100.32/28","203.0.113.66/32","203.0.113.68/32"],"route_exclude_address":["198.51.100.41/32","203.0.113.66/32","203.0.113.68/32"],"dns_mode":"disabled"}],
         "outbounds":[{"type":"vless","tag":"transport","server":"127.0.0.1","server_port":vp,"uuid":id,"network":"tcp"}]});
     let parse = |c: &serde_json::Value| Config::parse(&c.to_string()).unwrap();
     let core = Engine::start(parse(&config)).await.unwrap();

@@ -139,8 +139,6 @@ pub(crate) struct Inbound {
     #[serde(default)]
     pub interface_name: String,
     #[serde(default)]
-    pub stack: String,
-    #[serde(default)]
     pub auto_route: bool,
     #[serde(default)]
     pub auto_redirect: bool,
@@ -263,6 +261,7 @@ pub(crate) struct Outbound {
     pub down_mbps: u32,
     pub up_mbps: u32,
     pub bbr_profile: String,
+    pub fast_open: bool,
     pub outbounds: Vec<String>,
     pub default: String,
     pub interrupt_exist_connections: bool,
@@ -378,6 +377,18 @@ impl Config {
                 "invalid JSON or duplicate member",
             )
         })?;
+        if let Some(inbounds) = value.get("inbounds").and_then(Value::as_array) {
+            for (index, inbound) in inbounds.iter().enumerate() {
+                if inbound.get("type").and_then(Value::as_str) == Some("tun")
+                    && inbound.get("stack").is_some()
+                {
+                    return Err(error(
+                        format!("$/inbounds/{index}/stack"),
+                        "remove stack: TUN uses the built-in TCP/IP stack",
+                    ));
+                }
+            }
+        }
         if let Err(e) = ConfigSchema::validate(&value) {
             let mut path = format!("${}", e.instance_path());
             let message = match e.kind() {
@@ -497,18 +508,6 @@ impl Config {
                     return Err(error(
                         format!("{p}/address"),
                         "expected interface prefix, at most one IPv4 address",
-                    ));
-                }
-                if listener.stack.is_empty() {
-                    listener.stack = "system".into();
-                }
-                #[cfg(feature = "tun")]
-                if listener.stack == "system"
-                    && crate::system_stack::validate_addresses(&listener.address).is_err()
-                {
-                    return Err(error(
-                        format!("{p}/address"),
-                        "system TCP requires an unused on-link peer address for each family",
                     ));
                 }
                 if listener.dns_mode.is_empty() {
@@ -938,6 +937,24 @@ mod schema_tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn no_tcp_stack_selector_in_native_configuration() {
+        let mut config = json!({
+            "inbounds":[{"type":"tun","address":["192.0.2.1/32","2001:db8::1/128"]}],
+            "outbounds":[{"type":"direct"}]
+        });
+        assert!(ConfigSchema::validate(&config).is_ok());
+        #[cfg(feature = "tun")]
+        super::Config::parse(&config.to_string()).unwrap();
+        for value in ["system", "smoltcp", "native", ""] {
+            config["inbounds"][0]["stack"] = json!(value);
+            assert!(ConfigSchema::validate(&config).is_err());
+            let err = super::Config::parse(&config.to_string()).err().unwrap();
+            assert_eq!(err.path, "$/inbounds/0/stack");
+            assert!(err.message.contains("remove stack"));
+        }
+    }
+
+    #[test]
     fn compiled_schema_matches_runtime_validator() {
         let schema: Value = serde_json::from_str(SCHEMA).unwrap();
         let runtime = jsonschema::validator_for(&schema).unwrap();
@@ -954,6 +971,17 @@ mod schema_tests {
             include_str!("../tests/fixtures/profiles/legacy-hy2.json"),
         ] {
             let mut value: Value = serde_json::from_str(fixture).unwrap();
+            check(&value, false);
+            let tun = value["inbounds"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|i| i["type"] == "tun")
+                .unwrap();
+            assert_eq!(
+                tun.as_object_mut().unwrap().remove("stack"),
+                Some(json!("system"))
+            );
             check(&value, true);
             value["outbounds"][0]["unknown"] = json!(true);
             check(&value, false);

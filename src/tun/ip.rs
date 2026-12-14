@@ -31,7 +31,21 @@ pub(super) fn checksum(b: &[u8]) -> u16 {
     Sum16BitWords::new().add_slice(b).ones_complement().to_be()
 }
 pub(super) fn transport_sum(src: IpAddr, dst: IpAddr, proto: u8, body: &[u8]) -> u16 {
-    let len = body.len();
+    transport_parts(src, dst, proto, &[], body, &[])
+}
+
+/// Only even-length transport headers are accepted here. The circular payload
+/// can wrap between the two bytes of a 16-bit checksum word.
+pub(super) fn transport_parts(
+    src: IpAddr,
+    dst: IpAddr,
+    proto: u8,
+    header: &[u8],
+    left: &[u8],
+    right: &[u8],
+) -> u16 {
+    debug_assert_eq!(header.len() % 2, 0);
+    let len = header.len() + left.len() + right.len();
     let mut sum = Sum16BitWords::new();
     let sum = match (src, dst) {
         (IpAddr::V4(s), IpAddr::V4(d)) => sum
@@ -46,7 +60,16 @@ pub(super) fn transport_sum(src: IpAddr, dst: IpAddr, proto: u8, body: &[u8]) ->
             .add_4bytes([0, 0, 0, proto]),
         _ => unreachable!("addresses in an IP packet have one family"),
     };
-    sum.add_slice(body).ones_complement().to_be()
+    let mut sum = sum.add_slice(header);
+    if left.len() % 2 == 1 && !right.is_empty() {
+        sum = sum
+            .add_slice(&left[..left.len() - 1])
+            .add_2bytes([left[left.len() - 1], right[0]])
+            .add_slice(&right[1..]);
+    } else {
+        sum = sum.add_slice(left).add_slice(right);
+    }
+    sum.ones_complement().to_be()
 }
 
 pub(super) fn unicast(ip: IpAddr) -> bool {
@@ -78,9 +101,7 @@ impl Ip {
                     header: h,
                     previous: 9,
                 });
-                if !crate::system_stack::safe_v4_options(&b[20..h])
-                    || fragment.is_some() && flags & 0x4000 != 0
-                {
+                if !safe_v4_options(&b[20..h]) || fragment.is_some() && flags & 0x4000 != 0 {
                     return None;
                 }
                 Some(Self {
@@ -136,7 +157,7 @@ impl Ip {
                     }
                     let n = (usize::from(*b.get(header + 1)?) + 1) * 8;
                     let extension = b.get(header..header + n)?;
-                    if header + n > len || !crate::system_stack::safe_v6_options(&extension[2..]) {
+                    if header + n > len || !safe_v6_options(&extension[2..]) {
                         return None;
                     }
                     previous = header;
@@ -240,4 +261,44 @@ pub(super) fn udp_packet(src: SocketAddr, dst: SocketAddr, data: &[u8]) -> Optio
     let mut bytes = Vec::with_capacity(builder.size(data.len()));
     builder.write(&mut bytes, data).ok()?;
     Some(bytes)
+}
+
+// A source route or mobile home-address option can replace an address in the TCP
+// pseudoheader. Preserve ordinary option bytes, and reject those alternate endpoints.
+pub(super) fn safe_v4_options(mut bytes: &[u8]) -> bool {
+    while let Some((&kind, rest)) = bytes.split_first() {
+        match kind {
+            0 => return true,
+            1 => bytes = rest,
+            131 | 137 => return false,
+            _ => {
+                let Some(&size) = rest.first() else {
+                    return false;
+                };
+                if size < 2 || usize::from(size) > bytes.len() {
+                    return false;
+                }
+                bytes = &bytes[usize::from(size)..];
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn safe_v6_options(mut bytes: &[u8]) -> bool {
+    while let Some((&kind, rest)) = bytes.split_first() {
+        if kind == 0 {
+            bytes = rest;
+            continue;
+        }
+        let Some((&length, payload)) = rest.split_first() else {
+            return false;
+        };
+        // PadN and Router Alert do not change the transport checksum endpoints.
+        if !(kind == 1 || (kind == 5 && length == 2)) || usize::from(length) > payload.len() {
+            return false;
+        }
+        bytes = &payload[usize::from(length)..];
+    }
+    true
 }

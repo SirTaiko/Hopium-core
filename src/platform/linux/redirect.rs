@@ -77,8 +77,7 @@ impl Redirect {
                 super::MARK_PREFIX
             );
             script += &format!("{rule} fib daddr type {{ local, broadcast, multicast }} return\n");
-            // Kernel-backed system-stack TCP may send its own return leg to a synthetic peer
-            // on the TUN subnet. Let the TUN handle that private leg without re-redirecting it.
+            // Keep the tunnel's on-link control addresses out of the redirect chain.
             if hook == "output" {
                 for net in &cfg.address {
                     let family = if net.addr().is_ipv4() { "ip" } else { "ip6" };

@@ -53,8 +53,16 @@ fn mark(index: u32) -> u32 {
     MARK_PREFIX | (index & !MARK_MASK)
 }
 pub(super) fn udp_path(peer: SocketAddr, tun: Option<u32>) -> io::Result<NetworkPath> {
+    lookup_path(peer, tun, false)
+}
+
+pub(super) fn lookup_path(
+    peer: SocketAddr,
+    tun: Option<u32>,
+    nonblocking: bool,
+) -> io::Result<NetworkPath> {
     let own = tun.filter(|i| *i != 0 && !peer.ip().is_loopback());
-    let path = egress::path(peer.ip(), own.map(mark).unwrap_or(0))?;
+    let path = egress::path(peer.ip(), own.map(mark).unwrap_or(0), nonblocking)?;
     if own == Some(path.interface) {
         return Err(invalid("egress route re-enters its own TUN interface"));
     }

@@ -48,6 +48,7 @@ async fn main() {
     assert not any(p["name"].startswith("tonic") for p in metadata["packages"])
     names = {p["name"] for p in metadata["packages"]}
     assert {"tun-rs", "rusqlite"} <= names
+    assert names.isdisjoint({"netstack-smoltcp", "smoltcp"})
     assert "mvpn-reality-server" not in names
     hy = next(p for p in metadata["packages"] if p["name"] == "mvpn-hysteria2")
     hy_node = next(n for n in metadata["resolve"]["nodes"] if n["id"] == hy["id"])

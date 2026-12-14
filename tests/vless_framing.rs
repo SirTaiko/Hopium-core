@@ -78,3 +78,66 @@ async fn xudp_amount_is_bounded_and_empty_reply_is_preserved() {
         (None, Vec::new())
     );
 }
+
+#[cfg(feature = "vless-inbound")]
+#[tokio::test]
+async fn reality_preserves_fragmented_records_and_the_fallback_prefix() -> io::Result<()> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use mvpn_reality_server::{Accepted, Server};
+    use std::time::Duration;
+    use tokio::{
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    };
+
+    async fn pair() -> io::Result<(TcpStream, TcpStream)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (a, (b, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        Ok((a, b))
+    }
+
+    let config = Server::new(
+        "cover.test",
+        "127.0.0.1",
+        443,
+        &URL_SAFE_NO_PAD.encode([7; 32]),
+        &[String::new()],
+    )?;
+    // Two records start an incomplete ClientHello. An unexpected record
+    // must switch to fallback, including the header already consumed.
+    let prefix = [
+        22, 3, 1, 0, 6, 1, 0, 1, 0, 3, 3, 22, 3, 3, 0, 4, 0, 0, 0, 0, 21, 3, 3, 0, 2,
+    ];
+    for records in [&prefix[..], &[22, 3, 3, 0, 0], &[22, 3, 3, 64, 1], b"plain"] {
+        timeout(Duration::from_secs(5), async {
+            let (mut probe, client) = pair().await?;
+            let (cover, mut origin) = pair().await?;
+            let relay = async {
+                let Accepted::Fallback(mut input, mut output) =
+                    config.accept_with_cover(client, cover).await?
+                else {
+                    panic!("unexpected authentication")
+                };
+                tokio::io::copy(&mut input, &mut output).await?;
+                output.shutdown().await
+            };
+            let send = async {
+                for part in records.chunks(3) {
+                    probe.write_all(part).await?;
+                    tokio::task::yield_now().await;
+                }
+                probe.write_all(b"tail").await?;
+                probe.shutdown().await
+            };
+            let mut observed = Vec::new();
+            tokio::try_join!(relay, send, origin.read_to_end(&mut observed))?;
+            assert_eq!(observed, [records, b"tail"].concat());
+            io::Result::Ok(())
+        })
+        .await??;
+    }
+    Ok(())
+}

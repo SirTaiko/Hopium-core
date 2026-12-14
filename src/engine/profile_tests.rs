@@ -17,6 +17,18 @@ fn generated(legacy: bool, hy2: bool) -> Value {
         _ => include_str!("../../tests/fixtures/profiles/role.json"),
     };
     let mut profile: Value = serde_json::from_str(source).unwrap();
+    // Keep the captured files intact. Only the copy submitted to the native
+    // engine is migrated to the current TUN configuration.
+    let tun = profile["inbounds"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|i| i["type"] == "tun")
+        .unwrap();
+    assert_eq!(
+        tun.as_object_mut().unwrap().remove("stack"),
+        Some(json!("system"))
+    );
     if hy2 && !legacy {
         let transports: Vec<Value> =
             serde_json::from_str(include_str!("../../tests/fixtures/profiles/hysteria2.json"))

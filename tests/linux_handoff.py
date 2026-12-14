@@ -27,7 +27,7 @@ def main(example, ref):
         user="11111111-2222-4333-8444-555555555555"
         server={"inbounds":[{"type":"vless","listen":"127.0.0.1","listen_port":20186,"users":[{"uuid":user}]}],"outbounds":[{"type":"direct","tag":"local"}],
                 "route":{"rules":[{"ip_cidr":"198.51.100.40","action":"route","outbound":"local","override_address":"127.0.0.1"}]}}
-        config={"inbounds":[{"type":"tun","tag":"from-helper","interface_name":"handtest","mtu":1400,"address":"192.0.2.1/30","stack":"smoltcp"}],
+        config={"inbounds":[{"type":"tun","tag":"from-helper","interface_name":"handtest","mtu":1400,"address":"192.0.2.1/30"}],
                 "outbounds":[{"type":"vless","server":"127.0.0.1","server_port":20186,"uuid":user,"network":"tcp"}]}
         path=work/"child.json";path.write_text(json.dumps(config));path.chmod(0o644)
         with run(ref,work,"server",server), open("/dev/net/tun","r+b",buffering=0) as tun:

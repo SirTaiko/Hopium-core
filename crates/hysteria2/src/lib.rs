@@ -78,8 +78,45 @@ fn valid_password(value: &str) -> bool {
 /// Bidirectional stream. Shutting down the writer sends QUIC FIN and preserves the reader.
 pub struct Stream {
     send: SendStream,
-    recv: RecvStream,
+    recv: Receive,
     _client: Option<Arc<client::Lifetime>>,
+}
+
+// Never expose a TCPResponse or its padding to a caller. The pending
+// acknowledgement lives in the stream so cancelling a read does not restart
+// parsing, and dropping the stream also drops the pending receive half.
+enum Receive {
+    Ready(RecvStream),
+    Opening(Pin<Box<dyn Future<Output = io::Result<RecvStream>> + Send + Sync>>),
+    Failed,
+}
+
+impl Receive {
+    fn poll_confirm(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self {
+            Self::Ready(_) => Poll::Ready(Ok(())),
+            Self::Failed => Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
+            Self::Opening(confirmation) => {
+                match std::task::ready!(confirmation.as_mut().poll(cx)) {
+                    Ok(recv) => {
+                        *self = Self::Ready(recv);
+                        Poll::Ready(Ok(()))
+                    }
+                    Err(error) => {
+                        *self = Self::Failed;
+                        Poll::Ready(Err(error))
+                    }
+                }
+            }
+        }
+    }
+
+    fn confirmed(&mut self) -> &mut RecvStream {
+        let Self::Ready(recv) = self else {
+            unreachable!("only a confirmed stream exposes the receive half")
+        };
+        recv
+    }
 }
 
 impl AsyncRead for Stream {
@@ -88,7 +125,11 @@ impl AsyncRead for Stream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        AsyncRead::poll_read(Pin::new(&mut self.recv), cx, buf)
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        std::task::ready!(self.recv.poll_confirm(cx))?;
+        AsyncRead::poll_read(Pin::new(self.recv.confirmed()), cx, buf)
     }
 }
 
@@ -98,6 +139,9 @@ impl AsyncWrite for Stream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if matches!(self.recv, Receive::Failed) {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
         AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf)
     }
 

@@ -4,6 +4,8 @@
 
 На Linux и Windows Server 2022 с оригинальным SagerNet sing-box проверены **VLESS + REALITY + Vision** с профилями Chrome 133 и Firefox 148 и **Hysteria2**. Для каждого протокола проверены TCP и UDP, обе роли нового ядра и две версии независимого peer. Версии сравнения — 1.14.6 и 1.15.0-alpha.15. [VLESS](doc/vless.md) · [Hysteria2](doc/hysteria2.md)
 
+[Сравнение с Tachyon-core 0.7.6](doc/tachyon-vs-rust-box.md) · [Скорости и нагрузка в PNG](doc/tachyon-vs-rust-box.png) · [Сборка полного CLI с PGO](doc/build-optimisation.md#как-воспроизвести-на-linux)
+
 ## Запуск
 
 Нужны Rust 1.97.1, компилятор C/C++ и CMake. Cargo скачивает закреплённые версии зависимостей. Команды из корня репозитория запускают не требующий привилегий локальный HTTP/SOCKS5 proxy на порту 1080.
@@ -88,6 +90,10 @@ async fn run_service(json: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 ## Граница конфигурации
 
+Вход `tun` использует [встроенный TCP/IP-стек на Rust](doc/native-stack.md). В существующем профиле удалите `inbounds[].stack`, включая пустую строку. Никакого нового значения добавлять не нужно. [Сравнение с прежними реализациями и Tachyon на Windows](doc/native-stack-comparison.md).
+
+[Скорость, CPU на ГиБ и память Windows](doc/windows-memory.md) · [Эксперименты с буферами, очередями и ожиданием событий](doc/windows-memory-experiments.md) · [Задержки и пропуски пакетов](doc/windows-memory-issues.md)
+
 В репозитории есть собственная JSON Schema и дополнительные проверки зависимостей графа. Синтаксис — один JSON-файл без комментариев и повторяющихся имён полей. Относительные пути CLI отсчитываются от рабочего каталога. В библиотеке каталог задаёт `Config::parse_at`. Пустые или пропущенные теги подписываются индексом в соответствующем списке. Имена входов, выходов и DNS проверяются отдельно. Без настроенных выходов используется Direct, без `route.final` — первый выход. [Схема](doc/config.schema.json)
 
 Поле `optimisation` верхнего уровня задаёт приоритеты исполнения независимо от флагов Cargo. По умолчанию используется `"client"`, в том числе в сборке `--features server`. Для профиля высокой пропускной способности укажите `"optimisation": "server"` в JSON.
@@ -95,12 +101,19 @@ async fn run_service(json: &str) -> Result<(), Box<dyn std::error::Error>> {
 | Настройка | `client` | `server` |
 |---|---:|---:|
 | TCP_NODELAY на принятом SOCKS5-сокете | В Linux включён для TCP через Hysteria2 и VLESS Vision, иначе по умолчанию ОС | Включён |
-| Ёмкость кольца собственного Wintun | 8 МиБ | 16 МиБ |
-| GSO для TCP в собственном Linux TUN `system` | При поддержке ОС | При поддержке ОС |
-| GRO для обычных TCP-пакетов в собственном Linux TUN `system` | Выкл. | До 16 пакетов при поддержке ОС |
-| Очередь отдачи UDP на поток TUN, малые пакеты | 16 | 32 |
-| Таблица TCP в `system` TUN на семейство адресов | 4096 | 16 384 |
-| Буфер отдачи TCP через исходящий Vision или Hysteria2 на Windows | 32 КиБ | 8 КиБ |
+| Ёмкость одного кольца собственного Wintun | 1 МиБ | 16 МиБ |
+| GSO для TCP в собственном Linux TUN | При поддержке ОС | При поддержке ОС |
+| Сегментов в агрегате TCP при записи в Linux TUN с GSO | До 24 | До 48 |
+| Лимит очереди отдачи на поток TUN для UDP до 256 байт | 256 | 256 |
+| Для UDP 257–2048 байт | 16 | 32 |
+| Для UDP свыше 2048 байт | 4 | 4 |
+| Активные и открываемые TCP-соединения на TUN | 4096 | 16 384 |
+| Очередь TCP от приложения к прокси, верхний предел | 512 КиБ | 2 МиБ |
+| Очередь TCP от прокси к приложению, верхний предел | 128 КиБ в Windows, 512 КиБ в других ОС | 2 МиБ |
+| Лимит событий ввода-вывода за один опрос Tokio в CLI для Windows | 64 | По умолчанию Tokio |
+| Буфер отправки Windows для TCP через VLESS/REALITY | До 4 МиБ при установке соединения менее чем за 2 мс | По умолчанию Windows |
+| Общий бюджет очередей TCP на один TUN | 64 МиБ | 256 МиБ |
+| Буфер копирования TCP через Vision или Hysteria2 на Windows вне TUN | 32 КиБ | 8 КиБ |
 | Буфер отдачи исходящего Vision на пути Linux splice | 32 КиБ | 8 КиБ |
 | Буфер ответа от сайта на входящем Vision, Linux splice | 8 КиБ | 32 КиБ |
 | Чтение Vision до переключения на Linux splice | 8 → 16 КиБ при заполнении | 8 → 16 КиБ при заполнении |
@@ -110,7 +123,11 @@ async fn run_service(json: &str) -> Result<(), Box<dyn std::error::Error>> {
 | Одновременные пробы URLTest на группу | 8 | 16 |
 | Рабочие потоки Tokio в CLI | До двух доступных CPU | По доступным CPU |
 
-Оба профиля включают `TCP_NODELAY` на исходящем сокете VLESS/REALITY. Для входящего Vision при TCP-команде после аутентификации он включается на принятом соединении и соединении к целевому сайту через Direct. [Замеры первого байта и передачи HTTPS](doc/vless-first-byte.md). Для собственного Wintun и собственного Linux TUN со стеком `system` смена профиля требует перезапуска. В остальных случаях новые лимиты допуска применяются к новым подключениям, текущие учитываются до закрытия. Размер таблицы TUN определяется при создании устройства. CLI выбирает число рабочих потоков при запуске и учитывает явное значение `TOKIO_WORKER_THREADS`. При встраивании исполнитель Tokio принадлежит приложению. [Замеры](doc/optimisation-results.md) · [Наблюдения и риски](doc/optimisation-issues.md)
+В Hysteria2 по умолчанию клиент ждёт подтверждения назначения. [Параметр выхода `fast_open`](doc/hysteria2.md#подтверждение-назначения-и-fast_open) позволяет отправить данные до подтверждения. При позднем отказе локальное приложение может уже получить успешный ответ SOCKS5 или CONNECT. Это расширение rust-box. [Проверки UDP, Vision и Hysteria2 в сравнении с Tachyon-core](doc/reliability-followup.md)
+
+Проверка времени установки TCP-соединения в Windows охватывает разрешение имени, выбор пути и подключение к серверу. Если прошло 2 мс и больше, действует автоматический подбор буфера Winsock. При быстром подключении ядро может поднять предел `SO_SNDBUF` для этого сокета до 4 МиБ. Уже установленный больший предел сохраняется. [Замеры на локальном пути и при RTT 170 мс](doc/windows-memory-experiments.md).
+
+Оба профиля включают `TCP_NODELAY` на исходящем сокете VLESS/REALITY. Для входящего Vision при TCP-команде после аутентификации он включается на принятом соединении и соединении к целевому сайту через Direct. [Замеры первого байта и передачи HTTPS](doc/vless-first-byte.md). Для собственного Wintun и собственного Linux TUN смена профиля требует перезапуска. В остальных случаях новые лимиты допуска применяются к новым подключениям, текущие учитываются до закрытия. Размер таблицы TUN определяется при создании устройства. CLI выбирает число рабочих потоков при запуске и учитывает явное значение `TOKIO_WORKER_THREADS`. При встраивании исполнитель Tokio принадлежит приложению. [Замеры](doc/optimisation-results.md) · [Наблюдения и риски](doc/optimisation-issues.md)
 
 | Подсистема | Работающий объём |
 | --- | --- |
@@ -118,7 +135,7 @@ async fn run_service(json: &str) -> Result<(), Box<dyn std::error::Error>> {
 | Правила | Упорядоченные route/resolve/reject и логические условия, process_name, домен, regex, суффикс, CIDR и IP-наборы GeoIP .srs. Sniff распознаёт DNS, HTTP, TLS и QUIC Initial. [Поведение и поддержанные варианты SRS](doc/routing.md) |
 | Выбор выхода | Selector, прерывание соединений по настройке. URLTest для конечных TCP-совместимых выходов делает HTTP(S) HEAD, учитывает интервал, допуск по задержке, простой и DNS каждой пробы. Rust API даёт результаты по выходам. |
 | DNS | UDP, TCP, DoT, DoH, системное разрешение адресов, hijack TCP/UDP DNS, постоянный IPv4 FakeIP и обратная подстановка домена. [Точные условия](doc/dns.md) |
-| TUN | Проверены Linux TUN и Windows Wintun, автоматические и ручные маршруты, исключения, системный DNS, строгая маршрутизация и очистка. Поддержаны стеки `smoltcp` и `system`. [Сетевая политика](doc/network-policy.md) · [MTU, фрагментация и ICMP](doc/mtu.md) · [Проверки Windows](doc/windows.md) |
+| TUN | Проверены Linux TUN и Windows Wintun, автоматические и ручные маршруты, исключения, системный DNS, строгая маршрутизация и очистка. [Встроенный стек](doc/native-stack.md) обслуживает пакеты TCP в процессе. [Сетевая политика](doc/network-policy.md) · [MTU, фрагментация и ICMP](doc/mtu.md) · [Проверки Windows](doc/windows.md) |
 | Горячее применение | `apply_controlled` сверяет ожидаемую ревизию и применяет конфиг, Rule/Direct и выбор групп одной операцией. На принадлежащем ядру TUN можно менять MTU и исключения, на Linux также `auto_redirect`. Адреса и стек TUN, другие listeners, идентичность FakeIP-хранилища и уровень логирования требуют перезапуска. В Unix CLI перечитывает файл по SIGHUP. |
 
 `Engine::start_controlled` принимает начальный режим и выбор групп до открытия TUN. `Engine::control` меняет режим и селекторы на действующей ревизии. `Engine::groups` показывает фактический выбор URLTest для TCP и UDP, а `Engine::route_traffic` считает трафик через Direct и прокси за весь запуск. [Жизненный цикл и статистика](doc/architecture.md)
@@ -151,6 +168,7 @@ cargo test --locked -p mvpn-hysteria2 --test sing_box -- --ignored --test-thread
 cargo test --locked -p mvpn-core --test dns_sing_box -- --ignored
 sudo unshare --net python3 tests/linux_tun.py "$MVPN_CORE_BIN" "$SING_BOX_BIN"
 sudo unshare --net python3 tests/linux_pmtu.py "$MVPN_CORE_BIN" "$SING_BOX_BIN"
+sudo unshare --net python3 tests/linux_pmtu.py "$MVPN_CORE_BIN" "$SING_BOX_BIN" --impaired
 sudo unshare --net python3 tests/hysteria_recovery.py "$MVPN_CORE_BIN" "$SING_BOX_BIN"
 ```
 

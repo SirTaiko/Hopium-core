@@ -1,0 +1,297 @@
+Машина,Протокол,Вход,Нагрузка,Метрика,rust-box,"Δ, %",Выгоднее,Контроль,С чем сравнили,Раундов,Серия
+Linux,VLESS,SOCKS5,TCP ↓ P1,Мбит/с,9427.350508,8.442396,больше,8693.417748,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"CPU пары, с/ГиБ",0.953334,-33.48831,меньше,1.433333,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"CPU клиента, с/ГиБ",0.32,-42.857143,меньше,0.56,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"CPU сервера, с/ГиБ",0.633333,-26.923143,меньше,0.866667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"Пик клиента, МиБ",10.771484,-16.717008,меньше,12.933594,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"Пик сервера, МиБ",9.357422,-29.554476,меньше,13.283203,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"До ответа p50, мс",4.4735,-4.115315,меньше,4.6655,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"До ответа p95, мс",4.4735,-4.115315,меньше,4.6655,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,Мбит/с,4713.698605,-12.979933,больше,5416.794949,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"CPU пары, с/ГиБ",1.88,-5.685603,меньше,1.993333,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"CPU клиента, с/ГиБ",0.92,-17.365245,меньше,1.113333,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"CPU сервера, с/ГиБ",0.96,9.923706,меньше,0.873333,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"Пик клиента, МиБ",10.789063,-16.832274,меньше,12.972656,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"Пик сервера, МиБ",9.259766,-29.752555,меньше,13.181641,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"До ответа p50, мс",45.8835,9.151571,меньше,42.0365,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"До ответа p95, мс",45.8835,9.151571,меньше,42.0365,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,Мбит/с,10578.407655,21.135413,больше,8732.712778,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"CPU пары, с/ГиБ",1.006667,-31.981959,меньше,1.48,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"CPU клиента, с/ГиБ",0.34,-42.045487,меньше,0.586667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"CPU сервера, с/ГиБ",0.666667,-25.373069,меньше,0.893333,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"Пик клиента, МиБ",11.222656,-23.914197,меньше,14.75,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"Пик сервера, МиБ",9.970703,-39.571497,меньше,16.5,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"До ответа p50, мс",24.2745,-72.984208,меньше,89.853,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"До ответа p95, мс",51.0365,-83.836421,меньше,315.75,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,Мбит/с,7055.402126,0.872542,больше,6994.373247,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"CPU пары, с/ГиБ",0.9,-37.788033,меньше,1.446667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"CPU клиента, с/ГиБ",0.533333,-22.330183,меньше,0.686667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"CPU сервера, с/ГиБ",0.38,-50.434804,меньше,0.766667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"Пик клиента, МиБ",11.580078,-28.737982,меньше,16.25,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"Пик сервера, МиБ",10.125,-37.692308,меньше,16.25,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"До ответа p50, мс",255.6245,-9.7077,меньше,283.10775,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"До ответа p95, мс",459.0125,-5.759885,меньше,487.067,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,"Пик клиента, МиБ",10.863281,-18.421825,меньше,13.316406,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,"Пик сервера, МиБ",9.402344,-30.583993,меньше,13.544922,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,"До ответа p50, мс",2.2965,-5.687885,меньше,2.435,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,"До ответа p95, мс",2.612,-22.319703,меньше,3.3625,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,Подключений/с,384.13966,10.655783,больше,347.148291,Tachyon 0.7.6-beta.6,8,ship-beta-vless-socks
+Linux,VLESS,TUN,TCP ↓ P1,Мбит/с,9409.130683,213.323377,больше,3003.009471,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"CPU пары, с/ГиБ",1.273334,-63.198439,меньше,3.46,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"CPU клиента, с/ГиБ",0.606666,-78.177482,меньше,2.78,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"CPU сервера, с/ГиБ",0.673334,-2.884473,меньше,0.693333,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"Пик клиента, МиБ",11.699219,-33.459229,меньше,17.582031,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"Пик сервера, МиБ",9.371094,-29.565473,меньше,13.304688,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"До ответа p50, мс",3.496,0.402068,меньше,3.482,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"До ответа p95, мс",3.496,0.402068,меньше,3.482,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,Мбит/с,6039.289119,33.881228,больше,4510.930485,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"CPU пары, с/ГиБ",2.06,-10.693616,меньше,2.306666,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"CPU клиента, с/ГиБ",1.24,-27.058824,меньше,1.7,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"CPU сервера, с/ГиБ",0.82,35.164984,меньше,0.606666,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"Пик клиента, МиБ",11.533203,-43.078852,меньше,20.261719,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"Пик сервера, МиБ",9.277344,-29.702531,меньше,13.197266,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"До ответа p50, мс",36.6205,-44.767959,меньше,66.303,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"До ответа p95, мс",36.6205,-44.767959,меньше,66.303,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,Мбит/с,10772.875941,434.601574,больше,2015.122378,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"CPU пары, с/ГиБ",1.233334,-74.966159,меньше,4.926667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"CPU клиента, с/ГиБ",0.58,-86.277604,меньше,4.226667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"CPU сервера, с/ГиБ",0.666667,-1.960735,меньше,0.68,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"Пик клиента, МиБ",12.046875,-76.712225,меньше,51.730469,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"Пик сервера, МиБ",9.851563,-41.403343,меньше,16.8125,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"До ответа p50, мс",30.64875,-32.327403,меньше,45.28975,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"До ответа p95, мс",72.997,-39.692834,меньше,121.042,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,Мбит/с,6636.482239,90.743382,больше,3479.272602,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"CPU пары, с/ГиБ",1.993333,-35.836927,меньше,3.106667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"CPU клиента, с/ГиБ",0.986667,-59.340651,меньше,2.426667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"CPU сервера, с/ГиБ",1.006667,46.601919,меньше,0.686667,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"Пик клиента, МиБ",12.675781,-70.670644,меньше,43.21875,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"Пик сервера, МиБ",10.8125,-29.098361,меньше,15.25,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"До ответа p50, мс",376.32275,-42.407527,меньше,653.4235,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"До ответа p95, мс",495.636,-35.171744,меньше,764.537,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,Новые соединения,"Пик клиента, МиБ",11.732422,-32.27734,меньше,17.324219,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,Новые соединения,"Пик сервера, МиБ",9.494141,-30.127928,меньше,13.587891,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,Новые соединения,"До ответа p50, мс",2.21925,-1.650787,меньше,2.2565,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,Новые соединения,"До ответа p95, мс",2.8445,-13.632913,меньше,3.2935,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,VLESS,TUN,Новые соединения,Подключений/с,397.607337,7.589028,больше,369.561231,Tachyon 0.7.6-beta.6,8,ship-beta-vless-system
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,Мбит/с,5178.961256,-3.102486,больше,5344.782365,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"CPU пары, с/ГиБ",2.813333,0.956914,меньше,2.786667,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"CPU клиента, с/ГиБ",1.246666,2.185738,меньше,1.22,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"CPU сервера, с/ГиБ",1.56,0.0,меньше,1.56,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"Пик клиента, МиБ",11.947266,-42.805048,меньше,20.888672,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"Пик сервера, МиБ",11.9375,-44.592512,меньше,21.544922,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"До ответа p50, мс",1.685,96.386946,меньше,0.858,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"До ответа p95, мс",1.685,96.386946,меньше,0.858,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,Мбит/с,2755.679859,9.108607,больше,2525.63013,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"CPU пары, с/ГиБ",4.806667,-4.881254,меньше,5.053333,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"CPU клиента, с/ГиБ",1.9,-7.467517,меньше,2.053333,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"CPU сервера, с/ГиБ",2.913334,-2.888867,меньше,3.0,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"Пик клиента, МиБ",13.148438,-48.271091,меньше,25.417969,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"Пик сервера, МиБ",12.001953,-38.739907,меньше,19.591797,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"До ответа p50, мс",93.7535,-10.982667,меньше,105.3205,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"До ответа p95, мс",93.7535,-10.982667,меньше,105.3205,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,Мбит/с,5273.975258,-0.489044,больше,5299.894055,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"CPU пары, с/ГиБ",2.866667,-1.149414,меньше,2.9,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"CPU клиента, с/ГиБ",1.313334,-1.499925,меньше,1.333333,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"CPU сервера, с/ГиБ",1.56,0.0,меньше,1.56,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"Пик клиента, МиБ",12.322266,-29.98557,меньше,17.599609,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"Пик сервера, МиБ",19.371094,-15.970514,меньше,23.052734,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"До ответа p50, мс",8.7835,56.296988,меньше,5.61975,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"До ответа p95, мс",14.5695,51.836798,меньше,9.5955,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,Мбит/с,2704.877706,6.145894,больше,2548.264085,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"CPU пары, с/ГиБ",5.093333,-1.799499,меньше,5.186667,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"CPU клиента, с/ГиБ",2.066667,-0.64101,меньше,2.08,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"CPU сервера, с/ГиБ",3.04,-2.35545,меньше,3.113333,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"Пик клиента, МиБ",19.513672,-18.207122,меньше,23.857422,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"Пик сервера, МиБ",11.998047,-39.250395,меньше,19.75,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"До ответа p50, мс",752.3325,-21.480759,меньше,958.1505,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"До ответа p95, мс",1585.53,-12.547741,меньше,1813.0235,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,"Пик клиента, МиБ",11.144531,-37.591602,меньше,17.857422,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,"Пик сервера, МиБ",11.927734,-37.460321,меньше,19.072266,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,"До ответа p50, мс",0.52375,15.80984,меньше,0.45225,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,"До ответа p95, мс",0.626,6.281834,меньше,0.589,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,Подключений/с,1369.794087,-8.372616,больше,1494.961474,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-socks
+Linux,Hysteria2,TUN,TCP ↓ P1,Мбит/с,5340.667923,103.41695,больше,2625.478317,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU пары, с/ГиБ",2.966666,-36.879447,меньше,4.7,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU клиента, с/ГиБ",1.44,-55.0,меньше,3.2,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU сервера, с/ГиБ",1.52,-0.436703,меньше,1.526667,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"Пик клиента, МиБ",13.572266,-61.533351,меньше,35.283203,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"Пик сервера, МиБ",12.005859,-46.445376,меньше,22.417969,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"До ответа p50, мс",1.6615,88.378685,меньше,0.882,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"До ответа p95, мс",1.6615,88.378685,меньше,0.882,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,Мбит/с,2708.864302,56.951254,больше,1725.92715,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU пары, с/ГиБ",4.966667,-23.274977,меньше,6.473334,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU клиента, с/ГиБ",2.08,-40.909091,меньше,3.52,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU сервера, с/ГиБ",2.886667,-2.036199,меньше,2.946667,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"Пик клиента, МиБ",13.626953,-66.706433,меньше,40.929688,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"Пик сервера, МиБ",11.896484,-45.586923,меньше,21.863281,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"До ответа p50, мс",96.91,-44.154875,меньше,173.5335,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"До ответа p95, мс",96.91,-44.154875,меньше,173.5335,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,Мбит/с,5182.317836,139.756542,больше,2161.491738,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU пары, с/ГиБ",3.106667,-44.258364,меньше,5.573333,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU клиента, с/ГиБ",1.54,-61.045538,меньше,3.953334,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU сервера, с/ГиБ",1.573333,-3.67347,меньше,1.633333,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"Пик клиента, МиБ",13.425781,-61.811112,меньше,35.15625,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"Пик сервера, МиБ",19.449219,-19.485769,меньше,24.15625,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"До ответа p50, мс",8.1645,-66.290604,меньше,24.22025,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"До ответа p95, мс",14.524,-67.89957,меньше,45.2455,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,Мбит/с,2707.010206,58.696676,больше,1705.77625,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU пары, с/ГиБ",5.253334,-21.669974,меньше,6.706667,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU клиента, с/ГиБ",2.246666,-38.391249,меньше,3.646667,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU сервера, с/ГиБ",2.993334,-1.965033,меньше,3.053333,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"Пик клиента, МиБ",20.052734,-74.306164,меньше,78.044922,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"Пик сервера, МиБ",12.035156,-45.994742,меньше,22.285156,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"До ответа p50, мс",790.12225,-52.319091,меньше,1657.104,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"До ответа p95, мс",1520.535,-50.768343,меньше,3088.531,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,"Пик клиента, МиБ",12.947266,-61.193067,меньше,33.363281,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,"Пик сервера, МиБ",11.982422,-45.717572,меньше,22.074219,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,"До ответа p50, мс",0.46925,22.519582,меньше,0.383,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,"До ответа p95, мс",0.5565,12.765957,меньше,0.4935,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,Подключений/с,1503.132164,-12.211762,больше,1712.225011,Tachyon 0.7.6-beta.6,8,ship-beta-hy2-system
+Linux,VLESS,SOCKS5,TCP ↓ P1,Мбит/с,9543.098665,13.53712,больше,8405.26751,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"CPU пары, с/ГиБ",0.96,-31.428571,меньше,1.4,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"CPU клиента, с/ГиБ",0.34,-32.0,меньше,0.5,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"CPU сервера, с/ГиБ",0.63,-29.213483,меньше,0.89,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"Пик клиента, МиБ",10.855469,-15.467679,меньше,12.841797,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"Пик сервера, МиБ",9.353516,-29.500953,меньше,13.267578,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"До ответа p50, мс",5.2845,18.980074,меньше,4.4415,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P1,"До ответа p95, мс",5.2845,18.980074,меньше,4.4415,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,Мбит/с,5134.751169,-5.45962,больше,5431.278306,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"CPU пары, с/ГиБ",1.82,-4.712042,меньше,1.91,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"CPU клиента, с/ГиБ",0.91,-19.469027,меньше,1.13,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"CPU сервера, с/ГиБ",0.9,11.111111,меньше,0.81,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"Пик клиента, МиБ",10.810547,-18.109188,меньше,13.201172,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"Пик сервера, МиБ",9.15625,-32.430094,меньше,13.550781,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"До ответа p50, мс",42.192,4.032646,меньше,40.5565,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P1,"До ответа p95, мс",42.192,4.032646,меньше,40.5565,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,Мбит/с,10313.234236,19.168792,больше,8654.307982,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"CPU пары, с/ГиБ",1.0,-29.078014,меньше,1.41,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"CPU клиента, с/ГиБ",0.34,-37.037037,меньше,0.54,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"CPU сервера, с/ГиБ",0.67,-23.863636,меньше,0.88,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"Пик клиента, МиБ",11.228516,-33.437535,меньше,16.869141,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"Пик сервера, МиБ",9.878906,-44.276746,меньше,17.728516,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"До ответа p50, мс",48.22275,-56.45762,меньше,110.749,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↓ P8,"До ответа p95, мс",150.2575,-30.278663,меньше,215.5115,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,Мбит/с,6976.648785,4.43872,больше,6680.136256,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"CPU пары, с/ГиБ",0.97,-31.690141,меньше,1.42,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"CPU клиента, с/ГиБ",0.53,-23.188406,меньше,0.69,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"CPU сервера, с/ГиБ",0.43,-41.09589,меньше,0.73,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"Пик клиента, МиБ",11.484375,-34.513864,меньше,17.537109,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"Пик сервера, МиБ",9.935547,-43.758983,меньше,17.666016,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"До ответа p50, мс",243.59925,-10.736563,меньше,272.89925,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,TCP ↑ P8,"До ответа p95, мс",486.7675,13.193715,меньше,430.0305,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,"Пик клиента, МиБ",10.873047,-16.083808,меньше,12.957031,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,"Пик сервера, МиБ",9.529297,-27.70781,меньше,13.181641,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,"До ответа p50, мс",2.30575,-7.990822,меньше,2.506,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,"До ответа p95, мс",2.7895,-16.793438,меньше,3.3525,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,SOCKS5,Новые соединения,Подключений/с,380.998317,12.43814,больше,338.851494,Tachyon 0.7.5,4,ship-stable-vless-socks
+Linux,VLESS,TUN,TCP ↓ P1,Мбит/с,9500.466638,220.534293,больше,2963.947028,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"CPU пары, с/ГиБ",1.28,-62.898551,меньше,3.45,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"CPU клиента, с/ГиБ",0.61,-77.978339,меньше,2.77,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"CPU сервера, с/ГиБ",0.67,-1.470588,меньше,0.68,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"Пик клиента, МиБ",11.615234,-34.720091,меньше,17.792969,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"Пик сервера, МиБ",9.349609,-29.706316,меньше,13.300781,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"До ответа p50, мс",4.1445,5.310634,меньше,3.9355,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P1,"До ответа p95, мс",4.1445,5.310634,меньше,3.9355,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,Мбит/с,6010.980241,32.413473,больше,4539.553356,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"CPU пары, с/ГиБ",2.05,-5.963303,меньше,2.18,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"CPU клиента, с/ГиБ",1.23,-26.347305,меньше,1.67,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"CPU сервера, с/ГиБ",0.82,57.692308,меньше,0.52,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"Пик клиента, МиБ",11.546875,-42.851619,меньше,20.205078,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"Пик сервера, МиБ",9.419922,-29.785996,меньше,13.416016,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"До ответа p50, мс",39.063,-40.79749,меньше,65.982,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P1,"До ответа p95, мс",39.063,-40.79749,меньше,65.982,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,Мбит/с,10143.216962,408.907752,больше,1993.134695,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"CPU пары, с/ГиБ",1.28,-74.297189,меньше,4.98,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"CPU клиента, с/ГиБ",0.6,-85.915493,меньше,4.26,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"CPU сервера, с/ГиБ",0.69,0.0,меньше,0.69,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"Пик клиента, МиБ",12.078125,-76.7894,меньше,52.037109,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"Пик сервера, МиБ",9.740234,-44.809654,меньше,17.648438,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"До ответа p50, мс",38.04075,-47.274737,меньше,72.149,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↓ P8,"До ответа p95, мс",89.473,-36.435326,меньше,140.759,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,Мбит/с,6595.449547,93.062918,больше,3416.217684,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"CPU пары, с/ГиБ",1.98,-38.317757,меньше,3.21,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"CPU клиента, с/ГиБ",0.99,-59.756098,меньше,2.46,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"CPU сервера, с/ГиБ",0.99,33.783784,меньше,0.74,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"Пик клиента, МиБ",12.523438,-66.863048,меньше,37.792969,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"Пик сервера, МиБ",10.6875,-38.935386,меньше,17.501953,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"До ответа p50, мс",357.986,-45.420519,меньше,655.8985,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,TCP ↑ P8,"До ответа p95, мс",485.632,-34.272888,меньше,738.861,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,Новые соединения,"Пик клиента, МиБ",11.589844,-33.0475,меньше,17.310547,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,Новые соединения,"Пик сервера, МиБ",9.521484,-28.540022,меньше,13.324219,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,Новые соединения,"До ответа p50, мс",2.2175,-2.086323,меньше,2.26475,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,Новые соединения,"До ответа p95, мс",2.774,-16.344994,меньше,3.316,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,VLESS,TUN,Новые соединения,Подключений/с,392.082253,6.507811,больше,368.12535,Tachyon 0.7.5,4,ship-stable-vless-system
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,Мбит/с,5203.160813,-2.719592,больше,5348.621469,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"CPU пары, с/ГиБ",2.76,0.729927,меньше,2.74,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"CPU клиента, с/ГиБ",1.22,0.826446,меньше,1.21,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"CPU сервера, с/ГиБ",1.54,0.0,меньше,1.54,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"Пик клиента, МиБ",11.908203,-27.121685,меньше,16.339844,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"Пик сервера, МиБ",12.052734,-44.047514,меньше,21.541016,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"До ответа p50, мс",2.0115,134.304019,меньше,0.8585,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P1,"До ответа p95, мс",2.0115,134.304019,меньше,0.8585,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,Мбит/с,2739.511636,12.947754,больше,2425.468012,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"CPU пары, с/ГиБ",4.85,-4.150198,меньше,5.06,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"CPU клиента, с/ГиБ",1.91,-6.372549,меньше,2.04,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"CPU сервера, с/ГиБ",2.93,-2.980132,меньше,3.02,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"Пик клиента, МиБ",13.042969,-55.574773,меньше,29.359375,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"Пик сервера, МиБ",11.921875,-36.778871,меньше,18.857422,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"До ответа p50, мс",96.055,-27.457755,меньше,132.4125,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P1,"До ответа p95, мс",96.055,-27.457755,меньше,132.4125,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,Мбит/с,5133.349348,-1.687498,больше,5221.461388,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"CPU пары, с/ГиБ",2.92,-0.341297,меньше,2.93,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"CPU клиента, с/ГиБ",1.33,-1.481481,меньше,1.35,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"CPU сервера, с/ГиБ",1.58,0.0,меньше,1.58,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"Пик клиента, МиБ",13.134766,-34.300508,меньше,19.992188,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"Пик сервера, МиБ",19.355469,-16.038293,меньше,23.052734,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"До ответа p50, мс",11.06225,61.251412,меньше,6.86025,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↓ P8,"До ответа p95, мс",17.5115,92.84731,меньше,9.0805,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,Мбит/с,2770.050661,9.355402,больше,2533.071623,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"CPU пары, с/ГиБ",5.02,-5.10397,меньше,5.29,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"CPU клиента, с/ГиБ",2.03,-3.791469,меньше,2.11,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"CPU сервера, с/ГиБ",3.0,-5.660377,меньше,3.18,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"Пик клиента, МиБ",19.779297,-18.310882,меньше,24.212891,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"Пик сервера, МиБ",12.164063,-41.734491,меньше,20.876953,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"До ответа p50, мс",736.4755,-13.737712,меньше,853.763,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,TCP ↑ P8,"До ответа p95, мс",1261.202,-14.142531,меньше,1468.9485,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,"Пик клиента, МиБ",11.707031,-30.761235,меньше,16.908203,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,"Пик сервера, МиБ",12.066406,-35.396842,меньше,18.677734,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,"До ответа p50, мс",0.53025,21.408128,меньше,0.43675,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,"До ответа p95, мс",0.623,20.038536,меньше,0.519,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,SOCKS5,Новые соединения,Подключений/с,1341.760091,-12.40318,больше,1531.745214,Tachyon 0.7.5,4,ship-stable-hy2-socks
+Linux,Hysteria2,TUN,TCP ↓ P1,Мбит/с,5185.489701,95.92739,больше,2646.638488,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU пары, с/ГиБ",2.92,-37.739872,меньше,4.69,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU клиента, с/ГиБ",1.41,-55.520505,меньше,3.17,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"CPU сервера, с/ГиБ",1.51,-0.657895,меньше,1.52,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"Пик клиента, МиБ",15.625,-55.533322,меньше,35.138672,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"Пик сервера, МиБ",12.128906,-46.210482,меньше,22.548828,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"До ответа p50, мс",1.841,35.218509,меньше,1.3615,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P1,"До ответа p95, мс",1.841,35.218509,меньше,1.3615,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,Мбит/с,2730.054515,56.048275,больше,1749.493556,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU пары, с/ГиБ",4.95,-23.374613,меньше,6.46,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU клиента, с/ГиБ",2.06,-41.310541,меньше,3.51,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"CPU сервера, с/ГиБ",2.89,-2.033898,меньше,2.95,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"Пик клиента, МиБ",17.0625,-56.276277,меньше,39.023438,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"Пик сервера, МиБ",12.115234,-45.535168,меньше,22.244141,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"До ответа p50, мс",95.547,-40.295812,меньше,160.034,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P1,"До ответа p95, мс",95.547,-40.295812,меньше,160.034,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,Мбит/с,5154.859631,152.686021,больше,2040.025648,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU пары, с/ГиБ",3.11,-46.837607,меньше,5.85,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU клиента, с/ГиБ",1.53,-63.309353,меньше,4.17,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"CPU сервера, с/ГиБ",1.58,-4.819277,меньше,1.66,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"Пик клиента, МиБ",17.0625,-53.797335,меньше,36.929688,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"Пик сервера, МиБ",19.044922,-21.464239,меньше,24.25,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"До ответа p50, мс",7.87425,-63.430436,меньше,21.53225,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↓ P8,"До ответа p95, мс",10.563,-60.495905,меньше,26.739,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,Мбит/с,2720.589459,58.273333,больше,1718.918412,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU пары, с/ГиБ",5.24,-22.02381,меньше,6.72,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU клиента, с/ГиБ",2.23,-39.237057,меньше,3.67,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"CPU сервера, с/ГиБ",3.01,-1.311475,меньше,3.05,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"Пик клиента, МиБ",19.976562,-69.62281,меньше,65.761719,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"Пик сервера, МиБ",12.005859,-45.427914,меньше,22.0,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"До ответа p50, мс",773.18825,-39.730651,меньше,1282.888,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,TCP ↑ P8,"До ответа p95, мс",1214.9465,-45.04418,меньше,2210.7695,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,"Пик клиента, МиБ",12.375,-64.209456,меньше,34.576172,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,"Пик сервера, МиБ",11.886719,-45.660713,меньше,21.875,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,"До ответа p50, мс",0.45525,14.169279,меньше,0.39875,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,"До ответа p95, мс",0.561,12.763819,меньше,0.4975,Tachyon 0.7.5,4,ship-stable-hy2-system
+Linux,Hysteria2,TUN,Новые соединения,Подключений/с,1545.767442,-8.361537,больше,1686.810751,Tachyon 0.7.5,4,ship-stable-hy2-system

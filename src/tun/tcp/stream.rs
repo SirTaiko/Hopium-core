@@ -1,0 +1,465 @@
+//! Byte-stream adapter for the existing proxy relays. The TUN driver owns
+//! sequence numbers and timers. A relay owns an AsyncRead + AsyncWrite stream.
+//! They share exactly one elastic byte queue in each direction.
+use super::wire::Key;
+use std::{
+    io::{self, IoSlice},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::mpsc,
+};
+
+pub(super) type Budget = Arc<AtomicUsize>;
+
+/// A single circular allocation with an initialized writable tail. Grow only
+/// when the current allocation cannot hold the next write. Account capacity
+/// against the device budget, including free space retained for retransmits.
+pub(super) struct Queue {
+    data: Vec<u8>,
+    start: usize,
+    used: usize,
+    budget: Budget,
+}
+impl Queue {
+    fn new(budget: Budget) -> Self {
+        Self {
+            data: Vec::new(),
+            start: 0,
+            used: 0,
+            budget,
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.used
+    }
+    pub fn reserve(&mut self, size: usize) -> io::Result<()> {
+        if size <= self.data.len() {
+            return Ok(());
+        }
+        let capacity = size.next_power_of_two().max(512);
+        let charge = capacity - self.data.len();
+        let exhausted =
+            || io::Error::new(io::ErrorKind::OutOfMemory, "TUN TCP byte budget exhausted");
+        self.budget
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
+                b.checked_sub(charge)
+            })
+            .map_err(|_| exhausted())?;
+        if self.data.try_reserve_exact(charge).is_err() {
+            self.budget.fetch_add(charge, Ordering::Relaxed);
+            return Err(exhausted());
+        }
+        self.linearize();
+        self.data.resize(capacity, 0);
+        Ok(())
+    }
+    pub fn release(&mut self) {
+        let size = self.data.len();
+        self.data = Vec::new();
+        self.used = 0;
+        self.start = 0;
+        self.budget.fetch_add(size, Ordering::Relaxed);
+    }
+    fn linearize(&mut self) {
+        if self.start != 0 {
+            self.data.rotate_left(self.start);
+            self.start = 0;
+        }
+    }
+    pub fn prefix_with_gaps(&mut self, len: usize) -> io::Result<&mut [u8]> {
+        self.reserve(len)?;
+        self.linearize();
+        if self.used < len {
+            self.data[self.used..len].fill(0);
+            self.used = len;
+        }
+        Ok(&mut self.data[..self.used])
+    }
+    pub fn truncate(&mut self, n: usize) {
+        self.used = self.used.min(n);
+    }
+    pub fn discard(&mut self, n: usize) {
+        debug_assert!(n <= self.used);
+        self.used -= n;
+        self.start = if self.used == 0 {
+            0
+        } else {
+            (self.start + n) & (self.data.len() - 1)
+        };
+    }
+    pub fn slices(&self, start: usize, len: usize) -> (&[u8], &[u8]) {
+        debug_assert!(start + len <= self.used);
+        if len == 0 {
+            return (&[], &[]);
+        }
+        let first = (self.start + start) & (self.data.len() - 1);
+        let count = (self.data.len() - first).min(len);
+        (&self.data[first..first + count], &self.data[..len - count])
+    }
+    pub fn append(&mut self, bytes: &[u8]) {
+        debug_assert!(self.used + bytes.len() <= self.data.len());
+        let start = (self.start + self.used) & (self.data.len() - 1);
+        let n = bytes.len().min(self.data.len() - start);
+        self.data[start..start + n].copy_from_slice(&bytes[..n]);
+        self.data[..bytes.len() - n].copy_from_slice(&bytes[n..]);
+        self.used += bytes.len();
+    }
+    fn spare(&mut self, limit: usize) -> io::Result<&mut [u8]> {
+        let min = 8192.min(limit - self.used);
+        self.reserve(self.used + min)?;
+        let offset = (self.start + self.used) & (self.data.len() - 1);
+        let n = (self.data.len() - self.used)
+            .min(self.data.len() - offset)
+            .min(limit - self.used)
+            .min(65536);
+        Ok(&mut self.data[offset..offset + n])
+    }
+}
+impl Drop for Queue {
+    fn drop(&mut self) {
+        self.budget.fetch_add(self.data.len(), Ordering::Relaxed);
+    }
+}
+
+pub(super) struct Buffers {
+    pub rx: Queue,
+    /// Only this prefix is contiguous. Data beyond it can contain gaps.
+    pub readable: usize,
+    pub tx: Queue,
+    pub rx_limit: usize,
+    pub tx_limit: usize,
+    pub eof: bool,
+    pub shutdown: bool,
+    pub dropped: bool,
+    pub error: Option<io::ErrorKind>,
+    pub reader: Option<Waker>,
+    pub writer: Option<Waker>,
+    pub notified: bool,
+    pub notify_at: Option<usize>,
+}
+impl Buffers {
+    pub fn new(rx_limit: usize, tx_limit: usize, budget: Budget) -> Self {
+        Self {
+            rx: Queue::new(budget.clone()),
+            tx: Queue::new(budget),
+            readable: 0,
+            rx_limit,
+            tx_limit,
+            eof: false,
+            shutdown: false,
+            dropped: false,
+            error: None,
+            reader: None,
+            writer: None,
+            notified: false,
+            notify_at: None,
+        }
+    }
+
+    pub fn wake_reader(&mut self) {
+        if let Some(w) = self.reader.take() {
+            w.wake();
+        }
+    }
+    pub fn wake_writer(&mut self) {
+        if let Some(w) = self.writer.take() {
+            w.wake();
+        }
+    }
+    pub fn fail(&mut self, err: io::ErrorKind) {
+        self.error = Some(err);
+        self.readable = 0;
+        self.rx.release();
+        self.tx.release();
+        self.wake_reader();
+        self.wake_writer();
+    }
+}
+
+pub(super) type Shared = Arc<Mutex<Buffers>>;
+pub(super) type Wake = (Key, u64);
+
+pub(in crate::tun) struct Stream {
+    pub(super) buffers: Shared,
+    pub(super) wake: mpsc::UnboundedSender<Wake>,
+    pub(super) id: Wake,
+}
+impl Stream {
+    fn notify(&self, b: &mut Buffers) {
+        // At most one outstanding notification per live stream. The generation
+        // prevents a late wake from being applied to a reused 4-tuple.
+        if !b.notified {
+            b.notified = true;
+            if self.wake.send(self.id).is_err() {
+                b.fail(io::ErrorKind::ConnectionAborted);
+            }
+        }
+    }
+
+    fn consumed(&self, b: &mut Buffers, n: usize) {
+        b.rx.discard(n);
+        b.readable -= n;
+        if b.eof && b.readable == 0 {
+            b.rx.release();
+        }
+        if b.notify_at.is_some_and(|target| b.readable <= target) {
+            b.notify_at = None;
+            self.notify(b);
+        }
+    }
+
+    /// Hand a contiguous prefix to the transport directly. Keep unread bytes
+    /// in place on Pending or a short write. Never hold a lock across await.
+    fn upload<T: AsyncWrite + Unpin>(
+        &self,
+        cx: &mut Context<'_>,
+        remote: &mut T,
+        prefix: &mut bytes::BytesMut,
+    ) -> Poll<io::Result<usize>> {
+        if !prefix.is_empty() {
+            use bytes::Buf;
+            let n = std::task::ready!(Pin::new(remote).poll_write(cx, prefix))?;
+            if n == 0 {
+                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+            }
+            prefix.advance(n);
+            if prefix.is_empty() {
+                *prefix = bytes::BytesMut::new();
+            }
+            return Poll::Ready(Ok(n));
+        }
+        let mut b = self.buffers.lock().unwrap();
+        if let Some(e) = b.error {
+            return Poll::Ready(Err(e.into()));
+        }
+        if b.readable == 0 {
+            if b.eof {
+                return Poll::Ready(Ok(0));
+            }
+            register(&mut b.reader, cx);
+            return Poll::Pending;
+        }
+        let (data, _) = b.rx.slices(0, b.readable.min(32768));
+        let n = std::task::ready!(Pin::new(remote).poll_write(cx, data))?;
+        if n == 0 {
+            return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+        }
+        self.consumed(&mut b, n);
+        Poll::Ready(Ok(n))
+    }
+
+    /// The transport reads straight into the retransmit queue. A zero-byte
+    /// completed read queues FIN after all the previously accepted bytes.
+    fn download<T: AsyncRead + Unpin>(
+        &self,
+        cx: &mut Context<'_>,
+        remote: &mut T,
+    ) -> Poll<io::Result<usize>> {
+        let mut b = self.buffers.lock().unwrap();
+        if let Some(e) = b.error {
+            return Poll::Ready(Err(e.into()));
+        }
+        let limit = b.tx_limit;
+        if b.tx.len() == limit {
+            register(&mut b.writer, cx);
+            return Poll::Pending;
+        }
+        let mut dst = ReadBuf::new(b.tx.spare(limit)?);
+        std::task::ready!(Pin::new(remote).poll_read(cx, &mut dst))?;
+        let n = dst.filled().len();
+        b.tx.used += n;
+        if n == 0 {
+            b.shutdown = true;
+        }
+        self.notify(&mut b);
+        Poll::Ready(Ok(n))
+    }
+
+    /// Duplex relay with independent half-closes. The initial sniff prefix
+    /// has already been consumed from rx and must precede all later bytes.
+    pub(in crate::tun) async fn relay<T: AsyncRead + AsyncWrite + Unpin>(
+        self,
+        mut remote: T,
+        mut prefix: bytes::BytesMut,
+    ) -> io::Result<()> {
+        let mut dirty = false;
+        let mut finishing = false;
+        let mut upload_done = false;
+        let mut download_done = false;
+        std::future::poll_fn(|cx| {
+            for _ in 0..16 {
+                let mut progress = false;
+                if !upload_done {
+                    if !finishing {
+                        match self.upload(cx, &mut remote, &mut prefix)? {
+                            Poll::Ready(0) => finishing = true,
+                            Poll::Ready(_) => {
+                                dirty = true;
+                                progress = true;
+                            }
+                            Poll::Pending if dirty => {
+                                if Pin::new(&mut remote).poll_flush(cx)?.is_ready() {
+                                    dirty = false;
+                                }
+                            }
+                            Poll::Pending => {}
+                        }
+                    }
+                    if finishing && Pin::new(&mut remote).poll_shutdown(cx)?.is_ready() {
+                        upload_done = true;
+                    }
+                }
+                if !download_done && let Poll::Ready(n) = self.download(cx, &mut remote)? {
+                    download_done = n == 0;
+                    progress = true;
+                }
+                if upload_done && download_done {
+                    return Poll::Ready(Ok(()));
+                }
+                if !progress {
+                    return Poll::Pending;
+                }
+            }
+            // Avoid monopolizing a worker when both peers stay writable.
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await
+    }
+
+    fn write_from<'a>(
+        &self,
+        cx: &mut Context<'_>,
+        src: impl Iterator<Item = &'a [u8]>,
+    ) -> Poll<io::Result<usize>> {
+        let mut b = self.buffers.lock().unwrap();
+        if let Some(err) = b.error {
+            return Poll::Ready(Err(err.into()));
+        }
+        if b.shutdown {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        let mut wrote = 0;
+        for slice in src {
+            if slice.is_empty() {
+                continue;
+            }
+            let used = b.tx.len();
+            let n = slice.len().min(b.tx_limit - used);
+            if n == 0 {
+                if wrote != 0 {
+                    break;
+                }
+                register(&mut b.writer, cx);
+                return Poll::Pending;
+            }
+            if let Err(e) = b.tx.reserve(used + n) {
+                if wrote != 0 {
+                    break;
+                }
+                b.fail(e.kind());
+                self.notify(&mut b);
+                return Poll::Ready(Err(e));
+            }
+            b.tx.append(&slice[..n]);
+            wrote += n;
+            if n < slice.len() {
+                break;
+            }
+        }
+        if wrote > 0 {
+            self.notify(&mut b);
+        }
+        Poll::Ready(Ok(wrote))
+    }
+}
+fn register(slot: &mut Option<Waker>, cx: &Context<'_>) {
+    if !slot.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+        *slot = Some(cx.waker().clone());
+    }
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        dst: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let mut b = self.buffers.lock().unwrap();
+        if dst.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if let Some(e) = b.error {
+            return Poll::Ready(Err(e.into()));
+        }
+        if b.readable == 0 {
+            if b.eof {
+                return Poll::Ready(Ok(()));
+            }
+            register(&mut b.reader, cx);
+            return Poll::Pending;
+        }
+        let n = dst.remaining().min(b.readable);
+        let (first, second) = b.rx.slices(0, n);
+        dst.put_slice(first);
+        dst.put_slice(second);
+        self.consumed(&mut b, n);
+        Poll::Ready(Ok(()))
+    }
+}
+impl AsyncWrite for Stream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        src: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.write_from(cx, std::iter::once(src))
+    }
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        src: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.write_from(cx, src.iter().map(|b| &b[..]))
+    }
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        // Bytes have already entered the bounded TCP send queue.
+        Poll::Ready(
+            self.buffers
+                .lock()
+                .unwrap()
+                .error
+                .map_or(Ok(()), |e| Err(e.into())),
+        )
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let mut b = self.buffers.lock().unwrap();
+        if let Some(e) = b.error {
+            return Poll::Ready(Err(e.into()));
+        }
+        if !b.shutdown {
+            b.shutdown = true;
+            self.notify(&mut b);
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let mut b = self.buffers.lock().unwrap();
+        b.dropped = true;
+        b.reader = None;
+        b.writer = None;
+        self.notify(&mut b);
+    }
+}

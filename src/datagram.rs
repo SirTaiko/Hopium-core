@@ -16,7 +16,11 @@ use tokio::{net::UdpSocket, sync::mpsc, task::JoinSet, time::timeout};
 
 pub(crate) type Packet = (Target, Bytes);
 
+// A 16 Mbit/s sender can deliver ~195 packets of 160 bytes in one 15.6 ms
+// scheduling interval. Only small payloads may use the extra slots.
 #[cfg(any(test, feature = "tun", feature = "hysteria2-inbound"))]
+pub(crate) const UDP_BURST_QUEUE: usize = 256;
+const BURST_PAYLOAD: usize = 256;
 pub(crate) const UDP_FLOW_QUEUE: usize = 16;
 const UDP_LARGE_QUEUE: usize = 4;
 const UDP_SMALL_PAYLOAD: usize = 2048;
@@ -33,29 +37,55 @@ pub(crate) struct UdpQueueDrops {
 }
 
 impl UdpQueueDrops {
-    pub fn count<T>(counter: &AtomicU64, error: mpsc::error::TrySendError<T>) {
+    fn count<T>(counter: &AtomicU64, error: mpsc::error::TrySendError<T>) {
         if matches!(error, mpsc::error::TrySendError::Full(_)) {
             counter.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    pub fn enqueue<T>(counter: &AtomicU64, sender: &mpsc::Sender<T>, packet: T, len: usize) {
-        if len <= UDP_SMALL_PAYLOAD {
-            if let Err(error) = sender.try_send(packet) {
-                Self::count(counter, error);
-            }
-            return;
-        }
+    pub fn reserve<'a, T>(
+        counter: &AtomicU64,
+        sender: &'a mpsc::Sender<T>,
+        len: usize,
+        limit: usize,
+    ) -> Option<mpsc::Permit<'a, T>> {
         // Several destinations can send replies to the same association.
-        // Include this producer's reservation in the large-packet limit.
+        // Include this producer's reservation in the occupancy check.
         match sender.try_reserve() {
-            Ok(permit) if sender.max_capacity() - sender.capacity() <= UDP_LARGE_QUEUE => {
-                permit.send(packet);
+            Ok(permit)
+                if len <= BURST_PAYLOAD || sender.max_capacity() - sender.capacity() <= limit =>
+            {
+                Some(permit)
             }
             Ok(_) => {
                 counter.fetch_add(1, Ordering::Relaxed);
+                None
             }
-            Err(error) => Self::count(counter, error),
+            Err(error) => {
+                Self::count(counter, error);
+                None
+            }
+        }
+    }
+
+    pub fn enqueue<T>(counter: &AtomicU64, sender: &mpsc::Sender<T>, packet: T, len: usize) {
+        Self::enqueue_flow(counter, sender, packet, len, UDP_FLOW_QUEUE);
+    }
+
+    pub fn enqueue_flow<T>(
+        counter: &AtomicU64,
+        sender: &mpsc::Sender<T>,
+        packet: T,
+        len: usize,
+        normal: usize,
+    ) {
+        let limit = if len > UDP_SMALL_PAYLOAD {
+            UDP_LARGE_QUEUE
+        } else {
+            normal
+        };
+        if let Some(permit) = Self::reserve(counter, sender, len, limit) {
+            permit.send(packet);
         }
     }
 
@@ -228,7 +258,7 @@ pub(crate) async fn forward(
                             if let Some(q) = quote
                                 && let Some(mtu) = crate::tun::direct_mtu::inner_limit(&socket, v6, &q, d.len())
                             {
-                                let _ = report.try_send((q.bytes, mtu));
+                                let _ = report.try_send((q.bytes.to_vec(), mtu));
                             }
                             continue;
                         }
@@ -248,10 +278,16 @@ pub(crate) async fn forward(
         }
         "hysteria2" => {
             let mut session = timeout(DEADLINE, flow.snapshot.hy_udp(&flow.context, out)).await??;
+            let destination = dst.authority();
             loop {
                 tokio::select! {
                     _=tokio::time::sleep(UDP_IDLE)=>break,
-                    dat=recv.recv()=>{let Some(d)=dat else{break};session.send(&dst.authority(),&d)?;flow.sent(d.len());}
+                    dat=recv.recv_frame()=>{
+                    let Some((frame, offset))=dat else{break};
+                    let size=frame.len()-offset;
+                    session.send_frame(&destination,frame,offset)?;
+                    flow.sent(size);
+                }
                     packet=session.recv_bytes()=>{
                         let (src,d)=packet?;flow.received(d.len());
                         reply((Target::parse(&src)?,d));
@@ -312,7 +348,7 @@ mod tests {
 
     #[test]
     fn small_bursts_leave_large_replies_bounded() {
-        let (sender, receiver) = mpsc::channel(UDP_FLOW_QUEUE);
+        let (sender, receiver) = mpsc::channel(UDP_BURST_QUEUE);
         let drops = AtomicU64::default();
         for _ in 0..4 {
             UdpQueueDrops::enqueue(&drops, &sender, (), 65507);
@@ -323,10 +359,36 @@ mod tests {
             UdpQueueDrops::enqueue(&drops, &sender, (), 2048);
         }
         assert_eq!(receiver.len(), UDP_FLOW_QUEUE);
+        UdpQueueDrops::enqueue(&drops, &sender, (), BURST_PAYLOAD + 1);
+        assert_eq!(receiver.len(), UDP_FLOW_QUEUE);
+        for _ in UDP_FLOW_QUEUE..UDP_BURST_QUEUE {
+            UdpQueueDrops::enqueue(&drops, &sender, (), BURST_PAYLOAD);
+        }
+        assert_eq!(receiver.len(), UDP_BURST_QUEUE);
         UdpQueueDrops::enqueue(&drops, &sender, (), 1);
         drop(receiver);
         UdpQueueDrops::enqueue(&drops, &sender, (), 3000);
-        assert_eq!(drops.load(Ordering::Relaxed), 2);
+        assert_eq!(drops.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn simultaneous_reservations_cannot_exceed_the_regular_limit() {
+        let (tx, mut rx) = mpsc::channel(UDP_BURST_QUEUE);
+        let drops = AtomicU64::default();
+        let pending: Vec<_> = (0..32)
+            .map(|_| UdpQueueDrops::reserve(&drops, &tx, 1024, 32).unwrap())
+            .collect();
+        assert!(UdpQueueDrops::reserve(&drops, &tx, 1024, 32).is_none());
+        drop(pending);
+        for id in 0..200 {
+            UdpQueueDrops::enqueue_flow(&drops, &tx, id, 160, 32);
+        }
+        for id in 0..200 {
+            assert_eq!(rx.try_recv().unwrap(), id);
+        }
+        UdpQueueDrops::enqueue(&drops, &tx, 200, 4096);
+        assert_eq!(rx.try_recv().unwrap(), 200);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]

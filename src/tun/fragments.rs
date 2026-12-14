@@ -30,19 +30,18 @@ struct Pieces {
 #[derive(Default)]
 pub(super) struct Reassembly(HashMap<Key, Entry>);
 
-/// Remove the IPv6 Fragment header and restore its predecessor. Atomic fragments
-/// are normalized independently of any in-flight reassembly with the same ID.
-fn rebuild(header: &mut Vec<u8>, data: &[u8], f: Fragment, proto: u8, ecn: u8) {
-    header.extend_from_slice(data);
-    if header[0] >> 4 == 4 {
-        header[1] = (header[1] & !3) | ecn;
-        header[6..8].fill(0);
-        finish_v4(header);
+/// Finalize the assembled packet. For IPv6 the fragment header has already
+/// been omitted. Restore the next-header field of its predecessor.
+fn finish(packet: &mut [u8], f: Fragment, proto: u8, ecn: u8) {
+    if packet[0] >> 4 == 4 {
+        packet[1] = (packet[1] & !3) | ecn;
+        packet[6..8].fill(0);
+        finish_v4(packet);
     } else {
-        header[1] = (header[1] & !0x30) | (ecn << 4);
-        let len = (header.len() - 40) as u16;
-        header[4..6].copy_from_slice(&len.to_be_bytes());
-        header[f.previous] = proto;
+        packet[1] = (packet[1] & !0x30) | (ecn << 4);
+        let len = (packet.len() - 40) as u16;
+        packet[4..6].copy_from_slice(&len.to_be_bytes());
+        packet[f.previous] = proto;
     }
 }
 
@@ -104,8 +103,12 @@ impl Reassembly {
             (b[1] >> 4) & 3
         };
         if ip.src.is_ipv6() && f.offset == 0 && !f.more {
-            let mut packet = b[..f.header].to_vec();
-            rebuild(&mut packet, body, f, ip.protocol, ecn);
+            // An atomic fragment is independent of in-flight fragments with
+            // the same ID.
+            let mut packet = Vec::with_capacity(f.header + body.len());
+            packet.extend_from_slice(&b[..f.header]);
+            packet.extend_from_slice(body);
+            finish(&mut packet, f, ip.protocol, ecn);
             return Some(packet);
         }
         let key = Key(
@@ -197,9 +200,11 @@ impl Reassembly {
         if ip.src.is_ipv4() && p.head.len() + p.bytes > 65535 {
             return None;
         }
-        let mut data = Vec::with_capacity(p.bytes);
+        // The complete length is known only after validating all fragments.
+        // Append directly to the saved first header, in offset order.
+        p.head.reserve_exact(p.bytes);
         for part in p.parts.into_values() {
-            data.extend_from_slice(&part);
+            p.head.extend_from_slice(&part);
         }
         // RFC 3168: CE dominates; mixed ECT(0)/ECT(1) maps to ECT(0).
         let ecn = if p.ecn_mask & 8 != 0 {
@@ -211,7 +216,7 @@ impl Reassembly {
         } else {
             0
         };
-        rebuild(&mut p.head, &data, f, ip.protocol, ecn);
+        finish(&mut p.head, f, ip.protocol, ecn);
         Some(p.head)
     }
 }
@@ -222,7 +227,7 @@ fn first_header_complete(mut proto: u8, mut data: &[u8]) -> bool {
             return false;
         };
         let n = (usize::from(v) + 1) * 8;
-        if data.len() < n || !crate::system_stack::safe_v6_options(&data[2..n]) {
+        if data.len() < n || !super::ip::safe_v6_options(&data[2..n]) {
             return false;
         }
         proto = data[0];

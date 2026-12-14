@@ -100,6 +100,8 @@ impl Stream {
             }
         };
         let download = async {
+            std::future::poll_fn(|cx| self.recv.poll_confirm(cx)).await?;
+            let recv = self.recv.confirmed();
             // Ordered chunks can span multiple QUIC packets. Don't take more
             // data until the current batch has reached the TCP socket.
             let mut chunks = [const { Bytes::new() }; MAX_CHUNKS];
@@ -108,7 +110,7 @@ impl Stream {
             } else {
                 UPLOAD_CHUNKS
             };
-            while let Some(n) = self.recv.read_chunks(&mut chunks[..limit]).await? {
+            while let Some(n) = recv.read_chunks(&mut chunks[..limit]).await? {
                 let batch = &mut chunks[..n];
                 received(batch.iter().map(|b| b.len()).sum());
                 write_batch(&mut output, batch).await?;

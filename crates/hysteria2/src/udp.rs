@@ -1,4 +1,4 @@
-use bytes::{Buf, Bytes};
+use bytes::{Buf, BufMut, Bytes};
 use std::{
     collections::HashMap,
     io,
@@ -20,7 +20,9 @@ const MAX_OUTGOING_SESSIONS: usize = 128;
 #[cfg(feature = "server")]
 const MAX_INCOMING_SESSIONS: usize = 2 * MAX_OUTGOING_SESSIONS;
 const MAX_PAYLOAD: usize = 65_507;
-const RECEIVE_QUEUE: usize = 16;
+const RECEIVE_QUEUE: usize = 256;
+const BURST_PAYLOAD: usize = 256;
+const NORMAL_QUEUE: usize = 16;
 const LARGE_QUEUE: usize = 4;
 const SMALL_PAYLOAD: usize = 2048;
 const IDLE: Duration = Duration::from_secs(60);
@@ -84,14 +86,20 @@ struct Slot {
 }
 
 impl Slot {
-    fn reserve(&self, len: usize) -> Option<mpsc::Permit<'_, Packet>> {
+    fn reserve(&self, len: usize, address_len: usize) -> Option<mpsc::Permit<'_, Packet>> {
         // The router is the only producer. Bound the number of large queued
         // datagrams even when the channel has room for a burst of small ones.
         if self.sender.is_closed() {
             return None;
         }
-        if len > SMALL_PAYLOAD && self.sender.max_capacity() - self.sender.capacity() >= LARGE_QUEUE
-        {
+        let limit = if len > SMALL_PAYLOAD {
+            LARGE_QUEUE
+        } else if len <= BURST_PAYLOAD && address_len <= BURST_PAYLOAD {
+            RECEIVE_QUEUE
+        } else {
+            NORMAL_QUEUE
+        };
+        if limit < RECEIVE_QUEUE && self.sender.max_capacity() - self.sender.capacity() >= limit {
             self.queue_drops.fetch_add(1, Ordering::Relaxed);
             return None;
         }
@@ -108,7 +116,7 @@ impl Slot {
     fn push(&mut self, f: Fragment) {
         self.active = Instant::now();
         if f.count == 1 {
-            if let Some(permit) = self.reserve(f.data.len()) {
+            if let Some(permit) = self.reserve(f.data.len(), f.address.len()) {
                 permit.send((f.address, f.data));
             }
             return;
@@ -148,7 +156,7 @@ impl Slot {
             return;
         }
         let p = self.pending.remove(index);
-        let Some(permit) = self.reserve(p.size) else {
+        let Some(permit) = self.reserve(p.size, p.address.len()) else {
             return;
         };
         let mut data = Vec::with_capacity(p.size);
@@ -270,10 +278,98 @@ pub struct UdpSession {
     _client: Option<Arc<client::Lifetime>>,
 }
 
+fn header_size(destination: &str) -> usize {
+    const _: () = assert!(wire::MAX_ADDRESS < 16384);
+    let width = if destination.len() < 64 { 1 } else { 2 };
+    8 + width + destination.len()
+}
+
+fn write_header(
+    dst: &mut impl BufMut,
+    session: u32,
+    packet: u16,
+    index: u8,
+    count: u8,
+    destination: &str,
+) {
+    dst.put_u32(session);
+    dst.put_u16(packet);
+    dst.put_u8(index);
+    dst.put_u8(count);
+    wire::put_number(destination.len(), dst);
+    dst.put_slice(destination.as_bytes());
+}
+
+/// Reuse any prefix left by the IP and UDP headers. Never include bytes from
+/// the old headers on the wire. Retain the original on the slow path.
+fn prepend(
+    session: u32,
+    packet: u16,
+    destination: &str,
+    frame: Bytes,
+    offset: usize,
+    mtu: usize,
+) -> Result<Bytes, Bytes> {
+    let n = header_size(destination);
+    if offset < n || n >= mtu || frame.len() - offset > mtu - n {
+        return Err(frame);
+    }
+    let mut bytes = frame.try_into_mut()?;
+    bytes.advance(offset - n);
+    write_header(&mut &mut bytes[..n], session, packet, 0, 1, destination);
+    Ok(bytes.freeze())
+}
+
+/// The address has already been checked and is at most 2048 bytes, so
+/// its QUIC length uses one or two bytes. Build each packet in one allocation.
+fn datagrams<'a>(
+    session: u32,
+    packet: u16,
+    destination: &'a str,
+    data: &'a [u8],
+    mtu: usize,
+) -> io::Result<impl Iterator<Item = Bytes> + 'a> {
+    let header = header_size(destination);
+    let part_size = mtu
+        .checked_sub(header)
+        .filter(|n| *n != 0)
+        .ok_or_else(|| invalid("destination exceeds path MTU"))?;
+    let count = u8::try_from(data.len().div_ceil(part_size).max(1))
+        .map_err(|_| invalid("UDP fragment count exceeds limit"))?;
+    Ok((0..count).map(move |index| {
+        let start = usize::from(index) * part_size;
+        let part = &data[start..data.len().min(start + part_size)];
+        let mut wire_data = Vec::with_capacity(header + part.len());
+        write_header(&mut wire_data, session, packet, index, count, destination);
+        wire_data.extend_from_slice(part);
+        Bytes::from(wire_data)
+    }))
+}
+
 impl UdpSession {
     pub fn send(&self, destination: &str, data: &[u8]) -> io::Result<()> {
+        let (id, mtu) = self.prepare(destination, data.len())?;
+        self.submit(id, mtu, destination, data)
+    }
+
+    /// Send the payload beginning at `offset`. An exclusive packet may lend
+    /// its prefix to the Hysteria2 header. Shared, short and fragmented
+    /// packets use the ordinary encoder.
+    pub fn send_frame(&self, destination: &str, frame: Bytes, offset: usize) -> io::Result<()> {
+        let n = frame
+            .len()
+            .checked_sub(offset)
+            .ok_or_else(|| invalid("invalid payload offset"))?;
+        let (id, mtu) = self.prepare(destination, n)?;
+        match prepend(self.id, id, destination, frame, offset, mtu) {
+            Ok(msg) => self.conn.send_datagram(msg).map_err(io::Error::other),
+            Err(frame) => self.submit(id, mtu, destination, &frame[offset..]),
+        }
+    }
+
+    fn prepare(&self, destination: &str, n: usize) -> io::Result<(u16, usize)> {
         wire::address(destination)?;
-        if data.len() > MAX_PAYLOAD {
+        if n > MAX_PAYLOAD {
             return Err(invalid("UDP payload exceeds limit"));
         }
         let router = self
@@ -288,30 +384,18 @@ impl UdpSession {
         slot.active = Instant::now();
         drop(table);
 
-        let mut header = Vec::new();
-        header.extend_from_slice(&self.id.to_be_bytes());
-        header.extend_from_slice(&self.packet.fetch_add(1, Ordering::Relaxed).to_be_bytes());
-        header.extend_from_slice(&[0, 1]);
-        wire::put_number(destination.len(), &mut header);
-        header.extend_from_slice(destination.as_bytes());
         let mtu = self
             .conn
             .max_datagram_size()
             .ok_or_else(|| invalid("QUIC datagrams unavailable"))?;
-        let part_size = mtu
-            .checked_sub(header.len())
-            .filter(|n| *n != 0)
-            .ok_or_else(|| invalid("destination exceeds path MTU"))?;
-        let parts = data.len().div_ceil(part_size).max(1);
-        header[7] = u8::try_from(parts).map_err(|_| invalid("UDP fragment count exceeds limit"))?;
-        for index in 0..parts {
-            header[6] = index as u8;
-            let mut datagram = header.clone();
-            datagram.extend_from_slice(
-                &data[index * part_size..data.len().min((index + 1) * part_size)],
-            );
+        let id = self.packet.fetch_add(1, Ordering::Relaxed);
+        Ok((id, mtu))
+    }
+
+    fn submit(&self, id: u16, mtu: usize, destination: &str, data: &[u8]) -> io::Result<()> {
+        for datagram in datagrams(self.id, id, destination, data, mtu)? {
             self.conn
-                .send_datagram(Bytes::from(datagram))
+                .send_datagram(datagram)
                 .map_err(io::Error::other)?;
         }
         Ok(())
@@ -395,6 +479,75 @@ mod tests {
     }
 
     #[test]
+    fn in_place_header_matches_encoder_and_never_reuses_shared_packets() {
+        for len in [5, 17, 63, 64, 200, 2048] {
+            let address = "a".repeat(len - 3) + ":53";
+            let header = header_size(&address);
+            for size in [0, 1, 160, 1199, 1472] {
+                let payload: Vec<u8> = (0..size).map(|i| (i * 191) as u8).collect();
+                for offset in [header, header + 1, header + 45] {
+                    let mut data = vec![0x5a; offset + size];
+                    data[offset..].copy_from_slice(&payload);
+                    let frame = Bytes::from(data);
+                    let shared = frame.clone();
+                    let before = frame[offset..].as_ptr();
+                    let mtu = (header + size).max(header + 1);
+                    let frame = prepend(95, 0xfffd, &address, frame, offset, mtu).unwrap_err();
+                    assert_eq!(frame, shared);
+                    drop(shared);
+                    let frame = prepend(95, 0xfffd, &address, frame, offset, mtu - 1).unwrap_err();
+                    let frame = prepend(95, 0xfffd, &address, frame, header - 1, mtu).unwrap_err();
+                    let result = prepend(95, 0xfffd, &address, frame, offset, mtu).unwrap();
+                    assert_eq!(result[header..].as_ptr(), before);
+                    let expected = datagrams(95, 0xfffd, &address, &payload, mtu)
+                        .unwrap()
+                        .next()
+                        .unwrap();
+                    assert_eq!(result, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn encoded_datagrams_round_trip_across_length_and_mtu_boundaries() {
+        let payload = (0..MAX_PAYLOAD)
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        for address_len in [15, 63, 64, 65, 254] {
+            let address = format!("{}:53", "a".repeat(address_len - 3));
+            let header = 8 + address_len + usize::from(address_len >= 64) + 1;
+            let mtu = 1220;
+            let usable = mtu - header;
+            for size in [0, 1, 160, usable, usable + 1, MAX_PAYLOAD] {
+                let mut reassembled = Vec::new();
+                let parts = datagrams(17, u16::MAX, &address, &payload[..size], mtu).unwrap();
+                let mut count = 0;
+                for (i, packet) in parts.enumerate() {
+                    assert!(packet.len() <= mtu);
+                    let part = Fragment::parse(packet).unwrap();
+                    assert_eq!((part.session, part.packet), (17, u16::MAX));
+                    assert_eq!(usize::from(part.index), i);
+                    assert_eq!(usize::from(part.count), size.div_ceil(usable).max(1));
+                    assert_eq!(part.address, address);
+                    reassembled.extend_from_slice(&part.data);
+                    count += 1;
+                }
+                assert_eq!(count, size.div_ceil(usable).max(1));
+                assert_eq!(reassembled, payload[..size]);
+            }
+            assert!(datagrams(1, 0, &address, &[0], header).is_err());
+            assert_eq!(
+                datagrams(1, 0, &address, &[0; 255], header + 1)
+                    .unwrap()
+                    .count(),
+                255
+            );
+            assert!(datagrams(1, 0, &address, &[0; 256], header + 1).is_err());
+        }
+    }
+
+    #[test]
     fn rejects_truncated_and_impossible_datagrams() {
         for bytes in [
             &[][..],
@@ -419,21 +572,29 @@ mod tests {
         };
         let large = SMALL_PAYLOAD + 1;
         for _ in 0..LARGE_QUEUE {
-            slot.reserve(large)
+            slot.reserve(large, 16)
                 .unwrap()
                 .send((String::new(), Bytes::from(vec![0; large])));
         }
-        assert!(slot.reserve(large).is_none());
-        for _ in LARGE_QUEUE..RECEIVE_QUEUE {
-            slot.reserve(1)
+        assert!(slot.reserve(large, 16).is_none());
+        for _ in LARGE_QUEUE..NORMAL_QUEUE {
+            slot.reserve(SMALL_PAYLOAD, 16)
                 .unwrap()
-                .send((String::new(), Bytes::from_static(&[0])));
+                .send((String::new(), Bytes::from(vec![0; SMALL_PAYLOAD])));
         }
-        assert!(slot.reserve(1).is_none());
-        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 2);
+        assert!(slot.reserve(BURST_PAYLOAD + 1, 16).is_none());
+        assert!(slot.reserve(1, BURST_PAYLOAD + 1).is_none());
+        for _ in NORMAL_QUEUE..RECEIVE_QUEUE {
+            slot.reserve(BURST_PAYLOAD, 16)
+                .unwrap()
+                .send((String::new(), Bytes::from_static(&[0; BURST_PAYLOAD])));
+        }
+        assert!(slot.reserve(1, 16).is_none());
+        assert_eq!(receiver.len(), RECEIVE_QUEUE);
+        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 4);
         receiver.close();
-        assert!(slot.reserve(1).is_none());
-        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 2);
+        assert!(slot.reserve(1, 16).is_none());
+        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 4);
     }
 
     #[test]

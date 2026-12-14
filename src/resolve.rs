@@ -222,6 +222,15 @@ pub(crate) async fn dial_proxy(
     out: &Outbound,
     target: &Target,
 ) -> io::Result<Stream> {
+    dial_proxy_with(ctx, out, target, false).await
+}
+
+pub(crate) async fn dial_proxy_with(
+    ctx: &Context,
+    out: &Outbound,
+    target: &Target,
+    allow_fast_open: bool,
+) -> io::Result<Stream> {
     match out.kind.as_str() {
         "socks" => {
             let s = ctx.endpoint_tcp(out).await?;
@@ -230,7 +239,11 @@ pub(crate) async fn dial_proxy(
             ))
         }
         "vless" => out.dial_vless(ctx, target, vless::Command::Tcp).await,
-        "hysteria2" => Ok(Box::new(ctx.snapshot.hy_tcp(ctx, out, target).await?)),
+        "hysteria2" => Ok(Box::new(
+            ctx.snapshot
+                .hy_tcp(ctx, out, target, allow_fast_open && out.fast_open)
+                .await?,
+        )),
         _ => Err(invalid("unsupported TCP outbound")),
     }
 }

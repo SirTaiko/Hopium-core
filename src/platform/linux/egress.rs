@@ -13,7 +13,11 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd},
 };
 
-pub(super) fn path(ip: IpAddr, mark: u32) -> io::Result<crate::platform::NetworkPath> {
+pub(super) fn path(
+    ip: IpAddr,
+    mark: u32,
+    nonblocking: bool,
+) -> io::Result<crate::platform::NetworkPath> {
     let mut route = RouteMessage::default();
     route.header.address_family = if ip.is_ipv4() {
         AddressFamily::Inet
@@ -36,12 +40,17 @@ pub(super) fn path(ip: IpAddr, mark: u32) -> io::Result<crate::platform::Network
     let mut socket = Socket::new(NETLINK_ROUTE)?;
     socket.bind_auto()?;
     socket.connect(&SocketAddr::new(0, 0))?;
-    // Socket owns this fd throughout the borrow. Bound the synchronous kernel lookup.
-    let fd = unsafe { BorrowedFd::borrow_raw(socket.as_raw_fd()) };
-    socket2::SockRef::from(&fd).set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
-    socket.send(&packet, 0)?;
+    let flags = if nonblocking {
+        libc::MSG_DONTWAIT
+    } else {
+        // Socket owns this fd throughout the borrow. Bound the synchronous kernel lookup.
+        let fd = unsafe { BorrowedFd::borrow_raw(socket.as_raw_fd()) };
+        socket2::SockRef::from(&fd).set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        0
+    };
+    socket.send(&packet, flags)?;
     let mut bytes = Vec::with_capacity(16 * 1024);
-    let (_, sender) = socket.recv_from(&mut bytes, 0)?;
+    let (_, sender) = socket.recv_from(&mut bytes, flags)?;
     let reply = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&bytes)
         .map_err(|_| io::Error::other("invalid routing response"))?;
     if sender.port_number() != 0 || reply.header.sequence_number != 1 {

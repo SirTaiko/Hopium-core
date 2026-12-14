@@ -6,18 +6,23 @@ use std::{future::Future, time::Duration};
 const SHORT_RTT: Duration = Duration::from_millis(2);
 pub(super) const SINGLE_STREAM_WINDOW: u64 = 2 * 1024 * 1024;
 
-/// Once a path slows down or a second stream overlaps an outstanding
-/// sender, keep the full budget until the connection closes.
+// Avoid keeping 16 MiB of retransmission data for a few parallel LAN
+// transfers. As for a single stream, allow roughly 1 MiB per ms of RTT.
+// Tracking stops on migration to a slower path or on heavy multiplexing.
+const SHARED_WINDOW: u64 = 8 * 1024 * 1024;
+const SHARED_RTT: Duration = Duration::from_millis(8);
+const MAX_TRACKED: usize = 16;
+
 pub(super) enum SendWindow {
     Full,
-    Idle,
-    Writing(BoxFuture<'static, ()>),
+    Single(Option<BoxFuture<'static, ()>>),
+    Shared(Vec<BoxFuture<'static, ()>>),
 }
 
 impl SendWindow {
     pub(super) fn new(adaptive: bool, rtt: Duration) -> Self {
         if adaptive && rtt < SHORT_RTT {
-            Self::Idle
+            Self::Single(None)
         } else {
             Self::Full
         }
@@ -28,37 +33,73 @@ impl SendWindow {
     }
 
     pub(super) fn writing(&self) -> bool {
-        matches!(self, Self::Writing(_))
+        match self {
+            Self::Single(first) => first.is_some(),
+            Self::Shared(writers) => !writers.is_empty(),
+            Self::Full => false,
+        }
     }
 
-    pub(super) fn opened<F: Future + Send + 'static>(&mut self, rtt: Duration, stopped: F) -> bool {
-        if !self.compact() {
-            return false;
+    pub(super) fn limit(&self) -> u64 {
+        match self {
+            Self::Single(_) => SINGLE_STREAM_WINDOW,
+            Self::Shared(_) => SHARED_WINDOW,
+            Self::Full => crate::CONNECTION_SEND_WINDOW,
         }
+    }
+
+    // stopped() waits for FIN and all stream data to be acknowledged or
+    // for the peer to stop receiving. Never block a new stream on an ACK.
+    // Return true only if the caller needs to increase the connection limit.
+    pub(super) fn opened<F: Future + Send + 'static>(&mut self, rtt: Duration, stopped: F) -> bool {
         if self.refresh(rtt) {
             return true;
         }
-        if self.writing() {
-            *self = Self::Full;
-            return true;
+        let stopped = stopped.map(drop);
+        match self {
+            Self::Full => false,
+            Self::Single(first) => {
+                if let Some(previous) = first.take() {
+                    *self = Self::Shared(vec![previous, stopped.boxed()]);
+                    true
+                } else {
+                    *first = Some(stopped.boxed());
+                    false
+                }
+            }
+            Self::Shared(writers) if writers.len() < MAX_TRACKED => {
+                writers.push(stopped.boxed());
+                false
+            }
+            Self::Shared(_) => {
+                *self = Self::Full;
+                true
+            }
         }
-        // stopped() waits for the FIN and stream data to be acknowledged,
-        // or for the peer to stop the sender. Never wait here on the caller.
-        *self = Self::Writing(stopped.map(drop).boxed());
-        false
     }
 
     pub(super) fn refresh(&mut self, rtt: Duration) -> bool {
-        if self.compact() && rtt >= SHORT_RTT {
-            *self = Self::Full;
-            return true;
+        match self {
+            Self::Full => return false,
+            Self::Single(first) if rtt < SHORT_RTT => {
+                if first
+                    .as_mut()
+                    .is_some_and(|f| f.as_mut().now_or_never().is_some())
+                {
+                    *first = None;
+                }
+                return false;
+            }
+            Self::Shared(writers) if rtt < SHARED_RTT => {
+                // Remove completed senders without shrinking the connection
+                // window. The monitor can sleep when no writers remain.
+                writers.retain_mut(|f| f.as_mut().now_or_never().is_none());
+                return false;
+            }
+            _ => {}
         }
-        if let Self::Writing(stopped) = self
-            && stopped.as_mut().now_or_never().is_some()
-        {
-            *self = Self::Idle;
-        }
-        false
+        *self = Self::Full;
+        true
     }
 }
 
@@ -76,7 +117,7 @@ pub(super) async fn drive(closed: impl Future, monitor: impl Future<Output = ()>
 #[cfg(target_os = "linux")]
 mod upload {
     use super::{SINGLE_STREAM_WINDOW, SendWindow};
-    use crate::{CONNECTION_SEND_WINDOW, CongestionControl};
+    use crate::CongestionControl;
     use quinn::{Connection, SendStream};
     use std::{
         sync::{Arc, Mutex},
@@ -111,7 +152,7 @@ mod upload {
             }
             let idle = !window.writing();
             if window.opened(self.conn.rtt(), send.stopped()) {
-                self.conn.set_send_window(CONNECTION_SEND_WINDOW);
+                self.conn.set_send_window(window.limit());
             }
             if idle {
                 self.active.notify_one();
@@ -126,7 +167,7 @@ mod upload {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     let mut window = self.window.lock().unwrap();
                     if window.refresh(self.conn.rtt()) {
-                        self.conn.set_send_window(CONNECTION_SEND_WINDOW);
+                        self.conn.set_send_window(window.limit());
                     }
                     if !window.compact() {
                         return;
@@ -149,7 +190,7 @@ mod tests {
     use std::future::{pending, ready};
 
     #[test]
-    fn only_a_single_low_latency_sender_uses_the_compact_window() {
+    fn low_latency_senders_increase_the_budget_only_on_overlap() {
         let local = Duration::from_micros(400);
         assert!(!SendWindow::new(false, local).compact());
         assert!(!SendWindow::new(true, SHORT_RTT).compact());
@@ -166,9 +207,47 @@ mod tests {
         assert!(!parallel.refresh(local));
         assert!(parallel.writing());
         assert!(parallel.opened(local, pending::<()>()));
-        assert!(!parallel.writing());
+        assert_eq!(parallel.limit(), SHARED_WINDOW);
+        assert!(parallel.writing());
         assert!(!parallel.opened(local, pending::<()>()));
-        assert!(!parallel.compact());
+        assert!(parallel.compact());
+    }
+
+    #[tokio::test]
+    async fn shared_budget_waits_for_all_acks_but_never_shrinks() {
+        let local = Duration::from_micros(450);
+        let mut budget = SendWindow::new(true, local);
+        let (ack, done) = tokio::sync::oneshot::channel::<()>();
+        assert!(!budget.opened(local, done));
+        assert_eq!(budget.limit(), SINGLE_STREAM_WINDOW);
+        assert!(budget.opened(local, ready(())));
+        assert_eq!(budget.limit(), SHARED_WINDOW);
+        assert!(!budget.refresh(local));
+        assert!(budget.writing());
+        ack.send(()).unwrap();
+        assert!(!budget.refresh(local));
+        assert!(!budget.writing());
+        assert_eq!(budget.limit(), SHARED_WINDOW);
+        assert!(!budget.opened(local, pending::<()>()));
+        assert!(budget.refresh(SHARED_RTT));
+        assert_eq!(budget.limit(), crate::CONNECTION_SEND_WINDOW);
+        assert!(!budget.writing());
+        assert!(!budget.compact());
+    }
+
+    #[test]
+    fn large_fanout_stops_tracking_writers() {
+        let local = Duration::from_micros(450);
+        let mut budget = SendWindow::new(true, local);
+        for i in 0..MAX_TRACKED {
+            assert_eq!(budget.opened(local, pending::<()>()), i == 1);
+        }
+        assert_eq!(budget.limit(), SHARED_WINDOW);
+        assert!(budget.opened(local, pending::<()>()));
+        assert_eq!(budget.limit(), crate::CONNECTION_SEND_WINDOW);
+        assert!(!budget.writing());
+        assert!(!budget.opened(local, pending::<()>()));
+        assert!(!budget.compact());
     }
 
     #[test]

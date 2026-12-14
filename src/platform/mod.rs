@@ -77,6 +77,17 @@ impl Egress {
         self,
         peers: Vec<SocketAddr>,
     ) -> io::Result<Vec<(SocketAddr, NetworkPath)>> {
+        // The kernel usually answers a single RTM_GETROUTE immediately.
+        // Keep checking the actual path on every acquisition. Fall back to the
+        // bounded blocking lookup if the response is not ready yet.
+        #[cfg(target_os = "linux")]
+        if let [peer] = peers.as_slice() {
+            match os::lookup_path(*peer, self.tun, true) {
+                Ok(path) => return Ok(vec![(*peer, path)]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
+        }
         tokio::task::spawn_blocking(move || {
             let mut paths = Vec::new();
             let mut last = invalid("no reachable QUIC endpoint");
@@ -107,6 +118,15 @@ impl Egress {
     ) -> io::Result<std::net::UdpSocket> {
         let socket = Socket::new(Domain::for_address(peer), Type::DGRAM, Some(Protocol::UDP))?;
         socket.set_nonblocking(true)?;
+        // Only tune the engine's own QUIC socket. Several full GSO trains
+        // can arrive while a busy client is forwarding the previous batch.
+        #[cfg(target_os = "linux")]
+        {
+            const BUFFER: usize = 256 * 1024;
+            if socket.recv_buffer_size().is_ok_and(|size| size < BUFFER) {
+                let _ = socket.set_recv_buffer_size(BUFFER);
+            }
+        }
         if let Some(index) = self.tun {
             os::protect_path(&socket, peer, index, path)?;
         }
@@ -217,7 +237,7 @@ pub(crate) type Routes = os::Routes;
 #[cfg(all(target_os = "linux", feature = "tun"))]
 pub(crate) use linux::redirect::Redirect;
 #[cfg(all(windows, feature = "tun"))]
-pub(crate) use windows::{TcpIngress, flush_dns_cache, rename_interface};
+pub(crate) use windows::{flush_dns_cache, rename_interface};
 
 #[cfg(feature = "tun")]
 pub(super) fn captured_prefixes(inbound: &Inbound) -> io::Result<Vec<IpNet>> {

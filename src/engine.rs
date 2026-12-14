@@ -106,14 +106,22 @@ impl Snapshot {
         ctx: &crate::resolve::Context,
         out: &Outbound,
         target: &Target,
+        fast_open: bool,
     ) -> io::Result<hy::Stream> {
         let pool = &self.clients[&out.tag];
         let client = pool.acquire(ctx, out).await?;
         let destination = target.authority();
-        match client.open_tcp(&destination).await {
+        let open = async |client: &hy::Client| {
+            if fast_open {
+                client.open_tcp_fast(&destination).await
+            } else {
+                client.open_tcp(&destination).await
+            }
+        };
+        match open(&client).await {
             Err(e) if client.is_closed() && e.kind() != io::ErrorKind::ConnectionRefused => {
                 // Opening the stream sends only the destination, never caller payload.
-                pool.acquire(ctx, out).await?.open_tcp(&destination).await
+                open(&pool.acquire(ctx, out).await?).await
             }
             result => result,
         }
@@ -154,9 +162,19 @@ impl Outbound {
         dst: &Target,
         command: vless::Command,
     ) -> io::Result<Stream> {
+        #[cfg(windows)]
+        let started = std::time::Instant::now();
         let stream = ctx.endpoint_tcp(self).await?;
         let user = vless::parse_uuid(&self.uuid)?;
         if self.tls.reality.is_some() {
+            #[cfg(windows)]
+            if ctx.snapshot.cfg.optimisation == Optimisation::Client {
+                vless::reality::tune_send_buffer(
+                    &socket2::SockRef::from(&stream),
+                    command,
+                    started.elapsed(),
+                );
+            }
             Ok(Box::new(
                 vless::reality::connect(
                     stream,
@@ -833,6 +851,16 @@ impl Flow {
         &self,
         setup: impl FnOnce(&TcpStream) -> io::Result<()>,
     ) -> io::Result<Stream> {
+        // A later rejection cannot be used to retry an address after the
+        // application has started sending data. Keep failover synchronous.
+        self.dial_tcp(self.addresses.len() <= 1, setup).await
+    }
+
+    async fn dial_tcp(
+        &self,
+        allow_fast_open: bool,
+        setup: impl FnOnce(&TcpStream) -> io::Result<()>,
+    ) -> io::Result<Stream> {
         let dst = &self.target;
         let Some(out) = self.out() else {
             let (r, w) = tokio::io::duplex(65536);
@@ -858,13 +886,16 @@ impl Flow {
                 setup(&tcp)?;
                 return Ok(Box::new(tcp) as Stream);
             }
+            let proxy = async |target: &Target| {
+                crate::resolve::dial_proxy_with(&self.context, out, target, allow_fast_open).await
+            };
             if self.addresses.is_empty() {
-                return crate::resolve::dial_proxy(&self.context, out, dst).await;
+                return proxy(dst).await;
             }
             let mut last = invalid("no reachable destination address");
             for ip in &self.addresses {
                 let concrete = Target::new(&ip.to_string(), dst.port)?;
-                match crate::resolve::dial_proxy(&self.context, out, &concrete).await {
+                match proxy(&concrete).await {
                     Ok(stream) => return Ok(stream),
                     Err(e) => last = e,
                 }
@@ -888,6 +919,11 @@ impl Flow {
             "hysteria2" => {
                 let local = source.downcast_mut::<Replay<TcpStream>>()?;
                 let quic = (&mut *meter.stream as &mut dyn Any).downcast_mut::<hy::Stream>()?;
+                // Forward short control records immediately on the local TCP
+                // leg, when relaying a SOCKS5 connection.
+                if let Err(error) = local.enable_nodelay() {
+                    return Some(Err(error));
+                }
                 // This path bypasses Meter. Count accepted QUIC writes and
                 // ordered QUIC reads, including the sniffed TCP prefix.
                 let (input, output) = local.split_for_relay();
@@ -1329,7 +1365,6 @@ impl Engine {
         if old.optimisation != new.optimisation
             && old.inbounds.iter().any(|i| {
                 i.kind == "tun"
-                    && i.stack == "system"
                     && self
                         .tuns
                         .get(&i.tag)
@@ -1513,7 +1548,7 @@ impl Engine {
         let flow = self.shared.flow("probe", &dst, "tcp", Some(tag)).await?;
         let start = std::time::Instant::now();
         tokio::select! {_=flow.cancel.cancelled()=>Err(io::Error::other("probe cancelled")),r=timeout(DEADLINE,async {
-            let mut s=flow.open_tcp().await?;s.write_all(request).await?;
+            let mut s=flow.dial_tcp(false, |_| Ok(())).await?;s.write_all(request).await?;
             let mut read=vec![0;expected.len()];s.read_exact(&mut read).await?;
             if read!=expected{return Err(invalid("unexpected probe response"));} Ok(start.elapsed())
         })=>r?}

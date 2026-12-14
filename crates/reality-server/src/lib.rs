@@ -95,18 +95,21 @@ impl Server {
         loop {
             let mut header = [0; 5];
             client.read_exact(&mut header).await?;
-            cover.write_all(&header).await?;
             let n = usize::from(u16::from_be_bytes([header[3], header[4]]));
             if header[0] != 22 || n == 0 || n > 16384 || raw.len() + n + 5 > 65535 {
+                // Fallback forwards the rest of the stream, including any body.
+                cover.write_all(&header).await?;
                 return Ok(Accepted::Fallback(client, cover));
             }
-            let mut payload = vec![0; n];
-            client.read_exact(&mut payload).await?;
-            cover.write_all(&payload).await?;
+            // Write the complete record together. Sending the five-byte header
+            // first could leave the body waiting for a TCP ACK from the cover.
             let offset = raw.len();
             raw.extend_from_slice(&header);
-            raw.extend_from_slice(&payload);
-            msg.extend_from_slice(&payload);
+            let start = raw.len();
+            raw.resize(start + n, 0);
+            client.read_exact(&mut raw[start..]).await?;
+            cover.write_all(&raw[offset..]).await?;
+            msg.extend_from_slice(&raw[start..]);
             let mut record = &raw[offset..];
             while !record.is_empty() {
                 if acceptor.read_tls(&mut record)? == 0 {

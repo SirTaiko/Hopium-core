@@ -1,4 +1,4 @@
-use super::ip::{Ip, base_packet, checksum, transport_sum, u16be, unicast, update_v4_checksum};
+use super::ip::{Ip, base_packet, checksum, transport_sum, u16be, unicast};
 use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
@@ -104,8 +104,8 @@ pub(super) struct Controls {
 impl Controls {
     pub fn new(addresses: &[ipnet::IpNet]) -> Self {
         Self {
-            v4: crate::system_stack::control_peer(addresses, false),
-            v6: crate::system_stack::control_peer(addresses, true),
+            v4: super::control_peer(addresses, false),
+            v6: super::control_peer(addresses, true),
             tokens: 64,
             epoch: Instant::now(),
         }
@@ -163,7 +163,7 @@ impl Controls {
         &mut self,
         b: &[u8],
         ip: Ip,
-        system: Option<&crate::system_stack::System>,
+        tcp: Option<&mut super::tcp::Stack>,
         paths: &std::sync::Mutex<UdpPaths>,
         now: Instant,
     ) -> Option<Vec<u8>> {
@@ -181,10 +181,7 @@ impl Controls {
         }
         let (ty, code) = (body[0], body[1]);
         if (v4 && ty == 8 || !v4 && ty == 128) && code == 0 {
-            if Some(ip.dst) != self.v4
-                && Some(ip.dst) != self.v6
-                && !system.is_some_and(|s| s.local_peer(ip.dst))
-            {
+            if Some(ip.dst) != self.v4 && Some(ip.dst) != self.v6 {
                 return None;
             }
             if !self.permit(now) {
@@ -194,13 +191,10 @@ impl Controls {
             answer[0] = if v4 { 0 } else { 129 };
             return Some(icmp_packet(ip.dst, ip.src, answer));
         }
-        // Only relay packet-too-big/fragmentation-needed and transport errors
-        // carrying a live TCP quote. Redirects and unrelated messages are ignored.
+        // Only act on a validated PTB quoting a live inner flow. The outer
+        // proxy connection has an independent path and sequence space.
         let ptb = matches!((v4, ty, code), (true, 3, 4) | (false, 2, 0));
-        if !(ptb
-            || v4 && matches!((ty, code), (3, 0..=15) | (11, 0..=1))
-            || !v4 && matches!((ty, code), (1, 0..=7) | (3, 0..=1)))
-        {
+        if !ptb {
             return None;
         }
         let quote = &body[8..];
@@ -211,7 +205,7 @@ impl Controls {
         {
             return None;
         }
-        let mtu = if ptb {
+        let mtu = {
             let raw = if v4 {
                 usize::from(u16be(&body[6..8]))
             } else {
@@ -233,83 +227,15 @@ impl Controls {
             if value >= inner.length {
                 return None;
             }
-            Some(value)
-        } else {
-            None
+            value
         };
         if inner.protocol == 17 {
-            if let Some(mtu) = mtu {
-                paths.lock().unwrap().learn(inner, quote, mtu, now);
-            }
-            return None;
+            paths.lock().unwrap().learn(inner, quote, mtu, now);
+        } else if inner.protocol == 6 && inner.fragment.is_none() {
+            tcp?.path_mtu(inner, quote, mtu);
         }
-        if inner.protocol != 6 || inner.fragment.is_some() {
-            return None;
-        }
-        let (src, dst) = inner.ports(quote)?;
-        let (mapped_src, mapped_dst) = system?.translated_quote(src, dst)?;
-        if !self.permit(now) {
-            return None;
-        }
-        // Ignore bytes past the quoted datagram. This implementation does not
-        // relay multipart ICMP extensions through the synthetic translation.
-        let mut out = body[..body
-            .len()
-            .min(8 + inner.length)
-            .min(if v4 { 556 } else { 1240 })]
-            .to_vec();
-        if out.len() < 8 + inner.header + 8 {
-            return None;
-        }
-        let q = &mut out[8..];
-        let h = inner.header;
-        if q.len() >= h + 18 {
-            // Incremental transport checksum update (RFC 1624): the rest of the
-            // original TCP segment need not appear in the ICMP quotation.
-            let mut sum = u32::from(!u16be(&q[h + 16..h + 18]));
-            for (old, new) in [(src, mapped_src), (dst, mapped_dst)] {
-                match (old.ip(), new.ip()) {
-                    (IpAddr::V4(a), IpAddr::V4(b)) => {
-                        sum = replace_words(sum, &a.octets(), &b.octets())
-                    }
-                    (IpAddr::V6(a), IpAddr::V6(b)) => {
-                        sum = replace_words(sum, &a.octets(), &b.octets())
-                    }
-                    _ => return None,
-                }
-                sum = replace_words(sum, &old.port().to_be_bytes(), &new.port().to_be_bytes());
-            }
-            while sum > 0xffff {
-                sum = (sum & 0xffff) + (sum >> 16);
-            }
-            q[h + 16..h + 18].copy_from_slice(&(!(sum as u16)).to_be_bytes());
-        }
-        match (mapped_src.ip(), mapped_dst.ip()) {
-            (IpAddr::V4(s), IpAddr::V4(d)) => {
-                q[12..16].copy_from_slice(&s.octets());
-                q[16..20].copy_from_slice(&d.octets());
-                update_v4_checksum(q);
-            }
-            (IpAddr::V6(s), IpAddr::V6(d)) => {
-                q[8..24].copy_from_slice(&s.octets());
-                q[24..40].copy_from_slice(&d.octets());
-            }
-            _ => return None,
-        }
-        q[h..h + 2].copy_from_slice(&mapped_src.port().to_be_bytes());
-        q[h + 2..h + 4].copy_from_slice(&mapped_dst.port().to_be_bytes());
-        if let Some(value) = mtu {
-            out[4..8].copy_from_slice(&(value as u32).to_be_bytes());
-        }
-        Some(icmp_packet(mapped_dst.ip(), mapped_src.ip(), out))
+        None
     }
-}
-
-fn replace_words(mut sum: u32, before: &[u8], after: &[u8]) -> u32 {
-    for (a, b) in before.chunks_exact(2).zip(after.chunks_exact(2)) {
-        sum += u32::from(!u16be(a)) + u32::from(u16be(b));
-    }
-    sum
 }
 
 fn icmp_packet(src: IpAddr, dst: IpAddr, mut body: Vec<u8>) -> Vec<u8> {

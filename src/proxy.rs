@@ -1,5 +1,5 @@
 #[cfg(feature = "hysteria2-inbound")]
-use crate::datagram::{UDP_FLOW_QUEUE, UdpQueueDrops};
+use crate::datagram::{UDP_BURST_QUEUE, UdpQueueDrops};
 #[cfg(feature = "vless-inbound")]
 use crate::vless;
 use crate::{
@@ -134,8 +134,8 @@ pub(crate) async fn serve(
         }
         #[cfg(feature = "hysteria2-inbound")]
         Accepted::Hy(mvpn_hysteria2::Request::Udp(mut session)) => {
-            let (tx, rx) = mpsc::channel(UDP_FLOW_QUEUE);
-            let (back, mut result) = mpsc::channel::<Packet>(UDP_FLOW_QUEUE);
+            let (tx, rx) = mpsc::channel(UDP_BURST_QUEUE);
+            let (back, mut result) = mpsc::channel::<Packet>(UDP_BURST_QUEUE);
             let io = async {
                 loop {
                     tokio::select! {
@@ -234,13 +234,12 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
             match result {
                 Ok((flow, stream)) => {
                     let local = payload.replay().await?;
-                    // A QUIC read or the next fragment of a Vision handshake
-                    // can otherwise wait for a delayed ACK on the SOCKS socket.
+                    // Consecutive Vision handshake fragments can otherwise
+                    // wait for a delayed ACK on the SOCKS socket.
                     #[cfg(target_os = "linux")]
                     if flow.snapshot.cfg.optimisation == Optimisation::Client
                         && flow.out().is_some_and(|out| {
-                            out.kind == "hysteria2"
-                                || (out.kind == "vless" && out.flow == "xtls-rprx-vision")
+                            out.kind == "vless" && out.flow == "xtls-rprx-vision"
                         })
                     {
                         local.enable_nodelay()?;

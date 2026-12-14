@@ -38,6 +38,10 @@ def captures(family, dns_mode, strategy):
     encoded = json.dumps(config, separators=(",", ":"), sort_keys=True).encode()
     hashes = json.loads((files / "captures.sha256.json").read_bytes())
     assert hashlib.sha256(encoded).hexdigest() == hashes[f"{family}-{dns_mode}-{strategy}"], "capture changed"
+    # Preserve the original capture and its hash. The current native format
+    # no longer selects a TUN stack, so migrate only the copy sent to check.
+    inbound = next(i for i in config["inbounds"] if i["type"] == "tun")
+    assert inbound.pop("stack") == "system"
     return config
 
 
@@ -58,9 +62,9 @@ def variants(cfg, family):
     yield "default", cfg
     native = copy.deepcopy(cfg)
     other = next(i for i in native["inbounds"] if i["type"] == "tun")
-    assert other.pop("stack") == "system"
+    assert "stack" not in other
     other["mtu"] = 1400
-    yield "default-stack-1400", native
+    yield "native-1400", native
     if family == "vless":
         stable = copy.deepcopy(cfg)
         for out in stable["outbounds"]:

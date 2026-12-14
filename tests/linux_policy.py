@@ -27,7 +27,7 @@ def snapshot():
     return [json.loads(command("ip", "-j", family, "rule")) for family in ("-4", "-6")]
 
 
-def test(native, peer, stack_name, file_caps):
+def test(native, peer, file_caps):
     for ns in ("net", "mnt"):
         if os.readlink(f"/proc/self/ns/{ns}") == os.readlink(f"/proc/1/ns/{ns}"):
             raise RuntimeError(f"requires a private {ns} namespace")
@@ -175,7 +175,7 @@ with socketserver.ThreadingTCPServer(("198.51.100.40", 19082), Echo) as server:
         before=snapshot()
         original_dns=command("resolvectl","dns")
         config={"inbounds":[{"type":"tun","tag":"capture","interface_name":"managed0","mtu":1400,"address":"192.0.2.1/30","auto_route":True,
-                              "auto_redirect":True,"strict_route":True,"stack":stack_name,"route_address":"198.51.100.0/24","route_exclude_address":"198.51.100.99/32",
+                              "auto_redirect":True,"strict_route":True,"route_address":"198.51.100.0/24","route_exclude_address":"198.51.100.99/32",
                               "iproute2_table_index":21022,"iproute2_rule_index":9100}],
                 "outbounds":[{"type":"direct","tag":"direct"}],
                 "dns":{"servers":[{"type":"udp","tag":"local-fixture","server":"127.0.0.1","server_port":19553},{"type":"local","tag":"physical"}],
@@ -305,13 +305,12 @@ with socketserver.ThreadingTCPServer(("198.51.100.40", 19082), Echo) as server:
                        text=True, capture_output=True, timeout=10)
             assert p.returncode != 0 and "systemd-resolved belongs to a different network namespace" in p.stderr, p.stderr
             assert command("resolvectl", "dns") == original_dns
-        print(f"Linux {stack_name} policy ({'file caps' if file_caps else 'root'}): managed DNS, "
+        print(f"Linux native policy ({'file caps' if file_caps else 'root'}): managed DNS, "
               "nft toggle, route exclusions, live MTU 1400/1500 and TCP, SIGTERM/SIGKILL and conflict rollback passed")
 
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("native",type=Path);p.add_argument("sing_box",type=Path)
-    p.add_argument("--stack",choices=["smoltcp","system"],default="smoltcp")
     p.add_argument("--file-caps",action="store_true")
-    a=p.parse_args();test(a.native.resolve(),a.sing_box.resolve(),a.stack,a.file_caps)
+    a=p.parse_args();test(a.native.resolve(),a.sing_box.resolve(),a.file_caps)

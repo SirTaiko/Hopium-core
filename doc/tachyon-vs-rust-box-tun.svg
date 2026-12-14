@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="1090" viewBox="0 0 1560 1090" role="img" aria-labelledby="t d">
+<title id="t">Tachyon-core 0.7.6 и rust-box через TUN</title>
+<desc id="d">Linux TUN и Windows Wintun. Медианы трёх запусков по одному и восемь потоков. Все значения приведены также в таблицах отчёта.</desc>
+<rect x="0" y="0" width="1560" height="1090" rx="23" fill="#141416"/>
+<text x="42" y="58" text-anchor="start" font-family="DejaVu Sans" font-size="37" font-weight="700" fill="#61c7ff">Tachyon-core 0.7.6</text>
+<text x="465" y="57" text-anchor="start" font-family="DejaVu Sans" font-size="27" font-weight="400" fill="#a4a8b4">vs</text>
+<text x="531" y="58" text-anchor="start" font-family="DejaVu Sans" font-size="37" font-weight="700" fill="#5be5af">rust-box</text>
+<text x="1518" y="55" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#bfc3cc">TUN   /   MTU 1500   /   13.12.2026</text>
+<text x="42" y="100" text-anchor="start" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#bfc3cc">Скорость в Мбит/с   ·   CPU в с/ГиБ   ·   Пиковая память клиента в МиБ</text>
+<text x="42" y="153" text-anchor="start" font-family="DejaVu Sans" font-size="28" font-weight="700" fill="#f3f4f6">Linux TUN</text>
+<text x="1518" y="153" text-anchor="end" font-family="DejaVu Sans" font-size="19" font-weight="400" fill="#bfc3cc">Две пары клиент–сервер на VM104 и VM107   ·   CPU пары</text>
+<text x="43" y="199" text-anchor="start" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Режим</text>
+<text x="574" y="199" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#61c7ff">Tachyon</text>
+<text x="778" y="199" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#5be5af">rust-box</text>
+<text x="933" y="199" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Δ скорости</text>
+<text x="1243" y="199" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">CPU</text>
+<text x="1495" y="199" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Память</text>
+<rect x="33" y="214" width="1494" height="43" rx="7" fill="#1f2025"/>
+<text x="43" y="243" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS + REALITY + Vision   ↓ ×1</text>
+<text x="574" y="243" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">3 359</text>
+<text x="778" y="243" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">9 641</text>
+<text x="933" y="243" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+187,0%</text>
+<text x="1243" y="243" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">3,20 / 1,28</text>
+<text x="1495" y="243" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">17,4 / 15,9</text>
+<text x="43" y="289" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS + REALITY + Vision   ↑ ×1</text>
+<text x="574" y="289" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">4 932</text>
+<text x="778" y="289" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">6 317</text>
+<text x="933" y="289" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+28,1%</text>
+<text x="1243" y="289" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">2,28 / 1,94</text>
+<text x="1495" y="289" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">20,7 / 15,9</text>
+<rect x="33" y="306" width="1494" height="43" rx="7" fill="#1f2025"/>
+<text x="43" y="335" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS + REALITY + Vision   ↓ ×8</text>
+<text x="574" y="335" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">2 270</text>
+<text x="778" y="335" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">9 906</text>
+<text x="933" y="335" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+336,5%</text>
+<text x="1243" y="335" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">4,44 / 1,32</text>
+<text x="1495" y="335" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">50,5 / 16,4</text>
+<text x="43" y="381" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS + REALITY + Vision   ↑ ×8</text>
+<text x="574" y="381" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">3 725</text>
+<text x="778" y="381" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">5 584</text>
+<text x="933" y="381" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+49,9%</text>
+<text x="1243" y="381" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">2,98 / 2,46</text>
+<text x="1495" y="381" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">42,0 / 17,1</text>
+<rect x="33" y="398" width="1494" height="43" rx="7" fill="#1f2025"/>
+<text x="43" y="427" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2   ↓ ×1</text>
+<text x="574" y="427" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">2 938</text>
+<text x="778" y="427" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">5 535</text>
+<text x="933" y="427" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+88,4%</text>
+<text x="1243" y="427" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">4,38 / 2,84</text>
+<text x="1495" y="427" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">34,9 / 17,0</text>
+<text x="43" y="473" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2   ↑ ×1</text>
+<text x="574" y="473" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">1 753</text>
+<text x="778" y="473" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">2 612</text>
+<text x="933" y="473" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+49,0%</text>
+<text x="1243" y="473" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">6,32 / 4,98</text>
+<text x="1495" y="473" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">40,6 / 18,1</text>
+<rect x="33" y="490" width="1494" height="43" rx="7" fill="#1f2025"/>
+<text x="43" y="519" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2   ↓ ×8</text>
+<text x="574" y="519" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">2 308</text>
+<text x="778" y="519" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">5 398</text>
+<text x="933" y="519" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+133,8%</text>
+<text x="1243" y="519" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">5,44 / 2,94</text>
+<text x="1495" y="519" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">35,2 / 21,5</text>
+<text x="43" y="565" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2   ↑ ×8</text>
+<text x="574" y="565" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">1 646</text>
+<text x="778" y="565" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">2 670</text>
+<text x="933" y="565" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+62,2%</text>
+<text x="1243" y="565" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">6,82 / 5,20</text>
+<text x="1495" y="565" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">73,6 / 24,3</text>
+<rect x="33" y="582" width="1494" height="43" rx="7" fill="#1f2025"/>
+<text x="43" y="611" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2 ↓ 170 мс · 300 Мбит/с</text>
+<text x="574" y="611" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">270</text>
+<text x="778" y="611" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">264</text>
+<text x="933" y="611" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#ffca81">−2,2%</text>
+<text x="1243" y="611" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">6,31 / 5,32</text>
+<text x="1495" y="611" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">35,0 / 26,9</text>
+<text x="43" y="657" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2 ↑ 170 мс · 300 Мбит/с</text>
+<text x="574" y="657" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">254</text>
+<text x="778" y="657" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">253</text>
+<text x="933" y="657" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#ffca81">−0,3%</text>
+<text x="1243" y="657" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">33,07 / 26,04</text>
+<text x="1495" y="657" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">34,4 / 24,7</text>
+<text x="42" y="734" text-anchor="start" font-family="DejaVu Sans" font-size="28" font-weight="700" fill="#f3f4f6">Windows Wintun</text>
+<text x="1518" y="734" text-anchor="end" font-family="DejaVu Sans" font-size="19" font-weight="400" fill="#bfc3cc">Два клиента на VM105, один сервер rust-box на VM107   ·   CPU клиента</text>
+<text x="43" y="780" text-anchor="start" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Режим</text>
+<text x="574" y="780" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#61c7ff">Tachyon</text>
+<text x="778" y="780" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#5be5af">rust-box</text>
+<text x="933" y="780" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Δ скорости</text>
+<text x="1243" y="780" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">CPU</text>
+<text x="1495" y="780" text-anchor="end" font-family="DejaVu Sans" font-size="20" font-weight="700" fill="#bfc3cc">Память</text>
+<rect x="33" y="793" width="1494" height="43" rx="7" fill="#1f2025"/>
+<text x="43" y="822" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS + REALITY + Vision   ↓ ×1</text>
+<text x="574" y="822" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">2 182</text>
+<text x="778" y="822" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">1 916</text>
+<text x="933" y="822" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#ffca81">−12,2%</text>
+<text x="1243" y="822" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">1,56 / 1,88</text>
+<text x="1495" y="822" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">26,2 / 30,9</text>
+<text x="43" y="868" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS + REALITY + Vision   ↑ ×1</text>
+<text x="574" y="868" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">1 651</text>
+<text x="778" y="868" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">1 589</text>
+<text x="933" y="868" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#ffca81">−3,8%</text>
+<text x="1243" y="868" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">4,25 / 4,31</text>
+<text x="1495" y="868" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">63,4 / 30,8</text>
+<rect x="33" y="885" width="1494" height="43" rx="7" fill="#1f2025"/>
+<text x="43" y="914" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">VLESS + REALITY + Vision   ↓ ×8</text>
+<text x="574" y="914" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">1 297</text>
+<text x="778" y="914" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">1 609</text>
+<text x="933" y="914" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+24,0%</text>
+<text x="1243" y="914" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">3,38 / 2,19</text>
+<text x="1495" y="914" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">63,4 / 31,3</text>
+<text x="43" y="960" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2   ↓ ×1 *</text>
+<text x="574" y="960" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">—</text>
+<text x="778" y="960" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">1 857</text>
+<text x="933" y="960" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#ffca81">—</text>
+<text x="1243" y="960" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">— / 3,08</text>
+<text x="1495" y="960" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">— / 41,3</text>
+<rect x="33" y="977" width="1494" height="43" rx="7" fill="#1f2025"/>
+<text x="43" y="1006" text-anchor="start" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">Hysteria2   ↑ ×1</text>
+<text x="574" y="1006" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="400" fill="#f3f4f6">723</text>
+<text x="778" y="1006" text-anchor="end" font-family="DejaVu Sans" font-size="22" font-weight="700" fill="#f3f4f6">774</text>
+<text x="933" y="1006" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="700" fill="#5be5af">+7,1%</text>
+<text x="1243" y="1006" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">10,86 / 10,36</text>
+<text x="1495" y="1006" text-anchor="end" font-family="DejaVu Sans" font-size="21" font-weight="400" fill="#f3f4f6">36,9 / 41,3</text>
+<rect x="42" y="1034" width="1476" height="1" rx="0" fill="#383b44"/>
+<text x="42" y="1069" text-anchor="start" font-family="DejaVu Sans" font-size="20" font-weight="400" fill="#bfc3cc">CPU и память — Tachyon / rust-box. * Тайм-аут iperf3 при скачивании. Число успешных запусков указано в отчёте.</text>
+</svg>

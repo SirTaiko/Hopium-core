@@ -238,6 +238,12 @@ pub(crate) struct Replay<T> {
     inner: T,
     prefix: BytesMut,
 }
+#[cfg(feature = "tun")]
+impl<T> Replay<T> {
+    pub fn into_parts(self) -> (T, BytesMut) {
+        (self.inner, self.prefix)
+    }
+}
 #[cfg(all(
     target_os = "linux",
     any(feature = "vless-inbound", feature = "hysteria2-inbound")
@@ -298,12 +304,27 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Replay<T> {
 /// The capture accompanies the exact datagram through sniff lookahead and replay.
 pub(crate) struct IpQuote {
     #[cfg(feature = "tun")]
-    pub bytes: Vec<u8>,
+    pub bytes: Bytes,
     #[cfg(feature = "tun")]
     pub can_fragment: bool,
 }
 #[cfg(feature = "tun")]
-pub(crate) type Captured = (Bytes, IpQuote);
+pub(crate) struct Captured {
+    pub packet: Bytes,
+    pub offset: usize,
+    pub can_fragment: bool,
+}
+#[cfg(feature = "tun")]
+impl Captured {
+    fn record(self) -> (Bytes, Option<IpQuote>) {
+        let limit = if self.packet[0] >> 4 == 4 { 548 } else { 1232 };
+        let quote = IpQuote {
+            bytes: self.packet.slice(..self.packet.len().min(limit)),
+            can_fragment: self.can_fragment,
+        };
+        (self.packet.slice(self.offset..), Some(quote))
+    }
+}
 enum UdpInput {
     Proxy(mpsc::Receiver<Bytes>),
     #[cfg(feature = "tun")]
@@ -314,7 +335,7 @@ impl UdpInput {
         match self {
             Self::Proxy(rx) => rx.recv().await.map(|p| (p, None)),
             #[cfg(feature = "tun")]
-            Self::Tun(rx) => rx.recv().await.map(|(p, q)| (p, Some(q))),
+            Self::Tun(rx) => rx.recv().await.map(Captured::record),
         }
     }
 }
@@ -347,8 +368,22 @@ impl UdpPackets {
             self.rx.receive().await
         }
     }
+    /// The common proxy path does not need a separate ICMP quote.
+    pub async fn recv_frame(&mut self) -> Option<(Bytes, usize)> {
+        if let Some(packet) = self.prefix.pop_front() {
+            self.quotes.pop_front();
+            return Some((packet, 0));
+        }
+        match &mut self.rx {
+            UdpInput::Proxy(rx) => rx.recv().await.map(|p| (p, 0)),
+            #[cfg(feature = "tun")]
+            UdpInput::Tun(rx) => rx.recv().await.map(|c| (c.packet, c.offset)),
+        }
+    }
     pub async fn recv(&mut self) -> Option<Bytes> {
-        self.recv_record().await.map(|(p, _)| p)
+        let (mut packet, offset) = self.recv_frame().await?;
+        packet.advance(offset);
+        Some(packet)
     }
 }
 #[async_trait::async_trait]
@@ -387,5 +422,59 @@ impl Source for UdpPackets {
             }
         }
         Ok(Found::default())
+    }
+}
+
+#[cfg(all(test, feature = "tun"))]
+mod capture_tests {
+    use super::*;
+    fn frame(v6: bool, id: u8, size: usize) -> Captured {
+        let offset = if v6 { 48 } else { 28 };
+        let mut bytes = vec![id; offset + size];
+        bytes[0] = if v6 { 0x60 } else { 0x45 };
+        Captured {
+            packet: Bytes::from(bytes),
+            offset,
+            can_fragment: !v6,
+        }
+    }
+    #[tokio::test]
+    async fn relay_owns_the_original_frame_without_a_quote_clone() {
+        let (tx, rx) = mpsc::channel(1);
+        let mut relay = UdpPackets::tun(rx);
+        for v6 in [true, false] {
+            for n in [0, 160, 1400] {
+                let packet = frame(v6, 33, n);
+                let ptr = packet.packet.as_ptr();
+                tx.send(packet).await.unwrap();
+                let (data, offset) = relay.recv_frame().await.unwrap();
+                assert_eq!(data.as_ptr(), ptr);
+                assert!(data.is_unique());
+                assert_eq!(&data[offset..], vec![33; n]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn replay_then_direct_keeps_the_correct_icmp_quote() {
+        let (tx, rx) = mpsc::channel(3);
+        let mut relay = UdpPackets::tun(rx);
+        tx.send(frame(false, 0, 3)).await.unwrap();
+        tx.send(frame(true, 7, 1500)).await.unwrap();
+        tx.send(frame(false, 19, 1500)).await.unwrap();
+        relay
+            .sniff(&["dns".into()], Duration::from_secs(1))
+            .await
+            .unwrap();
+        let data = relay.recv().await.unwrap();
+        assert_eq!(&data[..], [0; 3]);
+        for (limit, id) in [(1232, 7), (548, 19)] {
+            let (msg, quote) = relay.recv_record().await.unwrap();
+            let quote = quote.unwrap();
+            assert_eq!(quote.bytes.len(), limit);
+            assert_eq!(quote.bytes[1], id);
+            assert_eq!(quote.can_fragment, id == 19);
+            assert_eq!(&msg[..], vec![id; 1500]);
+        }
     }
 }

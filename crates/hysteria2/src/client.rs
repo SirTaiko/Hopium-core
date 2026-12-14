@@ -332,8 +332,20 @@ impl Client {
     }
 
     pub async fn open_tcp(&self, destination: &str) -> io::Result<Stream> {
+        self.open_stream(destination, false).await
+    }
+
+    /// Send the TCP request on an already authenticated connection and defer
+    /// confirmation to the first read. A write may succeed before the server
+    /// rejects the destination. Never retry caller data on another connection.
+    pub async fn open_tcp_fast(&self, destination: &str) -> io::Result<Stream> {
+        self.open_stream(destination, true).await
+    }
+
+    async fn open_stream(&self, destination: &str, fast_open: bool) -> io::Result<Stream> {
         wire::address(destination)?;
         deadline(async {
+            let expires = tokio::time::Instant::now() + crate::DEADLINE;
             let (mut send, mut recv) = self
                 .lifetime
                 .conn
@@ -350,15 +362,32 @@ impl Client {
             header.extend_from_slice(destination.as_bytes());
             header.push(0);
             send.write_all(&header).await.map_err(io::Error::other)?;
-            let status = recv.read_u8().await?;
-            wire::field(&mut recv, 2048).await?;
-            wire::field(&mut recv, 4096).await?;
-            if status != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::ConnectionRefused,
-                    "Hysteria2 destination rejected",
-                ));
-            }
+            let confirmation = async move {
+                let status = recv.read_u8().await?;
+                wire::field(&mut recv, 2048).await?;
+                wire::field(&mut recv, 4096).await?;
+                if status != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionRefused,
+                        "Hysteria2 destination rejected",
+                    ));
+                }
+                Ok(recv)
+            };
+            let recv = if fast_open {
+                crate::Receive::Opening(Box::pin(async move {
+                    tokio::time::timeout_at(expires, confirmation)
+                        .await
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "Hysteria2 TCP confirmation deadline",
+                            )
+                        })?
+                }))
+            } else {
+                crate::Receive::Ready(confirmation.await?)
+            };
             Ok(Stream {
                 send,
                 recv,

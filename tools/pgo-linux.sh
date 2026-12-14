@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build a role-specific CLI. Run the training workload separately, with your own fixtures.
+# Build the full or role-specific CLI. Run training separately with your own fixtures.
 set -euo pipefail
 umask 077
 
 usage() {
-    echo "Usage: $0 instrument|build client|server [output-directory]" >&2
+    echo "Usage: $0 instrument|build full|client|server [output-directory]" >&2
     exit 2
 }
 
@@ -12,7 +12,11 @@ usage() {
 step=$1
 role=$2
 [[ $step == instrument || $step == build ]] || usage
-[[ $role == client || $role == server ]] || usage
+case "$role" in
+    full) features=() ;;
+    client|server) features=(--no-default-features --features "$role") ;;
+    *) usage ;;
+esac
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 work=$(realpath -m -- "${3:-$root/target/pgo}")
 cd "$root"
@@ -64,7 +68,7 @@ esac
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-"$work/cargo"}"
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$flag"
 cargo build --release --locked --target "$target" -p mvpn-core \
-    --no-default-features --features "$role" --bin mvpn-core
+    "${features[@]}" --bin mvpn-core
 mkdir -p "$output"
 temp=$(mktemp "$output/.mvpn-core-$role.XXXXXX")
 trap 'rm -f -- "$temp"' EXIT

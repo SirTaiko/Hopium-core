@@ -4,7 +4,7 @@ use std::{
     os::fd::AsRawFd,
 };
 use tun_rs::{
-    AsyncDevice, DeviceBuilder, GROTable, VIRTIO_NET_HDR_GSO_TCPV4, VIRTIO_NET_HDR_GSO_TCPV6,
+    AsyncDevice, DeviceBuilder, VIRTIO_NET_HDR_GSO_TCPV4, VIRTIO_NET_HDR_GSO_TCPV6,
     VIRTIO_NET_HDR_LEN, VirtioNetHdr,
 };
 
@@ -13,7 +13,6 @@ const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1;
 const VIRTIO_NET_HDR_GSO_NONE: u8 = 0;
 const VIRTIO_NET_HDR_GSO_ECN: u8 = 0x80;
 
-pub(super) const BATCH_SIZE: usize = 16;
 const HEADER: [u8; VIRTIO_NET_HDR_LEN] = [0; VIRTIO_NET_HDR_LEN];
 
 pub(super) fn open(name: &str) -> io::Result<Option<AsyncDevice>> {
@@ -173,7 +172,7 @@ impl TcpGso {
         // Partial frames already have the new seed from the tuple rewrite.
         if self.partial_start().is_none() {
             let start = usize::from(hdr.csum_start);
-            let seed = crate::system_stack::tcp_seed(packet, start);
+            let seed = super::tcp::seed(packet, start);
             packet[start + 16..start + 18].copy_from_slice(&seed.to_be_bytes());
         }
         hdr.flags = VIRTIO_NET_HDR_F_NEEDS_CSUM;
@@ -206,33 +205,24 @@ async fn write_frame(
     Ok(())
 }
 
-#[derive(Default)]
-pub(super) struct Batch {
-    table: GROTable,
-    packets: [Vec<u8>; BATCH_SIZE],
-    count: usize,
-}
-
-impl Batch {
-    pub fn push(&mut self, packet: &[u8]) {
-        let target = &mut self.packets[self.count];
-        target.clear();
-        target.extend_from_slice(&HEADER);
-        target.extend_from_slice(packet);
-        self.count += 1;
-    }
-
-    pub async fn flush(&mut self, device: &AsyncDevice) -> io::Result<usize> {
-        let count = std::mem::take(&mut self.count);
-        if count == 1 {
-            send(device, &self.packets[0][HEADER.len()..]).await?;
+// Build an aggregate directly from one contiguous range of the TCP send
+// queue. The receiver segments it using the negotiated MSS and checksum seed.
+pub(super) async fn send_tcp(device: &AsyncDevice, packet: &mut [u8], mss: u16) -> io::Result<()> {
+    let v4 = packet[0] >> 4 == 4;
+    let start = if v4 { 20 } else { 40 };
+    let frame = TcpGso(VirtioNetHdr {
+        flags: VIRTIO_NET_HDR_F_NEEDS_CSUM,
+        gso_type: if v4 {
+            VIRTIO_NET_HDR_GSO_TCPV4
         } else {
-            device
-                .send_multiple(&mut self.table, &mut self.packets[..count], HEADER.len())
-                .await?;
-        }
-        Ok(count)
-    }
+            VIRTIO_NET_HDR_GSO_TCPV6
+        },
+        hdr_len: start + 20,
+        gso_size: mss,
+        csum_start: start,
+        csum_offset: 16,
+    });
+    frame.send(device, packet).await
 }
 
 #[cfg(test)]

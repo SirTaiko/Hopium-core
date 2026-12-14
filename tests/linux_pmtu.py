@@ -240,7 +240,15 @@ def test(native, reference, impaired=False):
                     with socket.socket() as sock: return sock.connect_ex(("127.0.0.1", peer_port)) == 0
                 wait(ready)
             else:
-                wait(lambda: "pmtu0" in {n for _, n in socket.if_nameindex()})
+                # The device appears before IFF_UP. Linux refuses to add a
+                # route to a down nexthop even if its name already exists.
+                def tun_ready():
+                    if p.poll() is not None:
+                        raise RuntimeError("native TUN startup failed")
+                    links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"]))
+                    return any(link.get("ifname") == "pmtu0" and "UP" in link.get("flags", ()) for link in links)
+
+                wait(tun_ready)
         cmd([], "ip", "route", "add", V4+"/32", "dev", "pmtu0")
         cmd([], "ip", "-6", "route", "add", V6+"/128", "dev", "pmtu0")
         cmd([], "ip", "route", "add", DIRECT4+"/32", "dev", "pmtu0", "table", "110")

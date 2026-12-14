@@ -164,13 +164,18 @@ impl Controller for Negotiated {
         rtt: &RttEstimator,
     ) {
         self.rtt = rtt.get();
-        self.feedback
-            .get_mut()
-            .unwrap()
-            .sender
-            .rtt(rtt.min().as_nanos().min(u128::from(u64::MAX)) as u64);
+        let sender = &mut self.feedback.get_mut().unwrap().sender;
+        sender.rtt(rtt.min().as_nanos().min(u128::from(u64::MAX)) as u64);
         match self.mode.get() {
-            HANDSHAKE => self.handshake.on_ack(now, sent, bytes, limited, rtt),
+            HANDSHAKE => {
+                // Use the same eligibility as the adaptive upload probe.
+                // No stream data enters the BBR sampler before negotiation.
+                #[cfg(windows)]
+                if self.mode.probe {
+                    sender.configure_upload_history(rtt.min());
+                }
+                self.handshake.on_ack(now, sent, bytes, limited, rtt);
+            }
             0 => {}
             _ => self.slot(now).ack += 1,
         }

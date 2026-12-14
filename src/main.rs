@@ -176,12 +176,10 @@ fn command() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(windows)]
                 runtime.max_io_events_per_tick(64);
             }
-            runtime.enable_all().build()?.block_on(run(
-                document,
-                &files,
-                &directories,
-                no_color,
-            ))?;
+            let work = run(document, &files, &directories, no_color);
+            #[cfg(windows)]
+            let work = mvpn_core::with_windows_upload_timer(work);
+            runtime.enable_all().build()?.block_on(work)?;
         }
         _ => return Err(USAGE.into()),
     }

@@ -618,7 +618,7 @@ async fn direct_relay_handles_partial_writes_sniff_replay_and_simultaneous_half_
     p.send(ACK | FIN, &[0x55; 150]);
     let (remote, mut server) = tokio::io::duplex(7);
     let remote_data: Vec<u8> = (0..1800).map(|i| (i % 247) as u8).collect();
-    let flow = stream.relay(remote, prefix);
+    let flow = stream.relay(Box::new(remote), prefix);
     let server_task = async {
         // Intentionally fill the other direction before reading the prefix.
         server.write_all(&remote_data).await.unwrap();
@@ -756,4 +756,50 @@ fn directional_limits_are_independent_of_receive_window_scaling() {
         let mut rx = Receive::new(0, cfg.scale);
         assert_eq!(usize::from(rx.advertise(&mut b)) << cfg.scale, cfg.rx_limit);
     }
+}
+
+#[test]
+fn quic_upload_preserves_gaps_fin_and_window_after_short_writes() {
+    use std::task::Poll;
+    let mut p = Peer::new(false);
+    let mut receive = Receive::new(0, 0);
+    let budget = Arc::new(AtomicUsize::new(65536));
+    let mut b = Buffers::new(32768, 32768, budget.clone());
+    b.upload = Some(Box::new(upload::Upload::new(budget.clone())));
+    let mut segment = |b: &mut Buffers, r: &mut Receive, seq: u32, flags: u8, data: &[u8]| {
+        p.seq = seq;
+        let pkt = p.packet(flags, data, &[]);
+        let s = Segment::parse(Ip::parse(&pkt, false).unwrap(), &pkt, false).unwrap();
+        assert!(r.acceptable(&s));
+        r.accept(b, &s).unwrap();
+    };
+    assert_eq!(receive.advertise(&mut b), 32768);
+    segment(&mut b, &mut receive, 0, ACK, &[0x42; 1460]);
+    segment(&mut b, &mut receive, 1464, ACK | FIN, b"last");
+    assert_eq!(b.readable, 1460);
+    assert_eq!(b.ring_prefix(), 0);
+    assert_eq!(receive.advertise(&mut b), 32768 - 1460);
+    let result = b.upload.as_mut().unwrap().write(|chunk| {
+        let first = chunk.split_to(1300);
+        assert!(first.iter().all(|v| *v == 0x42));
+        Poll::Ready(Ok(first.len()))
+    });
+    assert!(matches!(result, Poll::Ready(Ok(1300))));
+    b.readable -= 1300;
+    assert_eq!(receive.advertise(&mut b), 32768 - 160);
+    // Filling the hole must not overwrite the already accepted end.
+    segment(&mut b, &mut receive, 1460, ACK, b"nextBAD!");
+    assert_eq!(receive.next, 1469);
+    assert!(b.eof);
+    assert_eq!(b.readable, 168);
+    assert_eq!(b.ring_prefix(), 8);
+    let result = b.upload.as_mut().unwrap().write(|chunk| {
+        assert_eq!(&chunk[..], &[0x42; 160]);
+        Poll::Ready(Ok(std::mem::take(chunk).len()))
+    });
+    assert!(matches!(result, Poll::Ready(Ok(160))));
+    b.readable -= 160;
+    assert_eq!(b.rx.slices(0, b.readable).0, b"nextlast");
+    drop(b);
+    assert_eq!(budget.load(Ordering::Relaxed), 65536);
 }

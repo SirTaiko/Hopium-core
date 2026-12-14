@@ -17,7 +17,7 @@ use tokio::{
     net::TcpStream,
     sync::{Semaphore, SemaphorePermit},
 };
-use xray_proxy::vless::RawRead;
+use xray_transport::RawRead;
 
 const CHUNK: usize = 256 * 1024;
 static RELAYS: Semaphore = Semaphore::const_new(32);

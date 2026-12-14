@@ -303,19 +303,28 @@ async def denied(local_port, sink):
         writer.close()
 
 
-async def traffic(local_port, clear, encrypted, udp, tls_client):
+async def traffic(local_port, clear, encrypted, udp, tls_client, tls12_client):
     # A short first TLS write fits in a single record and can trigger Vision
     # Direct earlier than a multi-record bulk transfer. Exercise both on fresh TCP.
     bulk = bytes(range(251)) * 623
-    for dst, wrapped, data in (
-        (clear, False, bulk),
-        (encrypted, True, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"),
-        (encrypted, True, bulk),
+    for dst, context, data in (
+        (clear, None, bulk),
+        (encrypted, tls_client, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+        (encrypted, tls_client, bulk),
+        (encrypted, tls12_client, bulk),
     ):
         r, w, _ = await socks(local_port, 1, dst)
         try:
-            if wrapped:
-                await w.start_tls(tls_client, server_hostname="localhost")
+            if context:
+                await w.start_tls(context, server_hostname="localhost")
+                version = "TLSv1.2" if context is tls12_client else "TLSv1.3"
+                assert w.get_extra_info("ssl_object").version() == version
+            # Reach the transition to unpadded traffic even on small writes.
+            # A TLS 1.2 connection and plain TCP must retain outer encryption.
+            for i in range(10 if context is not tls_client else 0):
+                w.write(bytes([i]))
+                await w.drain()
+                assert await r.readexactly(1) == bytes([i])
             w.write(data)
             await w.drain()
             assert await r.readexactly(len(data)) == data
@@ -347,6 +356,8 @@ async def run(native, reference, retry_curve="P-384"):
         server_tls.set_alpn_protocols(["h2", "http/1.1"])
         client_tls = ssl.create_default_context(cafile=str(work / "cert"))
         client_tls.minimum_version = client_tls.maximum_version = ssl.TLSVersion.TLSv1_3
+        client_tls12 = ssl.create_default_context(cafile=str(work / "cert"))
+        client_tls12.minimum_version = client_tls12.maximum_version = ssl.TLSVersion.TLSv1_2
         udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(EchoUDP, local_addr=("127.0.0.1", 0))
         try:
             async with contextlib.AsyncExitStack() as stack:
@@ -424,7 +435,8 @@ async def run(native, reference, retry_curve="P-384"):
                                        "route": {"final": "v"}}
                                 idx = len(captures)
                                 async with run_core(exe, cfg, work, local_port), asyncio.timeout(20):
-                                    await traffic(local_port, clear, cover, udp.get_extra_info("sockname")[1], client_tls)
+                                    await traffic(local_port, clear, cover, udp.get_extra_info("sockname")[1],
+                                                  client_tls, client_tls12)
                                     # Open the same destination twice more via the same running client.
                                     for _ in range(2):
                                         r, w, _ = await socks(local_port, 1, clear)
@@ -457,7 +469,7 @@ async def run(native, reference, retry_curve="P-384"):
                                     assert sorted(map(str, exts)) == sorted(map(str, ref[2])), (browser, "extensions", exts, ref[2])
                             if browser == "chrome":
                                 assert len({tuple(c[2]) for c in runs[1]}) > 1, "Chrome extension order is fixed"
-                            print(f"{server.name} server, {browser}: fresh ClientHello on repeated connections, TCP/TLS 1.3/XUDP echo passed")
+                            print(f"{server.name} server, {browser}: fresh ClientHello on repeated connections, TCP/TLS 1.2+1.3/XUDP echo passed")
                         # Bad authentication must never cause a connection to the nominated destination.
                         client = reference if server == native else native
                         for kind in ("short_id", "uuid"):

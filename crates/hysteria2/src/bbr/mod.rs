@@ -197,6 +197,11 @@ impl Sender {
             self.sampler.limited_until = Some(self.sampler.last_sent);
         }
     }
+    #[cfg(windows)]
+    pub fn configure_upload_history(&mut self, min_rtt: std::time::Duration) {
+        self.sampler
+            .configure_upload_history(min_rtt >= std::time::Duration::from_millis(10));
+    }
     pub fn rtt(&mut self, ns: u64) {
         if ns > 0 {
             self.transport_min_rtt = Some(self.transport_min_rtt.map_or(ns, |old| old.min(ns)));

@@ -1,7 +1,9 @@
 //! Byte-stream adapter for the existing proxy relays. The TUN driver owns
 //! sequence numbers and timers. A relay owns an AsyncRead + AsyncWrite stream.
-//! They share exactly one elastic byte queue in each direction.
-use super::wire::Key;
+//! The two directions have independent byte limits. The in-order prefix of
+//! a QUIC upload can be transferred as owned blocks within the receive limit.
+use super::{upload::Upload, wire::Key};
+use crate::meter::Meter;
 use std::{
     io::{self, IoSlice},
     pin::Pin,
@@ -130,7 +132,9 @@ impl Drop for Queue {
 
 pub(super) struct Buffers {
     pub rx: Queue,
-    /// Only this prefix is contiguous. Data beyond it can contain gaps.
+    pub(super) upload: Option<Box<Upload>>,
+    /// Contiguous bytes in upload followed by the contiguous prefix of rx.
+    /// Anything past this point in the ring can contain gaps.
     pub readable: usize,
     pub tx: Queue,
     pub rx_limit: usize,
@@ -148,6 +152,7 @@ impl Buffers {
     pub fn new(rx_limit: usize, tx_limit: usize, budget: Budget) -> Self {
         Self {
             rx: Queue::new(budget.clone()),
+            upload: None,
             tx: Queue::new(budget),
             readable: 0,
             rx_limit,
@@ -163,6 +168,23 @@ impl Buffers {
         }
     }
 
+    pub(super) fn ring_prefix(&self) -> usize {
+        self.readable - self.upload.as_ref().map_or(0, |u| u.len())
+    }
+    pub(super) fn append_rx(&mut self, data: &[u8]) -> io::Result<()> {
+        // A nonempty ring may contain an older prefix or a gap. Never
+        // move subsequent data in front of it.
+        if self.rx.len() == 0
+            && let Some(u) = &mut self.upload
+            && u.push(data)?
+        {
+            return Ok(());
+        }
+        self.rx.reserve(self.rx.len() + data.len())?;
+        self.rx.append(data);
+        Ok(())
+    }
+
     pub fn wake_reader(&mut self) {
         if let Some(w) = self.reader.take() {
             w.wake();
@@ -176,6 +198,7 @@ impl Buffers {
     pub fn fail(&mut self, err: io::ErrorKind) {
         self.error = Some(err);
         self.readable = 0;
+        self.upload = None;
         self.rx.release();
         self.tx.release();
         self.wake_reader();
@@ -205,8 +228,12 @@ impl Stream {
 
     fn consumed(&self, b: &mut Buffers, n: usize) {
         b.rx.discard(n);
+        self.advance(b, n)
+    }
+    fn advance(&self, b: &mut Buffers, n: usize) {
         b.readable -= n;
         if b.eof && b.readable == 0 {
+            b.upload = None;
             b.rx.release();
         }
         if b.notify_at.is_some_and(|target| b.readable <= target) {
@@ -217,10 +244,10 @@ impl Stream {
 
     /// Hand a contiguous prefix to the transport directly. Keep unread bytes
     /// in place on Pending or a short write. Never hold a lock across await.
-    fn upload<T: AsyncWrite + Unpin>(
+    fn upload(
         &self,
         cx: &mut Context<'_>,
-        remote: &mut T,
+        remote: &mut crate::engine::Stream,
         prefix: &mut bytes::BytesMut,
     ) -> Poll<io::Result<usize>> {
         if !prefix.is_empty() {
@@ -245,6 +272,15 @@ impl Stream {
             }
             register(&mut b.reader, cx);
             return Poll::Pending;
+        }
+        if let Some(upload) = &mut b.upload
+            && upload.len() != 0
+        {
+            let send = Meter::quic_writer(remote)
+                .ok_or_else(|| io::Error::other("TUN upload transport changed"))?;
+            let n = std::task::ready!(upload.write(|chunk| send(cx, chunk)))?;
+            self.advance(&mut b, n);
+            return Poll::Ready(Ok(n));
         }
         let (data, _) = b.rx.slices(0, b.readable.min(32768));
         let n = std::task::ready!(Pin::new(remote).poll_write(cx, data))?;
@@ -284,11 +320,15 @@ impl Stream {
 
     /// Duplex relay with independent half-closes. The initial sniff prefix
     /// has already been consumed from rx and must precede all later bytes.
-    pub(in crate::tun) async fn relay<T: AsyncRead + AsyncWrite + Unpin>(
+    pub(in crate::tun) async fn relay(
         self,
-        mut remote: T,
+        mut remote: crate::engine::Stream,
         mut prefix: bytes::BytesMut,
     ) -> io::Result<()> {
+        if Meter::quic_writer(&mut remote).is_some() {
+            let mut b = self.buffers.lock().unwrap();
+            b.upload = Some(Box::new(Upload::new(b.rx.budget.clone())));
+        }
         let mut dirty = false;
         let mut finishing = false;
         let mut upload_done = false;

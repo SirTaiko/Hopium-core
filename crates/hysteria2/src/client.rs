@@ -280,6 +280,8 @@ impl ClientConfig {
         });
         Ok(Client {
             lifetime: Arc::new(Lifetime {
+                #[cfg(windows)]
+                long_upload: crate::windows_timer::eligible(conn.min_rtt(), congestion),
                 conn,
                 _endpoint: endpoint,
                 #[cfg(target_os = "linux")]
@@ -295,6 +297,8 @@ impl ClientConfig {
 }
 
 pub(crate) struct Lifetime {
+    #[cfg(windows)]
+    pub(super) long_upload: bool,
     conn: Connection,
     _endpoint: Endpoint,
     #[cfg(target_os = "linux")]

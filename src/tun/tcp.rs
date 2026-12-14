@@ -6,6 +6,7 @@
 mod receive;
 mod send;
 mod stream;
+mod upload;
 mod wire;
 
 use super::ip::Ip;

@@ -85,8 +85,7 @@ impl Receive {
             let from = (left as i64 - start) as usize;
             let data = &s.data[from..from + (right - left)];
             if left == 0 && self.ranges.is_empty() {
-                b.rx.reserve(b.readable + data.len())?;
-                b.rx.append(data);
+                b.append_rx(data)?;
                 added = data.len();
             } else {
                 added = self.insert(b, left..right, data)?;
@@ -108,7 +107,7 @@ impl Receive {
             self.window = self.window.saturating_sub(1);
             self.ranges.clear();
             self.fin = None;
-            b.rx.truncate(b.readable);
+            b.rx.truncate(b.ring_prefix());
             b.eof = true;
             b.wake_reader();
         }
@@ -121,8 +120,9 @@ impl Receive {
         if first == last && self.ranges.len() == MAX_RANGES && span.start != 0 {
             return Ok(0); // Keep the gap open. The peer must retransmit.
         }
-        let required = b.readable + span.end;
-        let bytes = &mut b.rx.prefix_with_gaps(required)?[b.readable..];
+        let prefix = b.ring_prefix();
+        let required = prefix + span.end;
+        let bytes = &mut b.rx.prefix_with_gaps(required)?[prefix..];
         let mut merged = span.clone();
         let mut cursor = span.start;
         // First arrival wins, even for partially overlapping retransmissions.

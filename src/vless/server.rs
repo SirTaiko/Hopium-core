@@ -1,3 +1,4 @@
+use super::{Command, vision::Vision};
 use mvpn_reality_server::{Accepted, Server, Session};
 use std::{
     io,
@@ -6,12 +7,11 @@ use std::{
     task::{Context, Poll},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
     net::TcpStream,
     sync::mpsc,
     time::timeout,
 };
-use xray_proxy::vless::{DEFAULT_VISION_SEED, VisionStream, VisionStreamIo};
 
 use crate::{
     config::Inbound,
@@ -45,10 +45,12 @@ pub(crate) async fn serve(
     };
     let (user, destination) = timeout(DEADLINE, async {
         let user = super::authenticate(&mut tls, &inbound.vless_users).await?;
-        let n = tls.read_u8().await? as usize;
-        let mut addons = vec![0; n];
+        let mut addons = [0; super::VISION_ADDONS.len()];
+        if tls.read_u8().await? as usize != addons.len() {
+            return Err(super::invalid("unexpected VLESS addons length"));
+        }
         tls.read_exact(&mut addons).await?;
-        if addons != b"\x0a\x10xtls-rprx-vision" {
+        if &addons != super::VISION_ADDONS {
             return Err(super::invalid("expected VLESS Vision flow"));
         }
         let destination = match tls.read_u8().await? {
@@ -56,7 +58,7 @@ pub(crate) async fn serve(
                 let (host, port) = super::read_target(&mut tls).await?;
                 Some(Target::new(&host, port)?)
             }
-            3 => None,
+            super::MUX => None,
             _ => return Err(super::invalid("unsupported VLESS Vision command")),
         };
         Ok::<_, io::Error>((user, destination))
@@ -68,7 +70,7 @@ pub(crate) async fn serve(
         tls.set_nodelay(true)?;
         let mut payload = crate::sniff::TcpSource::new(async {
             super::respond(&mut tls).await?;
-            Ok(VisionStream::new(Carrier(tls), user, DEFAULT_VISION_SEED))
+            Ok(Vision::server(Box::new(Carrier(tls)), user, Command::Tcp))
         });
         let flow = shared
             .flow_with(&inbound.tag, &dst, "tcp", None, peer, &mut payload)
@@ -82,7 +84,7 @@ pub(crate) async fn serve(
     }
     super::respond(&mut tls).await?;
     let (mut r, mut w) =
-        tokio::io::split(VisionStream::new(Carrier(tls), user, DEFAULT_VISION_SEED));
+        tokio::io::split(Vision::server(Box::new(Carrier(tls)), user, Command::Udp));
     // The pinned sing-box XUDP client opens a single session per byte stream.
     // Probe and validate the first frame before exposing a UDP association.
     let first = timeout(UDP_IDLE, read_frame(&mut r, None)).await??;
@@ -105,14 +107,12 @@ pub(crate) async fn serve(
         Ok(())
     };
     let down = async {
+        let mut encoder = super::xudp::Encoder::default();
         while let Some((src, data)) = result.recv().await {
             idle.record_packet();
-            let target = super::reality::target(super::Command::Udp, &src.host, src.port)?;
-            let mut frame = xray_proxy::vless::encode_xudp_keep_packet(Some(&target), &data)
-                .map_err(|_| super::invalid("invalid XUDP reply"))?;
-            frame[2..4].copy_from_slice(&session_id.to_be_bytes());
-            w.write_all(&frame).await?;
-            w.flush().await?;
+            encoder
+                .write(&mut w, session_id, &src.host, src.port, false, &data)
+                .await?;
         }
         Ok(())
     };
@@ -126,12 +126,12 @@ async fn read_frame<S: AsyncRead + Unpin>(
     loop {
         let len = s.read_u16().await? as usize;
         // Fixed mux header, UDP type, port, domain type/length/name, optional eight-byte global ID.
-        if !(4..=273).contains(&len) {
+        if !(4..=super::xudp::MAX_META).contains(&len) {
             return Err(super::invalid("invalid XUDP metadata length"));
         }
-        let mut frame = vec![0; len];
-        s.read_exact(&mut frame).await?;
-        let mut meta = &frame[..];
+        let mut frame = [0; super::xudp::MAX_META];
+        s.read_exact(&mut frame[..len]).await?;
+        let mut meta = &frame[..len];
         let id = meta.read_u16().await?;
         let command = meta.read_u8().await?;
         let flags = meta.read_u8().await?;
@@ -197,22 +197,22 @@ impl AsyncWrite for Carrier {
     }
 }
 #[cfg(target_os = "linux")]
-pub(crate) fn raw_read(stream: &mut dyn crate::engine::IoStream) -> xray_proxy::vless::RawRead<'_> {
-    use xray_proxy::vless::RawRead;
-    let Some(replay) = (stream as &mut dyn std::any::Any)
-        .downcast_mut::<crate::sniff::Replay<VisionStream<Carrier>>>()
+pub(crate) fn raw_read(stream: &mut dyn crate::engine::IoStream) -> xray_transport::RawRead<'_> {
+    use xray_transport::RawRead;
+    let Some(replay) =
+        (stream as &mut dyn std::any::Any).downcast_mut::<crate::sniff::Replay<Vision>>()
     else {
         return RawRead::Never;
     };
     replay
         .drained_mut()
-        .map_or(RawRead::NotYet, VisionStream::raw_read)
+        .map_or(RawRead::NotYet, Vision::raw_read)
 }
 
-impl VisionStreamIo for Carrier {
+impl xray_transport::TransportStream for Carrier {
     #[cfg(target_os = "linux")]
-    fn raw_read_direct(&mut self) -> xray_proxy::vless::RawRead<'_> {
-        use xray_proxy::vless::RawRead;
+    fn raw_read_direct(&mut self) -> xray_transport::RawRead<'_> {
+        use xray_transport::RawRead;
         self.0
             .direct_reader()
             .map_or(RawRead::Never, RawRead::Socket)

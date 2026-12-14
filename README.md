@@ -2,9 +2,11 @@
 
 Нативное сетевое ядро на Rust. Приложение может встроить библиотеку в свой Tokio runtime или запустить самостоятельный CLI. Клиентскую и серверную роль задаёт один JSON с `inbounds`, `outbounds`, `dns` и `route`. Для сборки достаточно этого репозитория.
 
-На Linux и Windows Server 2022 с оригинальным SagerNet sing-box проверены **VLESS + REALITY + Vision** с профилями Chrome 133 и Firefox 148 и **Hysteria2**. Для каждого протокола проверены TCP и UDP, обе роли нового ядра и две версии независимого peer. Версии сравнения — 1.14.6 и 1.15.0-alpha.15. [VLESS](doc/vless.md) · [Hysteria2](doc/hysteria2.md)
+В текущей версии на Linux и Windows 11 с оригинальным SagerNet sing-box 1.15.0-alpha.17 проверены **VLESS + REALITY + Vision** с профилями Chrome 133 и Firefox 148 и **Hysteria2**. Для каждого протокола проверены TCP и UDP, клиентская и серверная роли. Предыдущие проверки на Linux и Windows Server 2022 охватывали sing-box 1.14.6 и 1.15.0-alpha.15. [VLESS](doc/vless.md) · [Hysteria2](doc/hysteria2.md)
 
-[Сравнение с Tachyon-core 0.7.6](doc/tachyon-vs-rust-box.md) · [Скорости и нагрузка в PNG](doc/tachyon-vs-rust-box.png) · [Сборка полного CLI с PGO](doc/build-optimisation.md#как-воспроизвести-на-linux)
+Текущая версия использует собственные [кадры VLESS, Vision и XUDP](doc/vless.md#обработка-кадров). Встроенный TCP-стек передаёт блоки данных в Hysteria2 через `Bytes`. JSON-конфигурация и API запуска приложения сохранены. [Сравнение транспортов и Tachyon-core](doc/transport-comparison.md) · [Проверки и ограничения](doc/transport-issues.md)
+
+[Предыдущее сравнение с Tachyon-core 0.7.6](doc/tachyon-vs-rust-box.md) · [Предыдущие измерения в PNG](doc/tachyon-vs-rust-box.png) · [Сборка полного CLI с PGO](doc/build-optimisation.md#как-воспроизвести-на-linux)
 
 ## Запуск
 
@@ -62,6 +64,8 @@ curl --noproxy '' --proxy socks5h://127.0.0.1:1080 http://127.0.0.1:18080/
 ```
 
 ### Встраивание
+
+На Windows библиотека оставляет разрешение таймера на усмотрение приложения. Для режима Windows CLI при больших отдачах Hysteria2 можно использовать [`with_windows_upload_timer`](doc/hysteria2.md#таймер-при-отдаче-в-windows) на время работы приложения. В JSON дополнительных полей нет.
 
 При использовании checkout или Git submodule добавьте зависимость и укажите локальные пакеты TLS и QUIC в **корневом** Cargo.toml потребителя. Пути ниже отсчитываются от workspace приложения.
 
@@ -167,6 +171,7 @@ python3 tests/hysteria_recovery.py "$MVPN_CORE_BIN" "$SING_BOX_BIN" --loopback
 cargo test --locked -p mvpn-hysteria2 --test sing_box -- --ignored --test-threads=1
 cargo test --locked -p mvpn-core --test dns_sing_box -- --ignored
 sudo unshare --net python3 tests/linux_tun.py "$MVPN_CORE_BIN" "$SING_BOX_BIN"
+sudo unshare --net python3 tests/linux_tun.py "$MVPN_CORE_BIN" "$SING_BOX_BIN" --protocol hysteria2 --mtu 1500 --backpressure
 sudo unshare --net python3 tests/linux_pmtu.py "$MVPN_CORE_BIN" "$SING_BOX_BIN"
 sudo unshare --net python3 tests/linux_pmtu.py "$MVPN_CORE_BIN" "$SING_BOX_BIN" --impaired
 sudo unshare --net python3 tests/hysteria_recovery.py "$MVPN_CORE_BIN" "$SING_BOX_BIN"

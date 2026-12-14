@@ -66,7 +66,6 @@ tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "macro
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = "1"
 xray-routing = { git = "https://github.com/aimalygin/xray-rust", rev = "3d9adae86f922327db5b12ca03f57125a62eab63" }
-xray-proxy = { git = "https://github.com/aimalygin/xray-rust", rev = "3d9adae86f922327db5b12ca03f57125a62eab63" }
 xray-transport = { git = "https://github.com/aimalygin/xray-rust", rev = "3d9adae86f922327db5b12ca03f57125a62eab63" }
 serde_path_to_error = "0.1"
 prost = { version = "0.14", optional = true }

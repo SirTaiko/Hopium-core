@@ -116,7 +116,7 @@ pub(super) async fn drive(closed: impl Future, monitor: impl Future<Output = ()>
 
 #[cfg(target_os = "linux")]
 mod upload {
-    use super::{SINGLE_STREAM_WINDOW, SendWindow};
+    use super::{SHORT_RTT, SINGLE_STREAM_WINDOW, SendWindow};
     use crate::CongestionControl;
     use quinn::{Connection, SendStream};
     use std::{
@@ -125,9 +125,31 @@ mod upload {
     };
     use tokio::sync::Notify;
 
+    // All senders use the same path. Keep a single small send budget
+    // until the RTT or number of streams warrants more. Never shrink
+    // credit already granted to live writers.
+    struct Budget {
+        senders: SendWindow,
+        current: u64,
+    }
+    impl Budget {
+        fn grow(&mut self, rtt: Duration) -> Option<u64> {
+            let next = if self.senders.compact() && rtt < SHORT_RTT {
+                SINGLE_STREAM_WINDOW
+            } else {
+                self.senders.limit()
+            };
+            if next <= self.current {
+                return None;
+            }
+            self.current = next;
+            Some(next)
+        }
+    }
+
     pub(crate) struct Upload {
         conn: Connection,
-        window: Mutex<SendWindow>,
+        window: Mutex<Budget>,
         active: Notify,
     }
 
@@ -140,19 +162,24 @@ mod upload {
             conn.set_send_window(SINGLE_STREAM_WINDOW);
             Some(Arc::new(Self {
                 conn: conn.clone(),
-                window: Mutex::new(window),
+                window: Mutex::new(Budget {
+                    senders: window,
+                    current: SINGLE_STREAM_WINDOW,
+                }),
                 active: Notify::new(),
             }))
         }
 
         pub(crate) fn opened(&self, send: &SendStream) {
             let mut window = self.window.lock().unwrap();
-            if !window.compact() {
+            if !window.senders.compact() {
                 return;
             }
-            let idle = !window.writing();
-            if window.opened(self.conn.rtt(), send.stopped()) {
-                self.conn.set_send_window(window.limit());
+            let idle = !window.senders.writing();
+            let rtt = self.conn.rtt();
+            window.senders.opened(rtt, send.stopped());
+            if let Some(limit) = window.grow(rtt) {
+                self.conn.set_send_window(limit);
             }
             if idle {
                 self.active.notify_one();
@@ -166,18 +193,53 @@ mod upload {
                 loop {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     let mut window = self.window.lock().unwrap();
-                    if window.refresh(self.conn.rtt()) {
-                        self.conn.set_send_window(window.limit());
+                    let rtt = self.conn.rtt();
+                    window.senders.refresh(rtt);
+                    if let Some(limit) = window.grow(rtt) {
+                        self.conn.set_send_window(limit);
                     }
-                    if !window.compact() {
+                    if !window.senders.compact() {
                         return;
                     }
-                    if !window.writing() {
+                    if !window.senders.writing() {
                         break;
                     }
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn short_uploads_share_credit_until_rtt_or_concurrency_requires_more() {
+        use std::future::pending;
+        let short = Duration::from_micros(500);
+        let mut budget = Budget {
+            senders: SendWindow::new(true, short),
+            current: SINGLE_STREAM_WINDOW,
+        };
+        for _ in 0..8 {
+            budget.senders.opened(short, pending::<()>());
+            assert_eq!(budget.grow(short), None);
+        }
+        assert!(budget.senders.writing());
+        budget.senders.refresh(SHORT_RTT);
+        assert_eq!(budget.grow(SHORT_RTT), Some(super::SHARED_WINDOW));
+        assert_eq!(budget.grow(short), None);
+        budget.senders.refresh(super::SHARED_RTT);
+        assert_eq!(
+            budget.grow(super::SHARED_RTT),
+            Some(crate::CONNECTION_SEND_WINDOW)
+        );
+        assert_eq!(budget.grow(short), None);
+        let mut busy = Budget {
+            senders: SendWindow::new(true, short),
+            current: SINGLE_STREAM_WINDOW,
+        };
+        for _ in 0..=super::MAX_TRACKED {
+            busy.senders.opened(short, pending::<()>());
+        }
+        assert_eq!(busy.grow(short), Some(crate::CONNECTION_SEND_WINDOW));
     }
 }
 

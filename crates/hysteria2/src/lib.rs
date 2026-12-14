@@ -10,7 +10,11 @@ mod send_window;
 #[cfg(feature = "server")]
 mod server;
 mod udp;
+#[cfg(any(windows, test))]
+mod windows_timer;
 mod wire;
+#[cfg(windows)]
+pub use windows_timer::with_windows_upload_timer;
 
 pub use bbr::Profile as BbrProfile;
 pub use client::{Client, ClientConfig};
@@ -82,6 +86,32 @@ pub struct Stream {
     _client: Option<Arc<client::Lifetime>>,
 }
 
+impl Stream {
+    #[cfg(windows)]
+    fn uploaded(&self, n: usize) {
+        if self._client.as_ref().is_some_and(|c| c.long_upload) {
+            windows_timer::upload(n);
+        }
+    }
+
+    /// Enqueue an owned prefix for retransmission. On Pending or error the
+    /// chunk is unchanged. On success it contains only the unsent suffix.
+    pub fn poll_write_chunk(
+        &mut self,
+        cx: &mut Context<'_>,
+        chunk: &mut bytes::Bytes,
+    ) -> Poll<io::Result<usize>> {
+        if matches!(self.recv, Receive::Failed) {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
+        let written =
+            std::task::ready!(self.send.poll_write_chunks(cx, std::slice::from_mut(chunk)))?;
+        #[cfg(windows)]
+        self.uploaded(written.bytes);
+        Poll::Ready(Ok(written.bytes))
+    }
+}
+
 // Never expose a TCPResponse or its padding to a caller. The pending
 // acknowledgement lives in the stream so cancelling a read does not restart
 // parsing, and dropping the stream also drops the pending receive half.
@@ -142,7 +172,10 @@ impl AsyncWrite for Stream {
         if matches!(self.recv, Receive::Failed) {
             return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
         }
-        AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf)
+        let n = std::task::ready!(AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf))?;
+        #[cfg(windows)]
+        self.uploaded(n);
+        Poll::Ready(Ok(n))
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

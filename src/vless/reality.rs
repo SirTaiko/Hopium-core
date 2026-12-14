@@ -1,30 +1,18 @@
 //! REALITY authentication is confined to this transport. The caller owns the TCP
 //! socket, so interface binding, DNS selection and connection deadlines stay with the runtime.
-use std::{
-    io,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll},
-};
-
+use super::vision::Vision;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use std::{io, sync::Arc};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
-};
-use xray_proxy::vless::{
-    DEFAULT_VISION_SEED, VisionStream, VisionStreamIo, VlessCommand, VlessRequest,
-    VlessResponseStream, encode_request_header,
 };
 use xray_routing::{Network, Target, TargetAddr};
 use xray_transport::{
-    BoxedTransportStream, RealityClientConfig, RealityRuntimeEngine, RealityTlsEngine,
-    RustlsRealityTlsSessionProvider,
+    RealityClientConfig, RealityRuntimeEngine, RealityTlsEngine, RustlsRealityTlsSessionProvider,
 };
 
 use super::Command;
-mod framing;
-use framing::VisionWrite;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Browser {
@@ -87,8 +75,6 @@ impl Reality {
     }
 }
 
-type ClientVision = VisionStream<VlessResponseStream<Carrier>>;
-
 /// Setting SO_SNDBUF opts this socket out of Winsock's automatic sizing.
 /// Only raise the limit on a very short path. The measured interval includes
 /// address resolution, routing and the TCP handshake. A slow lookup therefore
@@ -119,7 +105,7 @@ pub async fn connect(
     host: &str,
     port: u16,
 ) -> io::Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static> {
-    let dst = target(command, host, port)?;
+    let header = super::vision_request(user, command, host, port)?;
     let server = tcp.peer_addr()?;
     let peer = Target::new(TargetAddr::Ip(server.ip()), server.port(), Network::Tcp);
     let engine = RealityRuntimeEngine::new(Arc::new(RustlsRealityTlsSessionProvider::new()));
@@ -133,53 +119,17 @@ pub async fn connect(
         .complete(tcp)
         .await
         .map_err(|_| io::Error::other("REALITY handshake failed"))?;
-    let header = encode_request_header(&VlessRequest {
-        user_id: uuid::Uuid::from_bytes(*user),
-        command: match command {
-            Command::Tcp => VlessCommand::Tcp,
-            Command::Udp => VlessCommand::Mux,
-        },
-        target: dst,
-        flow: Some("xtls-rprx-vision".to_owned()),
-    })
-    .map_err(|_| super::invalid("invalid VLESS request destination"))?;
     tls.write_all(&header).await?;
     tls.flush().await?;
-    let stream: ClientVision = VisionStream::new(
-        VlessResponseStream::new(Carrier {
-            tls,
-            tx: VisionWrite::new(command),
-        }),
-        *user,
-        DEFAULT_VISION_SEED,
-    );
-    Ok(stream)
+    Ok(Vision::client(tls, *user, command))
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn raw_read(stream: &mut dyn crate::engine::IoStream) -> xray_proxy::vless::RawRead<'_> {
+pub(crate) fn raw_read(stream: &mut dyn crate::engine::IoStream) -> xray_transport::RawRead<'_> {
     let stream = stream as &mut dyn std::any::Any;
     stream
-        .downcast_mut::<ClientVision>()
-        .map_or(xray_proxy::vless::RawRead::Never, ClientVision::raw_read)
-}
-
-pub(super) fn target(command: Command, host: &str, port: u16) -> io::Result<Target> {
-    let addr = match host.parse() {
-        Ok(ip) => TargetAddr::Ip(ip),
-        Err(_) => {
-            super::check_domain(host)?;
-            TargetAddr::Domain(host.to_owned())
-        }
-    };
-    Ok(Target::new(
-        addr,
-        port,
-        match command {
-            Command::Tcp => Network::Tcp,
-            Command::Udp => Network::Udp,
-        },
-    ))
+        .downcast_mut::<Vision>()
+        .map_or(xray_transport::RawRead::Never, Vision::raw_read)
 }
 
 /// First frame for one UDP association. A fresh stream has its own mux session.
@@ -190,15 +140,9 @@ pub async fn write_xudp<S: AsyncWrite + Unpin>(
     packet: &[u8],
     first: bool,
 ) -> io::Result<()> {
-    let dst = target(Command::Udp, host, port)?;
-    let frame = if first {
-        xray_proxy::vless::encode_xudp_new_packet(&dst, packet, [0; 8])
-    } else {
-        xray_proxy::vless::encode_xudp_keep_packet(Some(&dst), packet)
-    }
-    .map_err(|_| super::invalid("invalid VLESS XUDP datagram"))?;
-    stream.write_all(&frame).await?;
-    stream.flush().await
+    super::xudp::Encoder::default()
+        .write(stream, 0, host, port, first, packet)
+        .await
 }
 
 /// Decode one reply from the single XUDP session opened by this client.
@@ -208,12 +152,12 @@ pub async fn read_xudp_from<S: AsyncRead + Unpin>(
     use tokio::io::AsyncReadExt;
     loop {
         let n = stream.read_u16().await? as usize;
-        if !(4..=273).contains(&n) {
+        if !(4..=super::xudp::MAX_META).contains(&n) {
             return Err(super::invalid("invalid XUDP reply metadata length"));
         }
-        let mut frame = vec![0; n];
-        stream.read_exact(&mut frame).await?;
-        let mut meta = &frame[..];
+        let mut frame = [0; super::xudp::MAX_META];
+        stream.read_exact(&mut frame[..n]).await?;
+        let mut meta = &frame[..n];
         if meta.read_u16().await? != 0 {
             return Err(super::invalid("unexpected XUDP reply session"));
         }
@@ -248,84 +192,6 @@ pub async fn read_xudp_from<S: AsyncRead + Unpin>(
 
 pub async fn read_xudp<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u8>> {
     Ok(read_xudp_from(stream).await?.1)
-}
-
-struct Carrier {
-    tls: BoxedTransportStream,
-    tx: VisionWrite,
-}
-
-impl AsyncRead for Carrier {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.tls).poll_read(cx, buf)
-    }
-}
-impl AsyncWrite for Carrier {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        this.tx.poll_write(Pin::new(&mut *this.tls), cx, bytes)
-    }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.tls).poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.tls).poll_shutdown(cx)
-    }
-}
-impl VisionStreamIo for Carrier {
-    #[cfg(target_os = "linux")]
-    fn raw_read_direct(&mut self) -> xray_proxy::vless::RawRead<'_> {
-        self.tls.raw_read_direct()
-    }
-
-    fn release_record_alignment(&mut self) {
-        // Vision calls this hook only after decoding the peer's End command.
-        self.tx.peer_end();
-        self.tls.release_record_alignment()
-    }
-    fn poll_read_direct(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.tls).poll_read_direct(cx, buf)
-    }
-    fn poll_write_direct(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        if self.tx.keep_tls() {
-            Pin::new(&mut *self.tls).poll_write(cx, bytes)
-        } else {
-            Pin::new(&mut *self.tls).poll_write_direct(cx, bytes)
-        }
-    }
-    fn poll_flush_direct(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.tx.keep_tls() {
-            Pin::new(&mut *self.tls).poll_flush(cx)
-        } else {
-            Pin::new(&mut *self.tls).poll_flush_direct(cx)
-        }
-    }
-    fn poll_shutdown_direct(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
-        if self.tx.keep_tls() {
-            Pin::new(&mut *self.tls).poll_shutdown(cx)
-        } else {
-            Pin::new(&mut *self.tls).poll_shutdown_direct(cx)
-        }
-    }
 }
 
 #[cfg(all(test, windows))]

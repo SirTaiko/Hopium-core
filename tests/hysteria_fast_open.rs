@@ -194,11 +194,78 @@ async fn rejection_after_cancelled_read_is_reported_once_and_never_replayed() {
             io::ErrorKind::ConnectionAborted
         );
         assert!(stream.write_all(b"more").await.is_err());
+        let mut block = bytes::Bytes::from_static(b"pending");
+        let error = std::future::poll_fn(|cx| stream.poll_write_chunk(cx, &mut block))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(&block[..], b"pending");
         assert!(
             timeout(Duration::from_millis(50), fixture.server.accept())
                 .await
                 .is_err()
         );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn owned_write_keeps_the_unsent_tail_until_the_peer_reads() {
+    // Exceed the initial per-stream receive window. Do not start the peer
+    // reader until a partial write and a cancelled poll have both occurred.
+    const SIZE: usize = 9 * 1024 * 1024 + 19;
+    timeout(Duration::from_secs(30), async {
+        let fixture = Fixture::new();
+        let client = fixture.client().await;
+        let mut stream = client.open_tcp_fast("127.0.0.1:8080").await.unwrap();
+        let request = fixture.request().await;
+        let mut block = bytes::Bytes::from((0..SIZE).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+        let start = block.as_ptr();
+        let accepted = std::future::poll_fn(|cx| stream.poll_write_chunk(cx, &mut block))
+            .await
+            .unwrap();
+        assert!((1..SIZE).contains(&accepted));
+        assert_eq!(block.len(), SIZE - accepted);
+        assert_eq!(block.as_ptr(), start.wrapping_add(accepted));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(stream.poll_write_chunk(&mut cx, &mut block).is_pending());
+        assert_eq!(block.len(), SIZE - accepted);
+        assert_eq!(block.as_ptr(), start.wrapping_add(accepted));
+        let send = async {
+            while !block.is_empty() {
+                let before = block.len();
+                let n = std::future::poll_fn(|cx| stream.poll_write_chunk(cx, &mut block))
+                    .await
+                    .unwrap();
+                assert!(n > 0);
+                assert_eq!(block.len() + n, before);
+            }
+            stream.shutdown().await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), 42);
+        };
+        let receive = async {
+            let mut peer = request.accept().await.unwrap();
+            let mut packet = vec![0; 32 * 1024];
+            let mut seen = 0;
+            loop {
+                let n = peer.read(&mut packet).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                assert!(
+                    packet[..n]
+                        .iter()
+                        .enumerate()
+                        .all(|(i, b)| *b == ((seen + i) % 251) as u8)
+                );
+                seen += n;
+            }
+            assert_eq!(seen, SIZE);
+            peer.write_u8(42).await.unwrap();
+            peer.shutdown().await.unwrap();
+        };
+        tokio::join!(send, receive);
     })
     .await
     .unwrap();

@@ -34,6 +34,29 @@ pub(crate) struct Meter {
     pub totals: Arc<Counters>,
     pub session: Arc<Counters>,
 }
+#[cfg(feature = "tun")]
+impl Meter {
+    /// The owned path bypasses poll_write. Account only bytes that QUIC
+    /// accepted, including short writes, once per successful call.
+    pub fn quic_writer(
+        stream: &mut Stream,
+    ) -> Option<impl FnOnce(&mut Context<'_>, &mut bytes::Bytes) -> Poll<io::Result<usize>> + '_>
+    {
+        use std::any::Any;
+        let Self {
+            stream,
+            totals,
+            session,
+        } = (&mut **stream as &mut dyn Any).downcast_mut::<Self>()?;
+        let quic = (&mut **stream as &mut dyn Any).downcast_mut::<mvpn_hysteria2::Stream>()?;
+        Some(move |cx: &mut Context<'_>, chunk: &mut bytes::Bytes| {
+            let n = std::task::ready!(quic.poll_write_chunk(cx, chunk))?;
+            totals.sent(n);
+            session.sent(n);
+            Poll::Ready(Ok(n))
+        })
+    }
+}
 impl AsyncRead for Meter {
     fn poll_read(
         mut self: Pin<&mut Self>,

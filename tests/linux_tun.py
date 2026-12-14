@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import secrets
 import signal
 import socket
 import subprocess
@@ -127,7 +128,32 @@ def check_live_mtu(proc, path, config, port, index, initial):
     print("IPv4/IPv6 TCP survived live TUN MTU changes")
 
 
-def test(native, reference, mtu=None, upload_only=False, optimisation=None, backpressure=False):
+def hysteria2_pair(tmp, port):
+    """Keep the per-run trust anchor and credentials inside the netns fixture."""
+    cert, key = tmp / "cert.pem", tmp / "key.pem"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "ec",
+        "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+        "-subj", "/CN=relay.test", "-addext", "subjectAltName=DNS:relay.test",
+        "-addext", "basicConstraints=CA:FALSE",
+        "-out", str(cert), "-keyout", str(key),
+    ], check=True, stderr=subprocess.DEVNULL)
+    password = secrets.token_urlsafe(24)
+    tls = {"enabled": True, "certificate_path": str(cert)}
+    inbound = {
+        "type": "hysteria2", "listen": "127.0.0.1", "listen_port": port,
+        "users": [{"name": "local", "password": password}],
+        "tls": {**tls, "key_path": str(key)},
+    }
+    outbound = {
+        "type": "hysteria2", "tag": "remote", "server": "127.0.0.1", "server_port": port,
+        "password": password, "tls": {**tls, "server_name": "relay.test"},
+    }
+    return inbound, outbound
+
+
+def test(native, reference, mtu=None, upload_only=False, optimisation=None, backpressure=False,
+         protocol="vless"):
     interfaces = {name for _, name in socket.if_nameindex()}
     if interfaces != {"lo"} or os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"):
         raise RuntimeError("requires a fresh network namespace")
@@ -150,6 +176,8 @@ def test(native, reference, mtu=None, upload_only=False, optimisation=None, back
                                 "address": ["192.0.2.1/30"], "auto_route": False}],
                   "outbounds": [{"type": "vless", "tag": "remote", "server": "127.0.0.1", "server_port": reference_port,
                                  "uuid": user, "packet_encoding": ""}]}
+        if protocol == "hysteria2":
+            server["inbounds"][0], config["outbounds"][0] = hysteria2_pair(tmp, reference_port)
         if optimisation:
             config["optimisation"] = optimisation
         config["inbounds"][0]["address"].append("fd00:ab::1/126")
@@ -166,11 +194,21 @@ def test(native, reference, mtu=None, upload_only=False, optimisation=None, back
             config["inbounds"][0]["mtu"] = mtu
         with run(reference, tmp, "server", server), run(native, tmp, "client", config) as (proc, path):
             def peer_ready():
+                if protocol == "hysteria2":
+                    return bool(subprocess.check_output(
+                        ["ss", "-H", "-lun", f"sport = :{reference_port}"], text=True
+                    ).strip())
                 with socket.socket() as check:
                     check.settimeout(.1)
                     return check.connect_ex(("127.0.0.1", reference_port)) == 0
             wait_for(peer_ready)
-            wait_for(lambda: "coretest0" in {n for _, n in socket.if_nameindex()})
+            def tun_ready():
+                if proc.poll() is not None:
+                    raise RuntimeError("native TUN startup failed")
+                links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"]))
+                return any(link.get("ifname") == "coretest0" and "UP" in link.get("flags", ()) for link in links)
+
+            wait_for(tun_ready)
             subprocess.run(["ip", "route", "add", "198.51.100.40/32", "dev", "coretest0"], check=True)
             subprocess.run(["ip","route","add","198.51.100.41/32","dev","coretest0"],check=True)
             subprocess.run(["ip","-6","route","add","2001:db8:2::/64","dev","coretest0"],check=True)
@@ -232,7 +270,7 @@ def test(native, reference, mtu=None, upload_only=False, optimisation=None, back
         listeners = subprocess.check_output(["ss","-H","-ltn"],text=True)
         assert "192.0.2.1%coretest0:" not in listeners and "fd00:ab::1%coretest0" not in listeners
         wait_for(lambda: {n for _, n in socket.if_nameindex()} == {"lo"})
-    print(f"Linux TUN native TCP/UDP echo, interface preserved on reload, cleanup passed")
+    print(f"Linux TUN {protocol} TCP/UDP echo, interface preserved on reload, cleanup passed")
 
 
 if __name__ == "__main__":
@@ -241,7 +279,9 @@ if __name__ == "__main__":
     p.add_argument("sing_box", type=Path)
     p.add_argument("--mtu", type=int, help="Omit to test the sing-box default of 65535")
     p.add_argument("--optimisation", choices=["client", "server"])
+    p.add_argument("--protocol", choices=["vless", "hysteria2"], default="vless")
     p.add_argument("--backpressure", action="store_true", help="Pause the IPv4 and IPv6 TCP readers during a simultaneous echo")
     p.add_argument("--upload-only", action="store_true", help="Check an active one-way UDP flow for 72 seconds")
     a = p.parse_args()
-    test(a.native.resolve(), a.sing_box.resolve(), a.mtu, a.upload_only, a.optimisation, a.backpressure)
+    test(a.native.resolve(), a.sing_box.resolve(), a.mtu, a.upload_only, a.optimisation, a.backpressure,
+         a.protocol)

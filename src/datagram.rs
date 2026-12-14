@@ -306,10 +306,13 @@ pub(crate) async fn forward(
             let idle = AssociationIdle::new();
             let upload = async {
                 let mut first = true;
+                let mut encoder = vless::xudp::Encoder::default();
                 while let Some(d) = recv.recv().await {
                     idle.record_packet();
                     if xudp {
-                        vless::reality::write_xudp(&mut w, &dst.host, dst.port, &d, first).await?;
+                        encoder
+                            .write(&mut w, 0, &dst.host, dst.port, first, &d)
+                            .await?;
                         first = false;
                     } else {
                         vless::write_packet(&mut w, &d).await?;

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Adapted from apernet/hysteria under MIT. See NOTICE.md.
+#[cfg(windows)]
+#[path = "sampler/history.rs"]
+mod grouped;
 #[cfg_attr(not(target_os = "linux"), path = "sampler/tree.rs")]
 mod history;
 use history::History;
@@ -108,6 +111,14 @@ pub(super) struct Sampler {
 }
 
 impl Sampler {
+    #[cfg(windows)]
+    pub(super) fn configure_upload_history(&mut self, long_path: bool) {
+        // Never replace a live index, even after idle or packet-number gaps.
+        if self.total_sent == 0 {
+            self.packets = History::new(long_path);
+        }
+    }
+
     pub fn sent(
         &mut self,
         now: u64,
@@ -302,5 +313,18 @@ impl Sampler {
         self.heights
             .observe(round, extra, (self.epoch_bytes, elapsed));
         extra
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn active_history_cannot_be_replaced_by_a_new_rtt_sample() {
+    for long in [false, true] {
+        let mut sampler = Sampler::default();
+        sampler.configure_upload_history(long);
+        sampler.sent(1, 0, 9, 1420, false);
+        sampler.configure_upload_history(!long);
+        let sample = sampler.packets.remove(9).expect("pending packet");
+        assert_eq!(sample.sent.bytes, 1420);
     }
 }

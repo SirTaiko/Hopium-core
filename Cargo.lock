@@ -1895,7 +1895,6 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "windows-sys 0.61.2",
- "xray-proxy",
  "xray-routing",
  "xray-transport",
 ]
@@ -1920,6 +1919,7 @@ dependencies = [
  "tokio",
  "tracing",
  "webpki-roots",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

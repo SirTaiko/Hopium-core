@@ -3,6 +3,8 @@
 pub mod reality;
 #[cfg(feature = "vless-inbound")]
 pub(crate) mod server;
+mod vision;
+pub(crate) mod xudp;
 
 use std::{
     io,
@@ -68,17 +70,7 @@ fn check_domain(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
-    mut stream: S,
-    uuid: &[u8; 16],
-    command: Command,
-    host: &str,
-    port: u16,
-) -> io::Result<ClientStream<S>> {
-    let mut header = Vec::with_capacity(278);
-    header.push(0);
-    header.extend_from_slice(uuid);
-    header.extend_from_slice(&[0, command as u8]);
+fn put_target(header: &mut Vec<u8>, host: &str, port: u16) -> io::Result<()> {
     header.extend_from_slice(&port.to_be_bytes());
     match host.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) => {
@@ -95,11 +87,52 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
             header.extend_from_slice(host.as_bytes());
         }
     }
+    Ok(())
+}
+
+// VLESS v0 addons use a protobuf length-delimited string, field 1.
+const VISION_ADDONS: &[u8; 18] = b"\x0a\x10xtls-rprx-vision";
+const MUX: u8 = 3;
+
+fn vision_request(user: &[u8; 16], command: Command, host: &str, port: u16) -> io::Result<Vec<u8>> {
+    let mut request = Vec::with_capacity(64);
+    request.push(0);
+    request.extend_from_slice(user);
+    request.push(VISION_ADDONS.len() as u8);
+    request.extend_from_slice(VISION_ADDONS);
+    match command {
+        Command::Tcp => {
+            request.push(Command::Tcp as u8);
+            put_target(&mut request, host, port)?;
+        }
+        Command::Udp => {
+            // The first XUDP frame carries the destination.
+            if host.parse::<IpAddr>().is_err() {
+                check_domain(host)?;
+            }
+            request.push(MUX);
+        }
+    }
+    Ok(request)
+}
+
+pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    uuid: &[u8; 16],
+    command: Command,
+    host: &str,
+    port: u16,
+) -> io::Result<ClientStream<S>> {
+    let mut header = Vec::with_capacity(278);
+    header.push(0);
+    header.extend_from_slice(uuid);
+    header.extend_from_slice(&[0, command as u8]);
+    put_target(&mut header, host, port)?;
     stream.write_all(&header).await?;
     stream.flush().await?;
     Ok(ClientStream {
         stream,
-        received: 0,
+        response: Response::Version,
     })
 }
 
@@ -107,9 +140,63 @@ pub async fn client<S: AsyncRead + AsyncWrite + Unpin>(
 /// Writes pass through immediately. Reads first consume exactly the two header bytes.
 pub struct ClientStream<S> {
     stream: S,
-    received: usize,
+    response: Response,
 }
 
+/// No read ahead across the VLESS / Vision boundary. Keep partial state
+/// across Pending, including when a caller cancels an in-progress read.
+enum Response {
+    Version,
+    Length,
+    Addons(u8),
+    Done,
+}
+impl Response {
+    fn poll<S: AsyncRead + Unpin + ?Sized>(
+        &mut self,
+        stream: &mut S,
+        cx: &mut Context<'_>,
+        allow_addons: bool,
+    ) -> Poll<io::Result<()>> {
+        while !matches!(self, Self::Done) {
+            let len = match self {
+                Self::Version => 2,
+                Self::Length => 1,
+                Self::Addons(n) => usize::from(*n).min(32),
+                Self::Done => unreachable!(),
+            };
+            let mut data = [0; 32];
+            let mut buf = ReadBuf::new(&mut data[..len]);
+            ready!(Pin::new(&mut *stream).poll_read(cx, &mut buf))?;
+            let input = buf.filled();
+            if input.is_empty() {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete VLESS response",
+                )));
+            }
+            let remaining = match self {
+                Self::Version if input[0] != 0 => {
+                    return Poll::Ready(Err(invalid("unsupported VLESS response version")));
+                }
+                Self::Version if input.len() == 1 => {
+                    *self = Self::Length;
+                    continue;
+                }
+                Self::Version => input[1],
+                Self::Length => input[0],
+                Self::Addons(n) => *n - input.len() as u8,
+                Self::Done => unreachable!(),
+            };
+            *self = match remaining {
+                0 => Self::Done,
+                _ if allow_addons => Self::Addons(remaining),
+                _ => return Poll::Ready(Err(invalid("unsupported VLESS response addons"))),
+            };
+        }
+        Poll::Ready(Ok(()))
+    }
+}
 impl<S: AsyncRead + Unpin> AsyncRead for ClientStream<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -119,21 +206,8 @@ impl<S: AsyncRead + Unpin> AsyncRead for ClientStream<S> {
         if output.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        while self.received < 2 {
-            let mut prefix = [0; 2];
-            let mut buf = ReadBuf::new(&mut prefix[..2 - self.received]);
-            ready!(Pin::new(&mut self.stream).poll_read(cx, &mut buf))?;
-            if buf.filled().is_empty() {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "missing VLESS response header",
-                )));
-            }
-            if buf.filled().iter().any(|b| *b != 0) {
-                return Poll::Ready(Err(invalid("unsupported VLESS response header")));
-            }
-            self.received += buf.filled().len();
-        }
+        let this = self.as_mut().get_mut();
+        ready!(this.response.poll(&mut this.stream, cx, false))?;
         Pin::new(&mut self.stream).poll_read(cx, output)
     }
 }

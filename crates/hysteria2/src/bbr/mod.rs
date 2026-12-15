@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Adapted from apernet/hysteria under MIT. See NOTICE.md.
+mod delay;
 mod sampler;
+use delay::{DelayStep, Recheck};
 use sampler::{Sampler, Window, bytes_for, rate};
 use std::io;
 
@@ -75,6 +77,8 @@ pub(super) struct Sender {
     sampler: Sampler,
     max_bw: Window<()>,
     min_rtt: Option<(u64, u64)>, // minimum RTT, observation time
+    delay_step: Option<DelayStep>,
+    next_delay_probe: u64,
     transport_min_rtt: Option<u64>,
     round: u64,
     round_end: Option<u64>,
@@ -115,6 +119,8 @@ impl Sender {
             sampler: Sampler::default(),
             max_bw: Window::default(),
             min_rtt: None,
+            delay_step: None,
+            next_delay_probe: 0,
             transport_min_rtt: None,
             round: 0,
             round_end: None,
@@ -374,6 +380,7 @@ impl Sender {
             self.probe_round = false;
         }
     }
+
     pub fn event(&mut self, now: u64, prior: u64, acks: &[(u64, u16)], losses: &[(u64, u16)]) {
         let mut round_start = false;
         if let Some(&(last, _)) = acks.last() {
@@ -397,6 +404,19 @@ impl Sender {
         if let Some(limited) = delivery.last_limited {
             self.last_limited = limited;
             self.saw_unlimited |= !limited;
+        }
+        let mut recheck = false;
+        if !losses.is_empty() {
+            self.delay_step = None;
+        } else if let Some(sample) = delivery.min_rtt {
+            match self.changed_delay(now, sample, delivery.last_flight, round_start) {
+                Recheck::Wait => {}
+                Recheck::Drain => recheck = true,
+                Recheck::Restart(rtt) => {
+                    self.restart_path(now, rtt);
+                    return;
+                }
+            }
         }
         if delivery.acked != 0 && (!delivery.bw_limited || delivery.bandwidth > self.max_bw.best())
         {
@@ -441,7 +461,7 @@ impl Sender {
         if self.phase == Phase::Drain && flight <= self.target(1.) {
             self.enter_probe_bw(now);
         }
-        self.update_probe_rtt(now, flight, round_start, expired);
+        self.update_probe_rtt(now, flight, round_start, expired || recheck);
         self.update_rate(delivery.lost);
         if self.phase != Phase::ProbeRtt {
             let mut target = self.target(self.cwnd_gain);

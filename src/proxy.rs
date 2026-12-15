@@ -1,5 +1,3 @@
-#[cfg(feature = "hysteria2-inbound")]
-use crate::datagram::{UDP_BURST_QUEUE, UdpQueueDrops};
 #[cfg(feature = "vless-inbound")]
 use crate::vless;
 use crate::{
@@ -133,24 +131,8 @@ pub(crate) async fn serve(
             }
         }
         #[cfg(feature = "hysteria2-inbound")]
-        Accepted::Hy(mvpn_hysteria2::Request::Udp(mut session)) => {
-            let (tx, rx) = mpsc::channel(UDP_BURST_QUEUE);
-            let (back, mut result) = mpsc::channel::<Packet>(UDP_BURST_QUEUE);
-            let io = async {
-                loop {
-                    tokio::select! {
-                        _=tokio::time::sleep(UDP_IDLE)=>return Ok(()),
-                        got=session.recv_bytes()=>{
-                            let (address, data) = got?;
-                            let len = data.len();
-                            let target = Target::parse(&address)?;
-                            UdpQueueDrops::enqueue(&shared.udp_queue_drops.hy_input, &tx, (target, data), len);
-                        }
-                        resp=result.recv()=>{let Some((a,d))=resp else{return Ok(())};session.send(&a.authority(),&d)?;}
-                    }
-                }
-            };
-            tokio::select! {r=io=>r,_=dispatch(shared,&inbound.tag,None,rx,Replies::DropWhenFull(back))=>Ok(())}
+        Accepted::Hy(mvpn_hysteria2::Request::Udp(session)) => {
+            crate::datagram::dispatch_hysteria(shared, &inbound.tag, session).await
         }
     }
 }
@@ -217,23 +199,40 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
     match cmd {
         1 => {
             let dst = Target::new(&host, port)?;
-            let mut pending = Some(tcp);
+            let mut acknowledged = false;
             let mut payload = crate::sniff::TcpSource::new(async {
-                let mut tcp = pending.take().unwrap();
+                acknowledged = true;
                 reply(&mut tcp, 0, zero).await?;
-                Ok(tcp)
+                Ok(&mut tcp)
             });
+            let route = shared
+                .flow_with(&inbound.tag, &dst, "tcp", None, owner_peer, &mut payload)
+                .await;
+            let prefix = payload.into_prefix();
             let result = async {
-                let flow = shared
-                    .flow_with(&inbound.tag, &dst, "tcp", None, owner_peer, &mut payload)
-                    .await?;
-                let stream = flow.open_tcp().await?;
+                let flow = route?;
+                let stream = if flow.out().is_some_and(|out| out.kind == "hysteria2") {
+                    // A reset while waiting for QUIC stream credit cancels
+                    // the pending open. A FIN only shuts down one direction:
+                    // a server-first protocol can still need the reply.
+                    let mut byte = [0];
+                    tokio::select! {
+                        biased;
+                        Err(reset) = tcp.peek(&mut byte) => return Err(reset),
+                        stream = flow.open_tcp() => stream?,
+                    }
+                } else {
+                    flow.open_tcp().await?
+                };
                 Ok::<_, io::Error>((flow, stream))
             }
             .await;
             match result {
                 Ok((flow, stream)) => {
-                    let local = payload.replay().await?;
+                    if !acknowledged {
+                        reply(&mut tcp, 0, zero).await?;
+                    }
+                    let local = crate::sniff::Replay::new(tcp, prefix);
                     // Consecutive Vision handshake fragments can otherwise
                     // wait for a delayed ACK on the SOCKS socket.
                     #[cfg(target_os = "linux")]
@@ -247,8 +246,7 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
                     flow.relay(local, stream).await
                 }
                 Err(e) => {
-                    drop(payload);
-                    if let Some(mut tcp) = pending {
+                    if !acknowledged {
                         reply(
                             &mut tcp,
                             if e.kind() == io::ErrorKind::PermissionDenied {

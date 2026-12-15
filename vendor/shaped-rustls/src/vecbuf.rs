@@ -1,3 +1,6 @@
+mod received;
+pub(crate) use received::ReceivedPlaintext;
+
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::{cmp, mem};

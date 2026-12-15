@@ -419,3 +419,140 @@ async fn atomic_controls_and_traffic_after_close() {
     .await
     .unwrap();
 }
+
+#[cfg(target_os = "linux")]
+mod plain_vless {
+    use super::*;
+    use mvpn_core::vless;
+
+    const DESTINATION: SocketAddr =
+        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 19080);
+
+    struct Fixture {
+        engine: Engine,
+        peer: TcpListener,
+        user: [u8; 16],
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut random = [0; 16];
+            getrandom::fill(&mut random).unwrap();
+            let id = uuid::Builder::from_random_bytes(random).into_uuid();
+            let config = json!({
+                "inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":0}],
+                "outbounds":[{"type":"vless","tag":"plain","network":"tcp","server":"127.0.0.1",
+                    "server_port":peer.local_addr().unwrap().port(),"uuid":id.to_string()}]
+            });
+            let engine = Engine::start(Config::parse(&config.to_string()).unwrap())
+                .await
+                .unwrap();
+            Self {
+                engine,
+                peer,
+                user: *id.as_bytes(),
+            }
+        }
+
+        async fn pair(&self) -> (TcpStream, TcpStream) {
+            let client = connect(self.engine.listeners()[0].1, DESTINATION)
+                .await
+                .unwrap();
+            let (mut wire, _) = self.peer.accept().await.unwrap();
+            let request = vless::accept(&mut wire, &[self.user]).await.unwrap();
+            assert_eq!(request.command, vless::Command::Tcp);
+            assert_eq!(request.port, DESTINATION.port());
+            (client, wire)
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_and_fin_can_precede_the_fragmented_response() {
+        timeout(Duration::from_secs(12), async {
+            let fixture = Fixture::new().await;
+            let (mut client, mut wire) = fixture.pair().await;
+            let upload: Vec<_> = (0..1_048_607).map(|i| (i % 251) as u8).collect();
+            let download: Vec<_> = (0..2_097_173).map(|i| (i % 239) as u8).collect();
+            let sender = async {
+                client.write_all(&upload).await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut reply = Vec::new();
+                client.read_to_end(&mut reply).await.unwrap();
+                assert!(reply == download);
+            };
+            let receiver = async {
+                let mut data = Vec::new();
+                wire.read_to_end(&mut data).await.unwrap();
+                assert!(data == upload);
+                wire.write_all(&[0]).await.unwrap();
+                tokio::task::yield_now().await;
+                // The length and the start of the payload arrive together.
+                wire.write_all(&[0, download[0], download[1]])
+                    .await
+                    .unwrap();
+                wire.write_all(&download[2..]).await.unwrap();
+                wire.shutdown().await.unwrap();
+            };
+            tokio::join!(sender, receiver);
+            assert_eq!(
+                fixture.engine.transferred_bytes(),
+                (upload.len() as u64, download.len() as u64)
+            );
+            fixture.engine.shutdown().await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_or_truncated_response_cannot_forward_a_prefix_or_payload() {
+        timeout(Duration::from_secs(8), async {
+            let fixture = Fixture::new().await;
+            for response in [&b"\x01\x00payload"[..], b"\x00\x01xpayload", b"\x00", b""] {
+                let (mut client, mut wire) = fixture.pair().await;
+                wire.write_all(response).await.unwrap();
+                wire.shutdown().await.unwrap();
+                let mut buffer = Vec::new();
+                match client.read_to_end(&mut buffer).await {
+                    Ok(n) => assert_eq!(n, 0),
+                    Err(e) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
+                }
+                assert!(buffer.is_empty());
+            }
+            assert_eq!(fixture.engine.transferred_bytes(), (0, 0));
+            fixture.engine.shutdown().await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reverse_half_close_and_pipe_limit_keep_the_same_framing() {
+        timeout(Duration::from_secs(12), async {
+            let fixture = Fixture::new().await;
+            // Keep more than the shared 32 relay permits live at once.
+            let mut peers = Vec::new();
+            for _ in 0..35 {
+                let (mut client, mut wire) = fixture.pair().await;
+                wire.write_all(b"\0\0hello").await.unwrap();
+                wire.shutdown().await.unwrap();
+                let mut reply = Vec::new();
+                client.read_to_end(&mut reply).await.unwrap();
+                assert_eq!(reply, b"hello");
+                peers.push((client, wire));
+            }
+            for (mut client, mut wire) in peers {
+                client.write_all(b"bye").await.unwrap();
+                client.shutdown().await.unwrap();
+                let mut data = Vec::new();
+                wire.read_to_end(&mut data).await.unwrap();
+                assert_eq!(data, b"bye");
+            }
+            assert_eq!(fixture.engine.transferred_bytes(), (35 * 3, 35 * 5));
+            fixture.engine.shutdown().await;
+        })
+        .await
+        .unwrap();
+    }
+}

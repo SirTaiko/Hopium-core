@@ -174,6 +174,54 @@ impl ClientHelloInput {
             None => None,
         };
 
+        // A per-connection optimization for the fixed REALITY client plan.
+        // Leave the provider shared by the caller and all other connections
+        // alone. Do not select algorithms by ID on custom implementations.
+        #[cfg(all(
+            feature = "reality-ring-aes",
+            feature = "std",
+            feature = "ring",
+            feature = "aws_lc_rs",
+            not(feature = "fips"),
+            target_os = "linux",
+            target_arch = "x86_64",
+        ))]
+        let config = if resuming.is_none()
+            && !cx.common.is_quic()
+            && plan
+                .as_ref()
+                .is_some_and(|p| p.fixed_x25519.is_some() && p.finalizer.is_some())
+            && !config.provider.fips()
+            && std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("vaes")
+            && std::is_x86_feature_detected!("vpclmulqdq")
+        {
+            use crate::crypto::{aws_lc_rs, ring::cipher_suite as ring};
+
+            let mut config = config;
+            let provider = Arc::make_mut(&mut Arc::make_mut(&mut config).provider);
+            for suite in &mut provider.cipher_suites {
+                let Some(current) = suite.tls13() else {
+                    continue;
+                };
+                if !aws_lc_rs::DEFAULT_CIPHER_SUITES.iter().any(|entry| {
+                    entry
+                        .tls13()
+                        .is_some_and(|builtin| core::ptr::eq(current, builtin))
+                }) {
+                    continue;
+                }
+                *suite = match suite.suite() {
+                    CipherSuite::TLS13_AES_128_GCM_SHA256 => ring::TLS13_AES_128_GCM_SHA256,
+                    CipherSuite::TLS13_AES_256_GCM_SHA384 => ring::TLS13_AES_256_GCM_SHA384,
+                    _ => continue,
+                };
+            }
+            config
+        } else {
+            config
+        };
+
         let random = plan
             .as_ref()
             .and_then(|plan| plan.random)

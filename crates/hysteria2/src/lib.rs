@@ -5,7 +5,7 @@ mod client;
 mod congestion;
 #[cfg(target_os = "linux")]
 mod relay;
-#[cfg(any(feature = "server", target_os = "linux"))]
+#[cfg(any(feature = "server", target_os = "linux", windows))]
 mod send_window;
 #[cfg(feature = "server")]
 mod server;
@@ -17,10 +17,10 @@ mod wire;
 pub use windows_timer::with_windows_upload_timer;
 
 pub use bbr::Profile as BbrProfile;
-pub use client::{Client, ClientConfig};
+pub use client::{Client, ClientConfig, TcpReservation};
 pub use congestion::CongestionControl;
 #[cfg(feature = "server")]
-pub use server::{Request, Server, ServerConfig, TcpRequest};
+pub use server::{Request, Server, ServerConfig, ServerLimits, TcpRequest};
 pub use udp::UdpSession;
 
 use quinn::{RecvStream, SendStream};
@@ -83,10 +83,19 @@ fn valid_password(value: &str) -> bool {
 pub struct Stream {
     send: SendStream,
     recv: Receive,
-    _client: Option<Arc<client::Lifetime>>,
+    _client: Option<client::TcpLease>,
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    inbound_streams: Option<Arc<()>>,
 }
 
 impl Stream {
+    #[cfg(any(target_os = "linux", windows))]
+    fn writer_waiting(client: Option<&client::Lifetime>, waiting: bool) {
+        if let Some(window) = client.and_then(|c| c.upload.as_ref()) {
+            window.writer_waiting(waiting);
+        }
+    }
+
     #[cfg(windows)]
     fn uploaded(&self, n: usize) {
         if self._client.as_ref().is_some_and(|c| c.long_upload) {
@@ -104,8 +113,10 @@ impl Stream {
         if matches!(self.recv, Receive::Failed) {
             return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
         }
-        let written =
-            std::task::ready!(self.send.poll_write_chunks(cx, std::slice::from_mut(chunk)))?;
+        let poll = self.send.poll_write_chunks(cx, std::slice::from_mut(chunk));
+        #[cfg(any(target_os = "linux", windows))]
+        Self::writer_waiting(self._client.as_deref(), poll.is_pending());
+        let written = std::task::ready!(poll)?;
         #[cfg(windows)]
         self.uploaded(written.bytes);
         Poll::Ready(Ok(written.bytes))
@@ -172,7 +183,10 @@ impl AsyncWrite for Stream {
         if matches!(self.recv, Receive::Failed) {
             return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
         }
-        let n = std::task::ready!(AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf))?;
+        let poll = AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf);
+        #[cfg(any(target_os = "linux", windows))]
+        Self::writer_waiting(self._client.as_deref(), poll.is_pending());
+        let n = std::task::ready!(poll)?;
         #[cfg(windows)]
         self.uploaded(n);
         Poll::Ready(Ok(n))

@@ -6,7 +6,7 @@ use serde_json::json;
 use std::{io, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpStream, UdpSocket},
     time::timeout,
 };
 
@@ -16,19 +16,24 @@ struct Fixture {
     password: String,
 }
 
+fn credentials() -> (String, rcgen::KeyPair, String) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+    let now = rcgen::date_time_ymd(1970, 1, 1) + std::time::UNIX_EPOCH.elapsed().unwrap();
+    params.not_before = now - Duration::from_secs(60);
+    params.not_after = now + Duration::from_secs(600);
+    let cert = params.self_signed(&key).unwrap().pem();
+    let password = getrandom::u64().unwrap().to_string();
+    (cert, key, password)
+}
+
 impl Fixture {
     fn new() -> Self {
         Self::with_server(|config| Server::bind("127.0.0.1:0".parse().unwrap(), config).unwrap())
     }
 
     fn with_server(bind: impl FnOnce(ServerConfig) -> Server) -> Self {
-        let key = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
-        let now = rcgen::date_time_ymd(1970, 1, 1) + std::time::UNIX_EPOCH.elapsed().unwrap();
-        params.not_before = now - Duration::from_secs(60);
-        params.not_after = now + Duration::from_secs(600);
-        let cert = params.self_signed(&key).unwrap().pem();
-        let password = getrandom::u64().unwrap().to_string();
+        let (cert, key, password) = credentials();
         let config =
             ServerConfig::new(&cert, &key.serialize_pem(), vec![password.clone()]).unwrap();
         let server = bind(config);
@@ -237,6 +242,23 @@ async fn owned_write_keeps_the_unsent_tail_until_the_peer_reads() {
         assert!(stream.poll_write_chunk(&mut cx, &mut block).is_pending());
         assert_eq!(block.len(), SIZE - accepted);
         assert_eq!(block.as_ptr(), start.wrapping_add(accepted));
+
+        // The first stream has filled the short-path budget and its
+        // receiver has not started yet. A second request must still be
+        // able to write in both directions. The original tail stays owned.
+        {
+            let mut other = client.open_tcp_fast("127.0.0.1:8080").await.unwrap();
+            let mut peer = fixture.request().await.accept().await.unwrap();
+            other.write_all(b"ping").await.unwrap();
+            let mut bytes = [0; 4];
+            peer.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"ping");
+            peer.write_all(b"pong").await.unwrap();
+            other.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"pong");
+        }
+        assert_eq!(block.len(), SIZE - accepted);
+        assert_eq!(block.as_ptr(), start.wrapping_add(accepted));
         let send = async {
             while !block.is_empty() {
                 let before = block.len();
@@ -379,6 +401,63 @@ async fn parallel_streams_make_progress_across_half_close_and_backpressure() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn udp_replies_follow_the_source_across_ports_and_address_families() {
+    timeout(Duration::from_secs(10), async {
+        let (cert, key, password) = credentials();
+        let config = json!({
+            "inbounds":[{"type":"hysteria2","listen":"127.0.0.1","listen_port":0,
+                "users":[{"password":password}],
+                "tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()}}]
+        });
+        let server = Engine::start(Config::parse(&config.to_string()).unwrap())
+            .await
+            .unwrap();
+        let client = ClientConfig::new(
+            "127.0.0.1".into(),
+            server.listeners()[0].1.port(),
+            "localhost".into(),
+            password,
+            Some(cert),
+        )
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+        let mut session = client.open_udp().unwrap();
+        let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let b = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let c = UdpSocket::bind("[::1]:0").await.unwrap();
+        let mut buf = [0; 8192];
+        // Repeated origins exercise reuse. Alternating sources must never
+        // inherit an older reply's port, including during reassembly.
+        let mut total = 0;
+        for (i, socket) in [&a, &a, &b, &a, &c, &c, &b, &c, &a].into_iter().enumerate() {
+            let origin = socket.local_addr().unwrap().to_string();
+            let bytes = vec![i as u8; [160, 4096, 160][i % 3]];
+            session.send(&origin, &bytes).unwrap();
+            let (len, peer) = socket.recv_from(&mut buf).await.unwrap();
+            assert_eq!(bytes, &buf[..len]);
+            buf[0] ^= 0xff;
+            assert_eq!(socket.send_to(&buf[..len], peer).await.unwrap(), len);
+            if i % 2 == 0 {
+                let (source, reply) = session.recv().await.unwrap();
+                assert_eq!(source, origin);
+                assert_eq!(reply, &buf[..len]);
+            } else {
+                let (source, reply) = session.recv_authority().await.unwrap();
+                assert_eq!(source.as_str(), origin);
+                assert_eq!(reply, &buf[..len]);
+            }
+            total += len as u64;
+        }
+        assert_eq!(server.transferred_bytes(), (total, total));
+        server.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn multiple_udp_sockets_share_one_live_peer_limit() {
@@ -452,4 +531,321 @@ async fn three_backpressured_streams_leave_room_for_another_request() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn udp_burst_budget_follows_new_peers_only() {
+    use mvpn_hysteria2::ServerLimits;
+
+    timeout(Duration::from_secs(8), async {
+        let limits = |udp_burst| ServerLimits {
+            peers: 8,
+            udp_burst,
+        };
+        let (profile, current) = tokio::sync::watch::channel(limits(false));
+        let fixture = Fixture::with_server(|config| {
+            Server::bind_with_limits("127.0.0.1:0".parse().unwrap(), config, move || {
+                *current.borrow()
+            })
+            .unwrap()
+        });
+        let first = fixture.client().await;
+        profile.send(limits(true)).unwrap();
+        let second = fixture.client().await;
+        profile.send(limits(false)).unwrap();
+        let third = fixture.client().await;
+        for (client, expected) in [(&first, 16), (&second, 64), (&third, 16), (&second, 64)] {
+            let mut session = client.open_udp().unwrap();
+            assert_eq!(session.normal_queue_limit(), 16);
+            session.send("127.0.0.1:53", &[7; 1152]).unwrap();
+            let Request::Udp(mut peer) = fixture.server.accept().await.unwrap() else {
+                panic!("expected UDP");
+            };
+            assert_eq!(peer.normal_queue_limit(), expected);
+            let (origin, payload) = peer.recv().await.unwrap();
+            assert_eq!(payload, [7; 1152]);
+            peer.send(&origin, &payload).unwrap();
+            assert_eq!(session.recv().await.unwrap(), (origin, payload));
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pool_reservations_release_on_cancel_and_do_not_retry_rejections() {
+    timeout(Duration::from_secs(8), async {
+        let fixture = Fixture::new();
+        let clients = [fixture.client().await, fixture.client().await];
+        let open = || Client::open_tcp_on_any(&clients, "127.0.0.1:8080", false);
+        {
+            let mut opening = std::pin::pin!(open());
+            let request = tokio::select! {
+                _ = &mut opening => panic!("a normal open must wait for confirmation"),
+                request = fixture.request() => request,
+            };
+            assert_eq!(clients[0].active_tcp_streams(), 1);
+            assert_eq!(clients[1].active_tcp_streams(), 0);
+            drop(request);
+        }
+        assert_eq!(clients[0].active_tcp_streams(), 0);
+        let (result, ()) = tokio::join!(open(), async {
+            fixture.request().await.reject().await.unwrap();
+        });
+        assert_eq!(
+            result.err().unwrap().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
+        assert!(
+            clients
+                .iter()
+                .all(|client| client.active_tcp_streams() == 0)
+        );
+        assert!(
+            timeout(Duration::from_millis(100), fixture.server.accept())
+                .await
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pool_skips_an_exhausted_quic_connection_without_sending_twice() {
+    timeout(Duration::from_secs(10), async {
+        let fixture = Fixture::new();
+        let clients = [fixture.client().await, fixture.client().await];
+        let mut held = Vec::new();
+        // Keep both halves open until the real QUIC peer stops granting new
+        // bidirectional streams. The authentication stream may also count.
+        for _ in 0..70 {
+            let Ok(result) = timeout(
+                Duration::from_millis(150),
+                clients[0].open_tcp_fast("127.0.0.1:8080"),
+            )
+            .await
+            else {
+                break;
+            };
+            held.push((result.unwrap(), fixture.request().await));
+        }
+        assert!(
+            (62..=64).contains(&held.len()),
+            "unexpected credit {}",
+            held.len()
+        );
+        let open = |clients| Client::open_tcp_on_any(clients, "127.0.0.1:8080", true);
+        {
+            let mut blocked = std::pin::pin!(open(&clients[..1]));
+            assert!(futures_util::poll!(&mut blocked).is_pending());
+        }
+        let mut stream = open(&clients).await.unwrap();
+        let mut peer = fixture.request().await.accept().await.unwrap();
+        assert_eq!(clients[0].active_tcp_streams(), held.len());
+        assert_eq!(clients[1].active_tcp_streams(), 1);
+        stream.write_all(b"one").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut data = Vec::new();
+        peer.read_to_end(&mut data).await.unwrap();
+        assert_eq!(data, b"one");
+        peer.write_all(b"reply").await.unwrap();
+        peer.shutdown().await.unwrap();
+        data.clear();
+        stream.read_to_end(&mut data).await.unwrap();
+        assert_eq!(data, b"reply");
+        drop(stream);
+        drop(held);
+        assert!(
+            clients
+                .iter()
+                .all(|client| client.active_tcp_streams() == 0)
+        );
+        assert!(
+            timeout(Duration::from_millis(100), fixture.server.accept())
+                .await
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
+}
+
+async fn check_primary_udp(engine: &Engine, fixture: &Fixture) {
+    let proxy = engine.listeners()[0].1;
+    let mut control = TcpStream::connect(proxy).await.unwrap();
+    control
+        .write_all(&[5, 1, 0, 5, 3, 0, 1, 0, 0, 0, 0, 0, 0])
+        .await
+        .unwrap();
+    let mut reply = [0; 12];
+    control.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply[..6], &[5, 0, 5, 0, 0, 1]);
+    let relay = (proxy.ip(), u16::from_be_bytes([reply[10], reply[11]]));
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let packet = [0, 0, 0, 1, 127, 0, 0, 1, 31, 144, 42];
+    socket.send_to(&packet, relay).await.unwrap();
+    let Request::Udp(mut peer) = fixture.server.accept().await.unwrap() else {
+        panic!("expected UDP on the original connection");
+    };
+    // Only the first peer is given the smaller budget by the fixture.
+    assert_eq!(peer.normal_queue_limit(), 16);
+    let (dst, data) = peer.recv().await.unwrap();
+    assert_eq!(dst, "127.0.0.1:8080");
+    assert_eq!(data, [42]);
+    peer.send(&dst, &data).unwrap();
+    let mut buf = [0; 32];
+    let n = socket.recv(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], &packet);
+    drop(control);
+}
+
+#[tokio::test]
+async fn pool_tracks_tcp_reservations_separately_from_udp_and_client_handles() {
+    let fixture = Fixture::new();
+    let client = fixture.client().await;
+    assert!(client.is_unused());
+    let other = client.clone();
+    assert!(!client.is_unused());
+    drop(other);
+    let udp = client.open_udp().unwrap();
+    assert_eq!(client.active_tcp_streams(), 0);
+    assert!(!client.is_unused());
+    drop(udp);
+    let reservation = Client::reserve_tcp_on_any(std::slice::from_ref(&client))
+        .await
+        .unwrap();
+    assert_eq!(client.active_tcp_streams(), 1);
+    assert!(!client.is_unused());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let result = reservation.open("127.0.0.1:8080", true).await;
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(client.active_tcp_streams(), 0);
+    assert!(client.is_unused());
+}
+
+#[tokio::test]
+async fn pool_preserves_server_first_protocols_after_client_fin() {
+    timeout(Duration::from_secs(8), async {
+        let fixture = Fixture::new();
+        let engine = fixture.proxy("socks", false).await;
+        let mut local = TcpStream::connect(engine.listeners()[0].1).await.unwrap();
+        local
+            .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 144])
+            .await
+            .unwrap();
+        local.shutdown().await.unwrap();
+        let mut peer = fixture.request().await.accept().await.unwrap();
+        peer.write_all(b"greeting").await.unwrap();
+        peer.shutdown().await.unwrap();
+        let mut data = Vec::new();
+        local.read_to_end(&mut data).await.unwrap();
+        assert_eq!(&data[..4], &[5, 0, 5, 0]);
+        assert_eq!(&data[12..], b"greeting");
+        engine.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
+async fn reset_waiting_socks_request(engine: &Engine) {
+    // The setup has already consumed all peer credit. This destination
+    // must not appear at the server after the other streams are released.
+    let mut cancelled = TcpStream::connect(engine.listeners()[0].1).await.unwrap();
+    cancelled
+        .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 145])
+        .await
+        .unwrap();
+    let mut method = [0; 2];
+    cancelled.read_exact(&mut method).await.unwrap();
+    assert_eq!(method, [5, 0]);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    socket2::SockRef::from(&cancelled)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
+    drop(cancelled);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
+    use mvpn_hysteria2::ServerLimits;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    timeout(Duration::from_secs(30), async {
+        for (profile, limit, bandwidth, requests, expected, wait_for_credit) in [
+            ("client", 8, 0, 66, 1, true),
+            ("server", 8, 0, 8, 1, false),
+            ("server", 8, 0, 66, 2, false),
+            ("server", 8, 32, 66, 1, true),
+            ("server", 1, 0, 66, 2, true),
+        ] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let attempts = count.clone();
+            let fixture = Fixture::with_server(|config| {
+                Server::bind_with_limits("127.0.0.1:0".parse().unwrap(), config, move || {
+                    let extra = attempts.fetch_add(1, Ordering::Relaxed) != 0;
+                    ServerLimits { peers: limit, udp_burst: extra }
+                }).unwrap()
+            });
+            let config = json!({
+                "optimisation":profile,
+                "inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":0}],
+                "outbounds":[{"type":"hysteria2","tag":"hy","server":"127.0.0.1",
+                    "server_port":fixture.server.local_addr().unwrap().port(),"password":fixture.password,
+                    "up_mbps":bandwidth,
+                    "tls":{"enabled":true,"server_name":"localhost","certificate":fixture.cert}}]
+            });
+            let engine = Engine::start(Config::parse(&config.to_string()).unwrap()).await.unwrap();
+            let mut active = Vec::new();
+            let mut waited = false;
+            for index in 0..requests {
+                let mut socket = TcpStream::connect(engine.listeners()[0].1).await.unwrap();
+                socket.write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 144]).await.unwrap();
+                let request = if wait_for_credit && index >= 62 && !waited {
+                    match timeout(Duration::from_millis(250), fixture.request()).await {
+                        Ok(req) => req,
+                        Err(_) => {
+                            // A rate cap, a single-session profile or a peer
+                            // refusal must leave the original streams usable.
+                            assert_eq!(count.load(Ordering::Relaxed), expected);
+                            waited = true;
+                            reset_waiting_socks_request(&engine).await;
+                            active.clear();
+                            fixture.request().await
+                        }
+                    }
+                } else {
+                    fixture.request().await
+                };
+                let mut peer = request.accept().await.unwrap();
+                let mut reply = [0; 12];
+                socket.read_exact(&mut reply).await.unwrap();
+                assert_eq!(&reply[..4], &[5, 0, 5, 0]);
+                peer.write_u8(index).await.unwrap();
+                assert_eq!(socket.read_u8().await.unwrap(), index);
+                if index == 0 {
+                    assert_eq!(count.load(Ordering::Relaxed), 1);
+                }
+                active.push((socket, peer));
+            }
+            assert_eq!(waited, wait_for_credit);
+            check_primary_udp(&engine,&fixture).await;
+            if waited {
+                assert!(timeout(Duration::from_millis(100),fixture.server.accept()).await.is_err());
+            }
+            // Even a four-worker runtime should not open spare connections
+            // for ordinary concurrency when the peer still has credit.
+            assert_eq!(count.load(Ordering::Relaxed), expected, "{profile}/{limit}/{bandwidth}");
+            for (index, (mut socket, mut peer)) in active.into_iter().enumerate() {
+                socket.write_u8(index as u8).await.unwrap();
+                assert_eq!(peer.read_u8().await.unwrap(), index as u8);
+            }
+            engine.shutdown().await;
+        }
+    }).await.unwrap();
 }

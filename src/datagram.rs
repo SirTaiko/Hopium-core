@@ -21,13 +21,10 @@ pub(crate) type Packet = (Target, Bytes);
 #[derive(Clone)]
 pub(crate) enum Replies {
     Backpressure(mpsc::Sender<Packet>),
-    #[cfg(any(
-        test,
-        feature = "tun",
-        feature = "vless-inbound",
-        feature = "hysteria2-inbound"
-    ))]
+    #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
     DropWhenFull(mpsc::Sender<Packet>),
+    #[cfg(feature = "hysteria2-inbound")]
+    Hysteria(mpsc::Sender<HyReply>, usize),
     #[cfg(feature = "vless-inbound")]
     Xudp(u16, mpsc::Sender<vless::xudp::Response>),
 }
@@ -53,15 +50,16 @@ impl Replies {
         packet: Packet,
     ) -> Option<impl Future<Output = io::Result<()>> + '_> {
         match self {
-            #[cfg(any(
-                test,
-                feature = "tun",
-                feature = "vless-inbound",
-                feature = "hysteria2-inbound"
-            ))]
+            #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
             Self::DropWhenFull(tx) => {
                 let len = packet.1.len();
                 UdpQueueDrops::enqueue(_drops, tx, packet, len);
+                None
+            }
+            #[cfg(feature = "hysteria2-inbound")]
+            Self::Hysteria(tx, limit) => {
+                let len = packet.1.len();
+                UdpQueueDrops::enqueue_flow(_drops, tx, HyReply::Routed(packet), len, *limit);
                 None
             }
             #[cfg(feature = "vless-inbound")]
@@ -96,7 +94,7 @@ async fn flush_reply<F: Future<Output = io::Result<()>>>(
 // scheduling interval. Only small payloads may use the extra slots.
 #[cfg(any(test, feature = "tun", feature = "hysteria2-inbound"))]
 pub(crate) const UDP_BURST_QUEUE: usize = 256;
-const BURST_PAYLOAD: usize = 256;
+pub(crate) const BURST_PAYLOAD: usize = 256;
 pub(crate) const UDP_FLOW_QUEUE: usize = 16;
 const UDP_LARGE_QUEUE: usize = 4;
 const UDP_SMALL_PAYLOAD: usize = 2048;
@@ -107,7 +105,6 @@ pub(crate) struct UdpQueueDrops {
     pub to_flow: AtomicU64,
     pub to_client: AtomicU64,
     pub output: AtomicU64,
-    pub hy_input: AtomicU64,
     destination: AtomicU64,
     response: AtomicU64,
 }
@@ -144,6 +141,7 @@ impl UdpQueueDrops {
         }
     }
 
+    #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
     pub fn enqueue<T>(counter: &AtomicU64, sender: &mpsc::Sender<T>, packet: T, len: usize) {
         Self::enqueue_flow(counter, sender, packet, len, UDP_FLOW_QUEUE);
     }
@@ -165,6 +163,27 @@ impl UdpQueueDrops {
         }
     }
 
+    /// One scheduling opportunity per full burst. Never wait for capacity
+    /// on a particular destination, which would stall unrelated TUN flows.
+    #[cfg(any(test, feature = "tun", feature = "hysteria2-inbound"))]
+    pub async fn yield_on_burst<T>(
+        sender: &mpsc::Sender<T>,
+        len: usize,
+        limit: usize,
+        stalled: &mut bool,
+    ) {
+        if len <= BURST_PAYLOAD || len > UDP_SMALL_PAYLOAD {
+            return;
+        }
+        let full = || sender.max_capacity() - sender.capacity() >= limit;
+        if !full() {
+            *stalled = false;
+        } else if !*stalled {
+            tokio::task::yield_now().await;
+            *stalled = full();
+        }
+    }
+
     pub fn report(&self) {
         tracing::debug!(
             input = self.input.load(Ordering::Relaxed),
@@ -174,7 +193,6 @@ impl UdpQueueDrops {
             "TUN UDP queue drops"
         );
         tracing::debug!(
-            hysteria_input = self.hy_input.load(Ordering::Relaxed),
             destination = self.destination.load(Ordering::Relaxed),
             response = self.response.load(Ordering::Relaxed),
             "Proxy UDP queue drops"
@@ -213,31 +231,175 @@ pub(crate) async fn dispatch(
     mut packets: mpsc::Receiver<Packet>,
     responses: Replies,
 ) {
-    let capacity = packets.max_capacity();
-    let mut flows: HashMap<Target, mpsc::Sender<Bytes>> = HashMap::new();
-    let mut workers = JoinSet::new();
+    let mut destinations =
+        Destinations::new(shared, inbound, peer, responses, packets.max_capacity());
     loop {
         tokio::select! {
-            _=workers.join_next(),if !workers.is_empty()=>{flows.retain(|_,s|!s.is_closed());}
-            packet=packets.recv()=>{
-                let Some((dst,data))=packet else {break};
-                if let Some(active)=flows.get(&dst).filter(|s|!s.is_closed()){
-                    let len = data.len();
-                    UdpQueueDrops::enqueue(&shared.udp_queue_drops.destination, active, data, len);
-                    continue;
-                }
-                flows.retain(|_,s|!s.is_closed());
-                if flows.len()>=32 {continue;}
-                let (send,recv)=mpsc::channel(capacity);let _=send.try_send(data);flows.insert(dst.clone(),send);
-                let responses=responses.clone();let owner=shared.clone();let tag=inbound.to_owned();
-                workers.spawn(async move{
-                    let mut packets=crate::sniff::UdpPackets::new(recv);
-                    let Ok(flow)=owner.flow_with(&tag,&dst,"udp",None,peer,&mut packets).await else{return};
-                    tokio::select!{_=flow.cancel.cancelled()=>{},_=forward(&flow,&dst,packets,responses,None)=>{}}
-                });
+            _ = destinations.workers.join_next(), if !destinations.workers.is_empty() => {
+                destinations.reap();
+            }
+            packet = packets.recv() => {
+                let Some((dst, data)) = packet else { break };
+                destinations.route(dst, data, UDP_FLOW_QUEUE);
             }
         }
     }
+}
+
+struct Destinations<'a> {
+    shared: &'a Arc<Shared>,
+    inbound: &'a str,
+    peer: Option<crate::process::Peer>,
+    responses: Replies,
+    capacity: usize,
+    flows: HashMap<Target, mpsc::Sender<Bytes>>,
+    workers: JoinSet<()>,
+}
+
+impl<'a> Destinations<'a> {
+    fn new(
+        shared: &'a Arc<Shared>,
+        inbound: &'a str,
+        peer: Option<crate::process::Peer>,
+        responses: Replies,
+        capacity: usize,
+    ) -> Self {
+        Self {
+            shared,
+            inbound,
+            peer,
+            responses,
+            capacity,
+            flows: HashMap::new(),
+            workers: JoinSet::new(),
+        }
+    }
+
+    fn reap(&mut self) {
+        self.flows.retain(|_, sender| !sender.is_closed());
+    }
+
+    fn route(&mut self, dst: Target, data: Bytes, normal_limit: usize) {
+        if let Some(active) = self.flows.get(&dst).filter(|sender| !sender.is_closed()) {
+            let len = data.len();
+            UdpQueueDrops::enqueue_flow(
+                &self.shared.udp_queue_drops.destination,
+                active,
+                data,
+                len,
+                normal_limit,
+            );
+            return;
+        }
+        self.reap();
+        if self.flows.len() >= 32 {
+            return;
+        }
+        let (send, recv) = mpsc::channel(self.capacity);
+        let _ = send.try_send(data);
+        self.flows.insert(dst.clone(), send);
+        let responses = self.responses.clone();
+        let owner = self.shared.clone();
+        let tag = self.inbound.to_owned();
+        let peer = self.peer;
+        self.workers.spawn(async move {
+            let mut packets = crate::sniff::UdpPackets::new(recv);
+            let Ok(flow) = owner
+                .flow_with(&tag, &dst, "udp", None, peer, &mut packets)
+                .await
+            else {
+                return;
+            };
+            tokio::select! {
+                _ = flow.cancel.cancelled() => {}
+                _ = forward(&flow, &dst, packets, responses, None) => {}
+            }
+        });
+    }
+}
+
+/// The QUIC router already buffers an association. Dispatch each datagram
+/// directly, without a second channel that the same task would have to drain.
+#[cfg(feature = "hysteria2-inbound")]
+pub(crate) async fn dispatch_hysteria(
+    shared: &Arc<Shared>,
+    inbound: &str,
+    mut session: mvpn_hysteria2::UdpSession,
+) -> io::Result<()> {
+    let normal_limit = session.normal_queue_limit();
+    let (back, mut replies) = mpsc::channel::<HyReply>(UDP_BURST_QUEUE);
+    let mut destinations = Destinations::new(
+        shared,
+        inbound,
+        None,
+        Replies::Hysteria(back, normal_limit),
+        UDP_BURST_QUEUE,
+    );
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(UDP_IDLE) => return Ok(()),
+            _ = destinations.workers.join_next(), if !destinations.workers.is_empty() => {
+                destinations.reap();
+            }
+            packet = session.recv_authority() => {
+                let (address, data) = packet?;
+                destinations.route(Target::from_authority(&address)?, data, normal_limit);
+            }
+            response = replies.recv() => {
+                let Some(reply) = response else { return Ok(()) };
+                reply.send(&session)?;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "hysteria2-inbound")]
+pub(crate) enum HyReply {
+    Direct(hyper::http::uri::Authority, bytes::BytesMut),
+    Routed(Packet),
+}
+
+#[cfg(feature = "hysteria2-inbound")]
+impl HyReply {
+    // Includes brackets and the port for a full IPv6 socket address.
+    const PREFIX: usize = 64;
+
+    pub(crate) fn send(self, session: &mvpn_hysteria2::UdpSession) -> io::Result<()> {
+        match self {
+            Self::Direct(address, data) => session.send_mut_frame_to(&address, data, Self::PREFIX),
+            Self::Routed((source, data)) => {
+                session.send_frame_to(&source.parsed_authority()?, data, 0)
+            }
+        }
+    }
+}
+
+/// Read into a disjoint range, retaining room for a maximum-sized UDP
+/// datagram. The next read may follow a cancelled one with a prefix in place.
+#[cfg(any(feature = "hysteria2-inbound", feature = "vless-inbound"))]
+pub(crate) async fn recv_prefixed(
+    socket: &UdpSocket,
+    buffer: &mut bytes::BytesMut,
+    spare: Option<&mut bytes::BytesMut>,
+    prefix: &[u8],
+) -> io::Result<(bytes::BytesMut, usize)> {
+    buffer.clear();
+    let size = prefix.len() + usize::from(u16::MAX);
+    if !buffer.try_reclaim(size) {
+        // QUIC may still hold the last slice. A single previous allocation
+        // is usually free by the time the current tail has been consumed.
+        let reused = spare.is_some_and(|spare| {
+            std::mem::swap(buffer, spare);
+            buffer.clear();
+            buffer.try_reclaim(size)
+        });
+        if !reused {
+            *buffer = bytes::BytesMut::with_capacity(size + 8192);
+        }
+    }
+    buffer.extend_from_slice(prefix);
+    let len = socket.recv_buf(buffer).await?;
+    Ok((buffer.split(), len))
 }
 
 async fn recv_direct(socket: &UdpSocket, buffer: &mut Vec<u8>) -> io::Result<Bytes> {
@@ -308,6 +470,40 @@ pub(crate) async fn forward(
             })
             .await??;
             let source = socket.peer_addr()?;
+            #[cfg(feature = "hysteria2-inbound")]
+            if let Replies::Hysteria(tx, limit) = &replies {
+                // Leave the system default on ordinary client and non-Hysteria
+                // sockets. Only a busy server relay can receive whole UDP bursts.
+                #[cfg(target_os = "linux")]
+                if *limit > UDP_FLOW_QUEUE {
+                    const BUFFER: usize = 256 * 1024;
+                    let sock = socket2::SockRef::from(&socket);
+                    if sock.recv_buffer_size().is_ok_and(|bytes| bytes < BUFFER) {
+                        let _ = sock.set_recv_buffer_size(BUFFER);
+                    }
+                }
+                let address =
+                    Target::new(&source.ip().to_string(), source.port())?.parsed_authority()?;
+                let mut buffer = bytes::BytesMut::new();
+                let mut spare = bytes::BytesMut::new();
+                let mut stalled = false;
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(UDP_IDLE) => return Ok(()),
+                        dat = recv.recv() => {
+                            let Some(data) = dat else { return Ok(()) };
+                            socket.send(&data).await?;
+                            flow.sent(data.len());
+                        }
+                        packet = recv_prefixed(&socket, &mut buffer, Some(&mut spare), &[0; HyReply::PREFIX]) => {
+                            let (frame, len) = packet?;
+                            flow.received(len);
+                            UdpQueueDrops::yield_on_burst(tx, len, *limit, &mut stalled).await;
+                            UdpQueueDrops::enqueue_flow(counter, tx, HyReply::Direct(address.clone(), frame), len, *limit);
+                        }
+                    }
+                }
+            }
             #[cfg(feature = "vless-inbound")]
             if let Replies::Xudp(session_id, tx) = &replies {
                 let mut frames = vless::xudp::Direct::new(*session_id, source)?;
@@ -387,24 +583,30 @@ pub(crate) async fn forward(
         }
         "hysteria2" => {
             let mut session = timeout(DEADLINE, flow.snapshot.hy_udp(&flow.context, out)).await??;
-            let destination = dst.authority();
+            let destination = dst.parsed_authority()?;
             let mut pending = pin!(None);
+            #[cfg(feature = "tun")]
+            let mut stalled = false;
             loop {
                 tokio::select! {
                     _=tokio::time::sleep(UDP_IDLE)=>break,
                     dat=recv.recv_frame()=>{
                     let Some((frame, offset))=dat else{break};
                     let size=frame.len()-offset;
-                    session.send_frame(&destination,frame,offset)?;
+                    session.send_frame_to(&destination,frame,offset)?;
                     flow.sent(size);
                 }
                     done=flush_reply(pending.as_mut()), if pending.is_some()=>{
                         done?;
                         pending.set(None);
                     }
-                    packet=session.recv_bytes(), if pending.is_none()=>{
+                    packet=session.recv_authority(), if pending.is_none()=>{
                         let (src,d)=packet?;flow.received(d.len());
-                        pending.set(replies.offer(counter, (Target::parse(&src)?,d)));
+                        #[cfg(feature = "tun")]
+                        if let Replies::DropWhenFull(tx) = &replies {
+                            UdpQueueDrops::yield_on_burst(tx, d.len(), UDP_FLOW_QUEUE, &mut stalled).await;
+                        }
+                        pending.set(replies.offer(counter, (Target::from_authority(&src)?,d)));
                     }
                 }
             }
@@ -468,6 +670,55 @@ mod tests {
             Target::new("192.0.2.1", 53).unwrap(),
             Bytes::from(vec![seq; 160]),
         )
+    }
+
+    #[cfg(feature = "hysteria2-inbound")]
+    #[tokio::test]
+    async fn prefixed_replies_reuse_released_ranges_and_retain_live_ones() -> io::Result<()> {
+        let local = UdpSocket::bind("127.0.0.1:0").await?;
+        let peer = UdpSocket::bind("127.0.0.1:0").await?;
+        peer.connect(local.local_addr()?).await?;
+        local.connect(peer.local_addr()?).await?;
+        let mut buf = bytes::BytesMut::new();
+        let mut spare = bytes::BytesMut::new();
+        let prefix = [0x55; HyReply::PREFIX];
+        let mut held = Vec::new();
+        let mut first = std::ptr::null();
+        for (i, n) in [9000, 9000, 160, 0, 65507].into_iter().enumerate() {
+            if i == 2 {
+                let (packet, _) = held.remove(0);
+                drop(packet);
+            }
+            // Abandon one pending read, including its partially prepared prefix.
+            assert!(
+                futures_util::poll!(pin!(recv_prefixed(
+                    &local,
+                    &mut buf,
+                    Some(&mut spare),
+                    &prefix
+                )))
+                .is_pending()
+            );
+            let data = vec![i as u8; n];
+            peer.send(&data).await?;
+            let (frame, len) = timeout(
+                Duration::from_secs(2),
+                recv_prefixed(&local, &mut buf, Some(&mut spare), &prefix),
+            )
+            .await??;
+            assert_eq!(len, n);
+            assert_eq!(&frame[..prefix.len()], &prefix);
+            if i == 0 {
+                first = frame.as_ptr();
+            } else if i == 2 {
+                assert_eq!(first, frame.as_ptr());
+            }
+            held.push((frame, data));
+        }
+        for (frame, data) in held {
+            assert_eq!(&frame[prefix.len()..], data);
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -552,6 +803,39 @@ mod tests {
         drop(receiver);
         UdpQueueDrops::enqueue(&drops, &sender, (), 3000);
         assert_eq!(drops.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn tun_burst_gives_a_ready_consumer_one_turn_without_waiting_for_it() {
+        let (tx, mut rx) = mpsc::channel(UDP_BURST_QUEUE);
+        let mut stalled = false;
+        for i in 0..UDP_FLOW_QUEUE {
+            tx.try_send(i).unwrap();
+        }
+        let give_turn = async |size, stalled: &mut bool| {
+            UdpQueueDrops::yield_on_burst(&tx, size, UDP_FLOW_QUEUE, stalled).await;
+        };
+        for size in [BURST_PAYLOAD, UDP_SMALL_PAYLOAD + 1] {
+            assert!(futures_util::poll!(pin!(give_turn(size, &mut stalled))).is_ready());
+        }
+        {
+            let mut first = pin!(give_turn(1152, &mut stalled));
+            assert!(futures_util::poll!(&mut first).is_pending());
+            first.await;
+        }
+        assert!(stalled);
+        assert!(futures_util::poll!(pin!(give_turn(1152, &mut stalled))).is_ready());
+        assert_eq!(rx.try_recv().unwrap(), 0);
+        give_turn(1152, &mut stalled).await;
+        assert!(!stalled);
+        tx.try_send(UDP_FLOW_QUEUE).unwrap();
+        {
+            let mut next = pin!(give_turn(1152, &mut stalled));
+            assert!(futures_util::poll!(&mut next).is_pending());
+            assert_eq!(rx.try_recv().unwrap(), 1);
+            next.await;
+        }
+        assert!(!stalled);
     }
 
     #[test]

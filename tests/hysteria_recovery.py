@@ -78,11 +78,16 @@ async def wait_for(check, seconds=4):
             await asyncio.sleep(0.025)
 
 
-def quic_sockets(pid):
+def quic_sockets(pid, *, wildcard_only=True):
     if os.name == "nt":
-        rows = subprocess.check_output(["netstat","-ano"], encoding="ascii",errors="replace", timeout=5).splitlines()
-        return {parts[1] for row in rows if len(parts:=row.split()) == 4 and parts[0] == "UDP"
-                and parts[-1] == str(pid) and (parts[1].startswith("0.0.0.0:") or parts[1].startswith("[::]:"))}
+        rows = subprocess.check_output(
+            ["netstat", "-ano"], encoding="ascii", errors="replace", timeout=5
+        ).splitlines()
+        return {
+            parts[1] for row in rows
+            if len(parts := row.split()) == 4 and parts[0] == "UDP" and parts[-1] == str(pid)
+            and (not wildcard_only or parts[1].startswith(("0.0.0.0:", "[::]:")))
+        }
     fds = Path(f"/proc/{pid}/fd")
     inodes = set()
     for fd in fds.iterdir():
@@ -94,11 +99,13 @@ def quic_sockets(pid):
     for family, wildcard in [("udp", "00000000:"), ("udp6", "0"*32 + ":")]:
         table = Path(f"/proc/{pid}/net/{family}")
         if table.exists():
-            result.update(entry[9] for row in table.read_text().splitlines()[1:]
-                          if (entry:=row.split())[1].startswith(wildcard)
-                          and f"socket:[{entry[9]}]" in inodes)
+            for row in table.read_text().splitlines()[1:]:
+                entry = row.split()
+                if wildcard_only and not entry[1].startswith(wildcard):
+                    continue
+                if f"socket:[{entry[9]}]" in inodes:
+                    result.add(entry[9])
     return result
-
 
 
 @contextlib.asynccontextmanager
@@ -171,8 +178,11 @@ async def ready(proc, port):
 
 
 async def isolated_links(stack, work):
-    assert socket.if_nameindex() == [(1, "lo")]
-    assert os.readlink("/proc/self/ns/net") != os.readlink("/proc/1/ns/net")
+    if not __debug__:
+        raise RuntimeError("Run these checks without Python optimization")
+    if (socket.if_nameindex() != [(1, "lo")]
+            or os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net")):
+        raise RuntimeError("Run in a new network namespace with only loopback")
     cmd("ip", "link", "set", "lo", "up")
     remote_ns = await stack.enter_async_context(
         daemon(["unshare", "--net", "sleep", "80"], work)

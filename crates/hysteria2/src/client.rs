@@ -1,6 +1,6 @@
 use crate::{Stream, UdpSession, deadline, invalid, transport, udp::Router, valid_password, wire};
 use bytes::Bytes;
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use quinn::{Connection, Endpoint, crypto::rustls::QuicClientConfig};
 use rustls::{
     RootCertStore,
@@ -10,7 +10,10 @@ use std::{
     collections::HashSet,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tokio::{io::AsyncReadExt, net::lookup_host, task::JoinHandle};
 
@@ -234,30 +237,9 @@ impl ClientConfig {
                 "Hysteria2 authentication rejected",
             ));
         }
-        let udp = match resp.headers().get("hysteria-udp").map(|v| v.as_bytes()) {
-            Some(b"true") => true,
-            Some(b"false") => false,
-            _ => return Err(invalid("invalid Hysteria2 UDP negotiation")),
-        };
-        let rate = resp
-            .headers()
-            .get("hysteria-cc-rx")
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| invalid("missing Hysteria2 rate"))?;
-        if rate == "auto" {
-            rate_switch.set(0);
-        } else {
-            let remote = rate
-                .parse::<u64>()
-                .map_err(|_| invalid("invalid Hysteria2 rate"))?;
-            let local = self.transmit_bytes_per_second;
-            rate_switch.set(if remote == 0 {
-                local
-            } else {
-                local.min(remote)
-            });
-        }
-        let router = Router::new(conn.clone());
+        let (udp, rate) = wire::response_limits(resp.headers(), self.transmit_bytes_per_second);
+        rate_switch.set(rate);
+        let router = Router::new(conn.clone(), false);
         let datagrams = udp.then(|| {
             tokio::spawn(router.clone().run(
                 #[cfg(feature = "server")]
@@ -265,13 +247,13 @@ impl ClientConfig {
             ))
         });
         let congestion = rate_switch.control();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let upload = crate::send_window::Upload::new(&conn, congestion);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let monitor = upload.clone();
         let h3 = tokio::spawn(async move {
             let _sender = sender;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if let Some(window) = monitor {
                 crate::send_window::drive(driver.wait_idle(), window.monitor()).await;
                 return;
@@ -280,11 +262,12 @@ impl ClientConfig {
         });
         Ok(Client {
             lifetime: Arc::new(Lifetime {
+                streams: AtomicUsize::new(0),
                 #[cfg(windows)]
                 long_upload: crate::windows_timer::eligible(conn.min_rtt(), congestion),
                 conn,
                 _endpoint: endpoint,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 upload,
                 h3,
                 datagrams,
@@ -297,12 +280,13 @@ impl ClientConfig {
 }
 
 pub(crate) struct Lifetime {
+    streams: AtomicUsize,
     #[cfg(windows)]
     pub(super) long_upload: bool,
     conn: Connection,
     _endpoint: Endpoint,
-    #[cfg(target_os = "linux")]
-    upload: Option<Arc<crate::send_window::Upload>>,
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) upload: Option<Arc<crate::send_window::Upload>>,
     h3: JoinHandle<()>,
     datagrams: Option<JoinHandle<()>>,
 }
@@ -314,6 +298,30 @@ impl Drop for Lifetime {
         if let Some(task) = &self.datagrams {
             task.abort();
         }
+    }
+}
+
+// A reservation counts from the moment QUIC grants the stream, including
+// the request and authentication response. Cancellation drops it as well.
+pub(crate) struct TcpLease(Arc<Lifetime>);
+
+impl TcpLease {
+    fn new(client: &Client) -> Self {
+        client.lifetime.streams.fetch_add(1, Ordering::Relaxed);
+        Self(client.lifetime.clone())
+    }
+}
+
+impl std::ops::Deref for TcpLease {
+    type Target = Lifetime;
+    fn deref(&self) -> &Lifetime {
+        &self.0
+    }
+}
+
+impl Drop for TcpLease {
+    fn drop(&mut self) {
+        self.0.streams.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -336,28 +344,133 @@ impl Client {
     }
 
     pub async fn open_tcp(&self, destination: &str) -> io::Result<Stream> {
-        self.open_stream(destination, false).await
+        Self::open_tcp_on_any(std::slice::from_ref(self), destination, false).await
     }
 
     /// Send the TCP request on an already authenticated connection and defer
     /// confirmation to the first read. A write may succeed before the server
     /// rejects the destination. Never retry caller data on another connection.
     pub async fn open_tcp_fast(&self, destination: &str) -> io::Result<Stream> {
-        self.open_stream(destination, true).await
+        Self::open_tcp_on_any(std::slice::from_ref(self), destination, true).await
     }
 
-    async fn open_stream(&self, destination: &str, fast_open: bool) -> io::Result<Stream> {
+    /// Includes pending destination confirmations, excludes UDP and HTTP/3.
+    pub fn active_tcp_streams(&self) -> usize {
+        self.lifetime.streams.load(Ordering::Relaxed)
+    }
+
+    /// Open a single request on one of the given authenticated connections.
+    /// Input order breaks ties. A connection without peer credit cannot block
+    /// another one. Only the winning QUIC stream gets a request or any data.
+    pub async fn open_tcp_on_any(
+        clients: &[Client],
+        destination: &str,
+        fast_open: bool,
+    ) -> io::Result<Stream> {
         wire::address(destination)?;
-        deadline(async {
-            let expires = tokio::time::Instant::now() + crate::DEADLINE;
-            let (mut send, mut recv) = self
+        Self::reserve_tcp_on_any(clients)
+            .await?
+            .send_request(destination, fast_open)
+            .await
+    }
+
+    /// True only when this is the last client handle and no TCP lease,
+    /// UDP association or other caller still owns the transport.
+    pub fn is_unused(&self) -> bool {
+        Arc::strong_count(&self.lifetime) == 1
+    }
+
+    /// Reserve exactly one bidirectional stream before sending a request.
+    /// The caller can race this operation against an optional connection
+    /// handshake without risking a replay of destination data.
+    pub async fn reserve_tcp_on_any(clients: &[Client]) -> io::Result<TcpReservation> {
+        let expires = tokio::time::Instant::now() + crate::DEADLINE;
+        let (client, (send, recv)) = deadline(Self::reserve_stream(clients)).await?;
+        Ok(TcpReservation {
+            send,
+            recv,
+            lease: TcpLease::new(client),
+            expires,
+        })
+    }
+
+    async fn reserve_stream(
+        clients: &[Self],
+    ) -> io::Result<(&Self, (quinn::SendStream, quinn::RecvStream))> {
+        if let [client] = clients {
+            let streams = client
                 .lifetime
                 .conn
                 .open_bi()
                 .await
                 .map_err(io::Error::other)?;
-            #[cfg(target_os = "linux")]
-            if let Some(window) = &self.lifetime.upload {
+            return Ok((client, streams));
+        }
+        // In the usual case no waiter list is allocated. A Pending open_bi
+        // does not reserve a stream ID. If all connections lack credit, poll
+        // them again with registered wakers to cover racing MAX_STREAMS.
+        for client in clients {
+            if let Some(Ok(streams)) = client.lifetime.conn.open_bi().now_or_never() {
+                return Ok((client, streams));
+            }
+        }
+        let mut pending = clients
+            .iter()
+            .map(|client| async move { (client, client.lifetime.conn.open_bi().await) })
+            .collect::<FuturesUnordered<_>>();
+        let mut error = invalid("no Hysteria2 connection available");
+        while let Some((client, result)) = pending.next().await {
+            match result {
+                Ok(streams) => return Ok((client, streams)),
+                Err(e) => error = io::Error::other(e),
+            }
+        }
+        Err(error)
+    }
+
+    pub fn open_udp(&self) -> io::Result<UdpSession> {
+        if !self.udp {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Hysteria2 peer disabled UDP",
+            ));
+        }
+        self.router.open(self.lifetime.clone())
+    }
+}
+
+/// A single QUIC stream with peer credit. No request has been written.
+pub struct TcpReservation {
+    send: quinn::SendStream,
+    recv: quinn::RecvStream,
+    lease: TcpLease,
+    expires: tokio::time::Instant,
+}
+
+impl TcpReservation {
+    /// Consume this reservation for a single destination, retaining the
+    /// confirmation deadline set when stream selection started.
+    pub async fn open(self, destination: &str, fast_open: bool) -> io::Result<Stream> {
+        wire::address(destination)?;
+        self.send_request(destination, fast_open).await
+    }
+
+    async fn send_request(self, destination: &str, fast_open: bool) -> io::Result<Stream> {
+        let Self {
+            mut send,
+            mut recv,
+            lease,
+            expires,
+        } = self;
+        if tokio::time::Instant::now() >= expires {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Hysteria2 handshake deadline",
+            ));
+        }
+        tokio::time::timeout_at(expires, async move {
+            #[cfg(any(target_os = "linux", windows))]
+            if let Some(window) = &lease.upload {
                 window.opened(&send);
             }
             let mut header = Vec::new();
@@ -395,19 +508,12 @@ impl Client {
             Ok(Stream {
                 send,
                 recv,
-                _client: Some(self.lifetime.clone()),
+                _client: Some(lease),
+                #[cfg(all(feature = "server", target_os = "linux"))]
+                inbound_streams: None,
             })
         })
         .await
-    }
-
-    pub fn open_udp(&self) -> io::Result<UdpSession> {
-        if !self.udp {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Hysteria2 peer disabled UDP",
-            ));
-        }
-        self.router.open(self.lifetime.clone())
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Hysteria2 handshake deadline"))?
     }
 }

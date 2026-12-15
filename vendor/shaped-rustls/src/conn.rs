@@ -36,7 +36,7 @@ mod connection {
     use crate::error::Error;
     use crate::msgs::message::OutboundChunks;
     use crate::suites::ExtractedSecrets;
-    use crate::vecbuf::ChunkVecBuffer;
+    use crate::vecbuf::ReceivedPlaintext;
 
     /// A client or server connection.
     #[derive(Debug)]
@@ -172,7 +172,7 @@ mod connection {
 
     /// A structure that implements [`std::io::Read`] for reading plaintext.
     pub struct Reader<'a> {
-        pub(super) received_plaintext: &'a mut ChunkVecBuffer,
+        pub(super) received_plaintext: &'a mut ReceivedPlaintext,
         pub(super) has_received_close_notify: bool,
         pub(super) has_seen_eof: bool,
     }
@@ -793,9 +793,19 @@ impl<Data> ConnectionCommon<Data> {
             return Ok(0);
         }
 
+        #[cfg(feature = "mvpn-vision-batch")]
+        let batch = crate::READ_BATCH.get()
+            && !self.is_handshaking()
+            && !self.core.common_state.is_quic();
+        #[cfg(not(feature = "mvpn-vision-batch"))]
+        let batch = false;
+        self.core
+            .common_state
+            .received_plaintext
+            .recycle(&mut self.deframer_buffer);
         let res = self
             .deframer_buffer
-            .read(rd, self.core.hs_deframer.is_active());
+            .read(rd, self.core.hs_deframer.is_active(), batch);
         if let Ok(0) = res {
             self.has_seen_eof = true;
         }
@@ -918,52 +928,57 @@ impl<Data> ConnectionCore<Data> {
 
         let mut buffer_progress = self.hs_deframer.progress();
 
-        loop {
-            let res = self.deframe(
-                Some(&*state),
-                deframer_buffer.filled_mut(),
-                &mut buffer_progress,
-            );
-
-            let opt_msg = match res {
-                Ok(opt_msg) => opt_msg,
-                Err(e) => {
-                    self.state = Err(e.clone());
-                    deframer_buffer.discard(buffer_progress.take_discard());
-                    return Err(e);
-                }
-            };
-
-            let Some(msg) = opt_msg else {
-                break;
-            };
-
-            match self.process_msg(msg, state, Some(sendable_plaintext)) {
-                Ok(new) => state = new,
-                Err(e) => {
-                    self.state = Err(e.clone());
-                    deframer_buffer.discard(buffer_progress.take_discard());
-                    return Err(e);
-                }
-            }
-
-            if self
-                .common_state
-                .has_received_close_notify
-            {
-                // "Any data received after a closure alert has been received MUST be ignored."
-                // -- <https://datatracker.ietf.org/doc/html/rfc8446#section-6.1>
-                // This is data that has already been accepted in `read_tls`.
-                buffer_progress.add_discard(deframer_buffer.filled().len());
-                break;
-            }
-
-            deframer_buffer.discard(buffer_progress.take_discard());
+        // The deframer reports offsets relative to the remaining bytes.
+        // Consume a batch in place and compact a partial record just once.
+        let mut consumed = 0;
+        // The input allocation remains fixed throughout this synchronous
+        // loop. A caller can issue multiple read_tls calls before entering.
+        if deframer_buffer.can_lend() {
+            self.common_state
+                .received_plaintext
+                .begin_batch(deframer_buffer.filled());
         }
+        let result = loop {
+            let msg = match self.deframe(
+                Some(&*state),
+                &mut deframer_buffer.filled_mut()[consumed..],
+                &mut buffer_progress,
+            ) {
+                Ok(Some(msg)) => msg,
+                Ok(None) => break Ok(state),
+                Err(err) => break Err(err),
+            };
 
-        deframer_buffer.discard(buffer_progress.take_discard());
-        self.state = Ok(state);
-        Ok(self.common_state.current_io_state())
+            state = match self.process_msg(msg, state, Some(sendable_plaintext)) {
+                Ok(next) => next,
+                Err(err) => break Err(err),
+            };
+
+            if self.common_state.has_received_close_notify {
+                // RFC 8446 section 6.1 requires ignoring all trailing data.
+                consumed = deframer_buffer.filled().len();
+                break Ok(state);
+            }
+
+            consumed += buffer_progress.take_discard();
+        };
+
+        // Preserve previously accepted records even if a later record fails.
+        let discard = (consumed + buffer_progress.take_discard())
+            .min(deframer_buffer.filled().len());
+        self.common_state
+            .received_plaintext
+            .finish_batch(deframer_buffer, discard);
+        match result {
+            Ok(state) => {
+                self.state = Ok(state);
+                Ok(self.common_state.current_io_state())
+            }
+            Err(err) => {
+                self.state = Err(err.clone());
+                Err(err)
+            }
+        }
     }
 
     /// Pull a message out of the deframer and send any messages that need to be sent as a result.

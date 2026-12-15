@@ -6,6 +6,8 @@
 
 Текущая версия использует собственные [кадры VLESS, Vision и XUDP](doc/vless.md#обработка-кадров). Встроенный TCP-стек передаёт блоки данных в Hysteria2 через `Bytes`. JSON-конфигурация и API запуска приложения сохранены. [Сравнение транспортов и Tachyon-core](doc/transport-comparison.md) · [Проверки и ограничения](doc/transport-issues.md)
 
+[Два профиля и проверка производительности](doc/profile-tuning.md) · [Наблюдения по Tachyon-core 0.7.6](doc/tachyon-logic-07.md)
+
 [Предыдущее сравнение с Tachyon-core 0.7.6](doc/tachyon-vs-rust-box.md) · [Предыдущие измерения в PNG](doc/tachyon-vs-rust-box.png) · [Сборка полного CLI с PGO](doc/build-optimisation.md#как-воспроизвести-на-linux)
 
 ## Запуск
@@ -78,7 +80,7 @@ htrio-quinn = { path = "../rust-box/vendor/htrio-quinn" }
 shaped-rustls = { path = "../rust-box/vendor/shaped-rustls" }
 ```
 
-Cargo применяет таблицу patch из корневого workspace. Обязательная feature `mvpn-reality-hrr` проверяет выбор нужной версии при сборке. Для ускорения Hysteria2 в Linux и Windows укажите также локальный `htrio-quinn`. Без этой строки у внешнего потребителя останется стандартный лимит отправки Quinn. Оба пакета уже указаны в workspace CLI. Приложение управляет runtime, логированием и временем жизни экземпляров. [Рабочий пример](examples/embed.rs) · [Происхождение TLS-пакета](vendor/shaped-rustls/UPSTREAM.md) · [Изменение Quinn](vendor/htrio-quinn/UPSTREAM.md)
+Cargo применяет таблицу patch из корневого workspace. Сборка проверяет наличие возможностей `mvpn-reality-hrr` и `mvpn-vision-batch` в локальном пакете TLS. Для ускорения Hysteria2 в Linux и Windows укажите также локальный `htrio-quinn`. Без этой строки у внешнего потребителя останется стандартный лимит отправки Quinn. Оба пакета уже указаны в workspace CLI. Приложение управляет runtime, логированием и временем жизни экземпляров. [Рабочий пример](examples/embed.rs) · [Происхождение TLS-пакета](vendor/shaped-rustls/UPSTREAM.md) · [Изменение Quinn](vendor/htrio-quinn/UPSTREAM.md)
 
 ```rust
 use mvpn_core::{Config, Engine};
@@ -121,12 +123,19 @@ async fn run_service(json: &str) -> Result<(), Box<dyn std::error::Error>> {
 | Буфер отдачи исходящего Vision на пути Linux splice | 32 КиБ | 8 КиБ |
 | Буфер ответа от сайта на входящем Vision, Linux splice | 8 КиБ | 32 КиБ |
 | Чтение Vision до переключения на Linux splice | 8 → 16 КиБ при заполнении | 8 → 16 КиБ при заполнении |
+| Передача готовых данных Vision в TCP на Linux после исключения splice | 8 → 16 → 64 → 128 КиБ | 8 → 16 → 64 → 128 КиБ |
+| [Пул TCP на один выход Hysteria2](doc/hysteria2.md#пул-исходящих-соединений) | 1 | От 1 до 4 при нехватке разрешённых потоков QUIC |
+| Hysteria2 с заданной полосой или Brutal | 1 | 1 |
 | QUIC-подключения на слушатель Hysteria2 | 32 | 128 |
+| Входящий Hysteria2, обычные датаграммы на очередь приёма / назначения / ответа | 16 / 16 / 16 | 64 / 64 / 64 |
+| Исходящий Hysteria2, приём датаграмм 257–2048 байт | 16 | 16 |
 | UDP-сокеты слушателя Hysteria2 в Linux | Один | По числу рабочих потоков Tokio, максимум четыре |
 | Слоты входящих подключений / зарегистрированные потоки | 256 / 512 | 2048 / 4096 |
 | Записи DNS-кэша при лимите 8 МиБ сериализованных данных | 1024 | 8192 |
 | Одновременные пробы URLTest на группу | 8 | 16 |
 | Рабочие потоки Tokio в CLI | До двух доступных CPU | По доступным CPU |
+
+[Проверка двух профилей](doc/profile-tuning.md) · [Потери и ограничения](doc/profile-tuning-issues.md)
 
 В Hysteria2 по умолчанию клиент ждёт подтверждения назначения. [Параметр выхода `fast_open`](doc/hysteria2.md#подтверждение-назначения-и-fast_open) позволяет отправить данные до подтверждения. При позднем отказе локальное приложение может уже получить успешный ответ SOCKS5 или CONNECT. Это расширение rust-box. [Проверки UDP, Vision и Hysteria2 в сравнении с Tachyon-core](doc/reliability-followup.md)
 
@@ -146,6 +155,8 @@ async fn run_service(json: &str) -> Result<(), Box<dyn std::error::Error>> {
 `Engine::start_controlled` принимает начальный режим и выбор групп до открытия TUN. `Engine::control` меняет режим и селекторы на действующей ревизии. `Engine::groups` показывает фактический выбор URLTest для TCP и UDP, а `Engine::route_traffic` считает трафик через Direct и прокси за весь запуск. [Жизненный цикл и статистика](doc/architecture.md)
 
 Проверенные поля, протоколы и сценарии перечислены в матрице. Интеграция с приложением, OpenConnect и Zapret2 выделены в отдельные этапы. [Матрица требований](doc/parity.md) · [Исходный документ](doc/native-vpn-core-codex-prompt.md)
+
+[Испытания VLESS и Hysteria2 на занятом канале и при росте RTT](doc/path-recovery.md) включают контрольные сравнения с предыдущей версией и Tachyon-core 0.7.6. Доступны [краткая сводка в PDF](doc/path-recovery.pdf), [результаты всех серий в Excel](doc/path-recovery-tests.xlsx) и [ограничения и отклонённые эксперименты](doc/path-recovery-issues.md).
 
 ## Проверки
 

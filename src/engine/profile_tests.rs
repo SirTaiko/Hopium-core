@@ -86,7 +86,7 @@ fn admission_engine(cfg: Config) -> Engine {
     let (shared, _) = Shared::active(snap, tasks, Mode::Rule, Arc::default());
     Engine {
         #[cfg(feature = "hysteria2-inbound")]
-        peer_limit: watch::channel(shared.optimisation().hysteria_peers()).0,
+        peer_limits: watch::channel(shared.optimisation().hysteria_limits()).0,
         shared,
         listeners: vec![],
         tun_names: vec![],

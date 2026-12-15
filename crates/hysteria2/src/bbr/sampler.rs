@@ -111,6 +111,14 @@ pub(super) struct Sampler {
 }
 
 impl Sampler {
+    pub(super) fn reset_aggregation(&mut self) {
+        self.epoch_start = None;
+        self.epoch_bytes = 0;
+        self.heights = Window::default();
+        self.candidates.clear();
+        self.recent = [self.previous_ack; 2];
+    }
+
     #[cfg(windows)]
     pub(super) fn configure_upload_history(&mut self, long_path: bool) {
         // Never replace a live index, even after idle or packet-number gaps.

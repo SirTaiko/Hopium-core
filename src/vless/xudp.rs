@@ -68,17 +68,11 @@ impl Direct {
         socket: &tokio::net::UdpSocket,
     ) -> io::Result<(bytes::BytesMut, usize)> {
         let offset = self.header.len();
-        // A cancelled read can leave a prepared header in the spare tail.
-        self.buffer.clear();
-        let size = offset + usize::from(u16::MAX);
-        if !self.buffer.try_reclaim(size) {
-            self.buffer = bytes::BytesMut::with_capacity(size + 8192);
-        }
-        self.buffer.extend_from_slice(&self.header);
-        let n = socket.recv_buf(&mut self.buffer).await?;
+        let (mut frame, n) =
+            crate::datagram::recv_prefixed(socket, &mut self.buffer, None, &self.header).await?;
         let len = u16::try_from(n).map_err(|_| invalid("XUDP datagram too large"))?;
-        self.buffer[offset - 2..offset].copy_from_slice(&len.to_be_bytes());
-        Ok((self.buffer.split(), n))
+        frame[offset - 2..offset].copy_from_slice(&len.to_be_bytes());
+        Ok((frame, n))
     }
 }
 

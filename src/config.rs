@@ -330,10 +330,13 @@ impl Optimisation {
     }
 
     #[cfg(feature = "hysteria2-inbound")]
-    pub(crate) fn hysteria_peers(self) -> usize {
-        match self {
-            Self::Client => 32,
-            Self::Server => 128,
+    pub(crate) fn hysteria_limits(self) -> mvpn_hysteria2::ServerLimits {
+        mvpn_hysteria2::ServerLimits {
+            peers: match self {
+                Self::Client => 32,
+                Self::Server => 128,
+            },
+            udp_burst: self == Self::Server,
         }
     }
 }

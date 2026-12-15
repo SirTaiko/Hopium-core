@@ -24,7 +24,7 @@ use crate::suites::{PartiallyExtractedSecrets, SupportedCipherSuite};
 #[cfg(feature = "tls12")]
 use crate::tls12::ConnectionSecrets;
 use crate::unbuffered::{EncryptError, InsufficientSizeError};
-use crate::vecbuf::ChunkVecBuffer;
+use crate::vecbuf::{ChunkVecBuffer, ReceivedPlaintext};
 use crate::{quic, record_layer};
 
 /// Connection state common to both client and server connections.
@@ -49,7 +49,7 @@ pub struct CommonState {
     pub(crate) has_seen_eof: bool,
     pub(crate) peer_certificates: Option<CertificateChain<'static>>,
     message_fragmenter: MessageFragmenter,
-    pub(crate) received_plaintext: ChunkVecBuffer,
+    pub(crate) received_plaintext: ReceivedPlaintext,
     pub(crate) sendable_tls: ChunkVecBuffer,
     queued_key_update_message: Option<Vec<u8>>,
 
@@ -84,7 +84,7 @@ impl CommonState {
             has_seen_eof: false,
             peer_certificates: None,
             message_fragmenter: MessageFragmenter::default(),
-            received_plaintext: ChunkVecBuffer::new(Some(DEFAULT_RECEIVED_PLAINTEXT_LIMIT)),
+            received_plaintext: ReceivedPlaintext::new(DEFAULT_RECEIVED_PLAINTEXT_LIMIT),
             sendable_tls: ChunkVecBuffer::new(Some(DEFAULT_BUFFER_LIMIT)),
             queued_key_update_message: None,
             protocol: Protocol::Tcp,
@@ -553,8 +553,7 @@ impl CommonState {
 
     pub(crate) fn take_received_plaintext(&mut self, bytes: Payload<'_>) {
         self.temper_counters.received_app_data();
-        self.received_plaintext
-            .append(bytes.into_vec());
+        self.received_plaintext.append(bytes);
     }
 
     #[cfg(feature = "tls12")]

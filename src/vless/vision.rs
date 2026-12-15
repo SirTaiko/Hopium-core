@@ -239,6 +239,11 @@ impl AsyncRead for Vision {
             }
             match s.rx.mode {
                 Mode::Direct => return Pin::new(&mut *s.stream).poll_read_direct(cx, dst),
+                Mode::Tls if s.client && dst.remaining() >= 64 * 1024 => {
+                    return rustls::with_reality_batch(|| {
+                        Pin::new(&mut *s.stream).poll_read(cx, dst)
+                    });
+                }
                 Mode::Tls => return Pin::new(&mut *s.stream).poll_read(cx, dst),
                 Mode::Padded => {}
             }

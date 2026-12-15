@@ -1,4 +1,5 @@
-use bytes::{Buf, BufMut, Bytes};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
+use http::uri::Authority;
 use std::{
     collections::HashMap,
     io,
@@ -23,17 +24,18 @@ const MAX_PAYLOAD: usize = 65_507;
 const RECEIVE_QUEUE: usize = 256;
 const BURST_PAYLOAD: usize = 256;
 const NORMAL_QUEUE: usize = 16;
+const SERVER_QUEUE: usize = 64;
 const LARGE_QUEUE: usize = 4;
 const SMALL_PAYLOAD: usize = 2048;
 const IDLE: Duration = Duration::from_secs(60);
-type Packet = (String, Bytes);
+type Packet = (Authority, Bytes);
 
 struct Fragment {
     session: u32,
     packet: u16,
     index: u8,
     count: u8,
-    address: String,
+    address: Authority,
     data: Bytes,
 }
 
@@ -53,8 +55,8 @@ impl Fragment {
         if len > wire::MAX_ADDRESS || len > buf.len() {
             return None;
         }
-        let address = String::from_utf8(buf.split_to(len).to_vec()).ok()?;
-        wire::address(&address).ok()?;
+        let address = Authority::from_maybe_shared(buf.split_to(len)).ok()?;
+        wire::validate(&address).ok()?;
         if buf.len() > MAX_PAYLOAD {
             return None;
         }
@@ -71,13 +73,14 @@ impl Fragment {
 
 struct Pending {
     id: u16,
-    address: String,
+    address: Authority,
     created: Instant,
     size: usize,
     parts: Vec<Option<Bytes>>,
 }
 
 struct Slot {
+    normal_queue: usize,
     sender: mpsc::Sender<Packet>,
     generation: Arc<()>,
     queue_drops: Arc<AtomicU64>,
@@ -97,7 +100,7 @@ impl Slot {
         } else if len <= BURST_PAYLOAD && address_len <= BURST_PAYLOAD {
             RECEIVE_QUEUE
         } else {
-            NORMAL_QUEUE
+            self.normal_queue
         };
         if limit < RECEIVE_QUEUE && self.sender.max_capacity() - self.sender.capacity() >= limit {
             self.queue_drops.fetch_add(1, Ordering::Relaxed);
@@ -113,14 +116,26 @@ impl Slot {
         }
     }
 
-    fn push(&mut self, f: Fragment) {
+    /// Hint to the router only when an ordinary datagram fills the budget.
+    /// A stalled consumer never causes a yield for every subsequent drop.
+    fn push(&mut self, f: Fragment) -> bool {
         self.active = Instant::now();
-        if f.count == 1 {
-            if let Some(permit) = self.reserve(f.data.len(), f.address.len()) {
-                permit.send((f.address, f.data));
-            }
-            return;
+        if f.count != 1 {
+            self.reassemble(f);
+            return false;
         }
+        let len = f.data.len();
+        let Some(permit) = self.reserve(len, f.address.as_str().len()) else {
+            return false;
+        };
+        let full = len > BURST_PAYLOAD
+            && len <= SMALL_PAYLOAD
+            && self.sender.max_capacity() - self.sender.capacity() == self.normal_queue;
+        permit.send((f.address, f.data));
+        full
+    }
+
+    fn reassemble(&mut self, f: Fragment) {
         self.pending
             .retain(|p| p.created.elapsed() < Duration::from_secs(3));
         let index = match self.pending.iter().position(|p| p.id == f.packet) {
@@ -140,7 +155,8 @@ impl Slot {
             }
         };
         let p = &mut self.pending[index];
-        if p.address != f.address || p.parts.len() != usize::from(f.count) {
+        // Authority equality ignores ASCII case. Fragments must match byte for byte.
+        if p.address.as_str() != f.address.as_str() || p.parts.len() != usize::from(f.count) {
             return;
         }
         if p.parts[usize::from(f.index)].is_some() {
@@ -156,7 +172,7 @@ impl Slot {
             return;
         }
         let p = self.pending.remove(index);
-        let Some(permit) = self.reserve(p.size, p.address.len()) else {
+        let Some(permit) = self.reserve(p.size, p.address.as_str().len()) else {
             return;
         };
         let mut data = Vec::with_capacity(p.size);
@@ -168,14 +184,20 @@ impl Slot {
 }
 
 pub(crate) struct Router {
+    normal_queue: usize,
     conn: quinn::Connection,
     table: Mutex<HashMap<u32, Slot>>,
     next: AtomicU32,
 }
 
 impl Router {
-    pub(crate) fn new(conn: quinn::Connection) -> Arc<Self> {
+    pub(crate) fn new(conn: quinn::Connection, udp_burst: bool) -> Arc<Self> {
         Arc::new(Self {
+            normal_queue: if udp_burst {
+                SERVER_QUEUE
+            } else {
+                NORMAL_QUEUE
+            },
             conn,
             table: Mutex::default(),
             next: AtomicU32::new(1),
@@ -189,6 +211,7 @@ impl Router {
         table.insert(
             id,
             Slot {
+                normal_queue: self.normal_queue,
                 sender,
                 generation: generation.clone(),
                 queue_drops: queue_drops.clone(),
@@ -244,18 +267,23 @@ impl Router {
                 packet = self.conn.read_datagram() => {
                     let Ok(bytes) = packet else { break };
                     let Some(f) = Fragment::parse(bytes) else { continue };
-                    let mut table = self.table.lock().unwrap();
-                    #[cfg(feature = "server")]
-                    if !table.contains_key(&f.session) {
-                        let Some(sender) = inbound.as_ref() else { continue };
-                        if table.len() >= MAX_INCOMING_SESSIONS { continue; }
-                        // Reserve the queue slot before creating the session; dropping it
-                        // under this lock would attempt to remove the same entry.
-                        let Ok(permit) = sender.try_reserve() else { continue };
-                        let session = self.session(f.session, &mut table);
-                        permit.send(Request::Udp(session));
+                    let full = {
+                        let mut table = self.table.lock().unwrap();
+                        #[cfg(feature = "server")]
+                        if !table.contains_key(&f.session) {
+                            let Some(sender) = inbound.as_ref() else { continue };
+                            if table.len() >= MAX_INCOMING_SESSIONS { continue; }
+                            // Reserve the queue slot before creating the session; dropping it
+                            // under this lock would attempt to remove the same entry.
+                            let Ok(permit) = sender.try_reserve() else { continue };
+                            let session = self.session(f.session, &mut table);
+                            permit.send(Request::Udp(session));
+                        }
+                        table.get_mut(&f.session).is_some_and(|slot| slot.push(f))
+                    };
+                    if full && !accept {
+                        tokio::task::yield_now().await;
                     }
-                    if let Some(slot) = table.get_mut(&f.session) { slot.push(f); }
                 }
                 _ = clock.tick(), if accept => {
                     self.table.lock().unwrap().retain(|_, entry| entry.active.elapsed() < IDLE);
@@ -302,19 +330,20 @@ fn write_header(
 
 /// Reuse any prefix left by the IP and UDP headers. Never include bytes from
 /// the old headers on the wire. Retain the original on the slow path.
-fn prepend(
+fn prepend<T: AsRef<[u8]>>(
     session: u32,
     packet: u16,
     destination: &str,
-    frame: Bytes,
+    frame: T,
     offset: usize,
     mtu: usize,
-) -> Result<Bytes, Bytes> {
+    edit: impl FnOnce(T) -> Result<BytesMut, T>,
+) -> Result<Bytes, T> {
     let n = header_size(destination);
-    if offset < n || n >= mtu || frame.len() - offset > mtu - n {
+    if offset < n || n >= mtu || frame.as_ref().len() - offset > mtu - n {
         return Err(frame);
     }
-    let mut bytes = frame.try_into_mut()?;
+    let mut bytes = edit(frame)?;
     bytes.advance(offset - n);
     write_header(&mut &mut bytes[..n], session, packet, 0, 1, destination);
     Ok(bytes.freeze())
@@ -347,8 +376,18 @@ fn datagrams<'a>(
 }
 
 impl UdpSession {
+    /// Budget for ordinary datagrams, so a downstream dispatcher can absorb
+    /// the same burst without increasing its limit for fragmented datagrams.
+    #[cfg(feature = "server")]
+    pub fn normal_queue_limit(&self) -> usize {
+        self.table
+            .upgrade()
+            .map_or(NORMAL_QUEUE, |router| router.normal_queue)
+    }
+
     pub fn send(&self, destination: &str, data: &[u8]) -> io::Result<()> {
-        let (id, mtu) = self.prepare(destination, data.len())?;
+        wire::address(destination)?;
+        let (id, mtu) = self.prepare(data.len())?;
         self.submit(id, mtu, destination, data)
     }
 
@@ -356,19 +395,55 @@ impl UdpSession {
     /// its prefix to the Hysteria2 header. Shared, short and fragmented
     /// packets use the ordinary encoder.
     pub fn send_frame(&self, destination: &str, frame: Bytes, offset: usize) -> io::Result<()> {
+        let parsed = destination
+            .parse()
+            .map_err(|_| invalid("invalid Hysteria2 destination"))?;
+        self.send_frame_to(&parsed, frame, offset)
+    }
+
+    /// As `send_frame`, but reuse the parsed address for a series of packets.
+    pub fn send_frame_to(
+        &self,
+        destination: &Authority,
+        frame: Bytes,
+        offset: usize,
+    ) -> io::Result<()> {
+        self.send_buffer(destination, frame, offset, Bytes::try_into_mut)
+    }
+
+    /// Like `send_frame_to`, retaining an exclusive slice of a shared allocation.
+    /// The caller can keep using the remaining portion of its receive buffer.
+    pub fn send_mut_frame_to(
+        &self,
+        destination: &Authority,
+        frame: BytesMut,
+        offset: usize,
+    ) -> io::Result<()> {
+        self.send_buffer(destination, frame, offset, Ok)
+    }
+
+    fn send_buffer<T: AsRef<[u8]>>(
+        &self,
+        destination: &Authority,
+        frame: T,
+        offset: usize,
+        edit: impl FnOnce(T) -> Result<BytesMut, T>,
+    ) -> io::Result<()> {
         let n = frame
+            .as_ref()
             .len()
             .checked_sub(offset)
             .ok_or_else(|| invalid("invalid payload offset"))?;
-        let (id, mtu) = self.prepare(destination, n)?;
-        match prepend(self.id, id, destination, frame, offset, mtu) {
+        wire::validate(destination)?;
+        let destination = destination.as_str();
+        let (id, mtu) = self.prepare(n)?;
+        match prepend(self.id, id, destination, frame, offset, mtu, edit) {
             Ok(msg) => self.conn.send_datagram(msg).map_err(io::Error::other),
-            Err(frame) => self.submit(id, mtu, destination, &frame[offset..]),
+            Err(frame) => self.submit(id, mtu, destination, &frame.as_ref()[offset..]),
         }
     }
 
-    fn prepare(&self, destination: &str, n: usize) -> io::Result<(u16, usize)> {
-        wire::address(destination)?;
+    fn prepare(&self, n: usize) -> io::Result<(u16, usize)> {
         if n > MAX_PAYLOAD {
             return Err(invalid("UDP payload exceeds limit"));
         }
@@ -408,6 +483,13 @@ impl UdpSession {
 
     /// Receives a datagram while retaining the QUIC buffer for unfragmented payloads.
     pub async fn recv_bytes(&mut self) -> io::Result<(String, Bytes)> {
+        let (authority, data) = self.recv_authority().await?;
+        Ok((authority.as_str().to_owned(), data))
+    }
+
+    /// Receive a validated address and a datagram without re-parsing the address.
+    /// Both values may share the QUIC receive buffer until dropped.
+    pub async fn recv_authority(&mut self) -> io::Result<(Authority, Bytes)> {
         tokio::select! {
             p = self.receiver.recv() => p.ok_or_else(|| invalid("Hysteria2 UDP session expired")),
             _ = self.conn.closed() => Err(invalid("Hysteria2 connection closed")),
@@ -446,7 +528,7 @@ mod tests {
             packet: 18,
             count: 2,
             index,
-            address: "example.org:53".into(),
+            address: Authority::from_static("example.org:53"),
             data: Bytes::from_static(data),
         }
     }
@@ -454,6 +536,7 @@ mod tests {
     fn reorder_duplicates_and_conflicting_destination() {
         let (sender, mut receiver) = mpsc::channel(3);
         let mut slot = Slot {
+            normal_queue: NORMAL_QUEUE,
             sender,
             generation: Arc::new(()),
             queue_drops: Arc::default(),
@@ -463,13 +546,19 @@ mod tests {
         slot.push(fragment(1, b"second"));
         slot.push(fragment(1, b"duplicate"));
         let mut different = fragment(0, b"wrong");
-        different.address = "different.test:53".into();
+        different.address = Authority::from_static("different.test:53");
         slot.push(different);
+        let mut changed_case = fragment(0, b"wrong");
+        changed_case.address = Authority::from_static("EXAMPLE.org:53");
+        slot.push(changed_case);
         assert!(receiver.try_recv().is_err());
         slot.push(fragment(0, b"first"));
         assert_eq!(
             receiver.try_recv().unwrap(),
-            ("example.org:53".into(), Bytes::from_static(b"firstsecond"))
+            (
+                Authority::from_static("example.org:53"),
+                Bytes::from_static(b"firstsecond")
+            )
         );
         let mut huge = fragment(0, b"");
         huge.data = Bytes::from(vec![0; MAX_PAYLOAD]);
@@ -492,18 +581,65 @@ mod tests {
                     let shared = frame.clone();
                     let before = frame[offset..].as_ptr();
                     let mtu = (header + size).max(header + 1);
-                    let frame = prepend(95, 0xfffd, &address, frame, offset, mtu).unwrap_err();
+                    let frame = prepend(
+                        95,
+                        0xfffd,
+                        &address,
+                        frame,
+                        offset,
+                        mtu,
+                        Bytes::try_into_mut,
+                    )
+                    .unwrap_err();
                     assert_eq!(frame, shared);
                     drop(shared);
-                    let frame = prepend(95, 0xfffd, &address, frame, offset, mtu - 1).unwrap_err();
-                    let frame = prepend(95, 0xfffd, &address, frame, header - 1, mtu).unwrap_err();
-                    let result = prepend(95, 0xfffd, &address, frame, offset, mtu).unwrap();
+                    let frame = prepend(
+                        95,
+                        0xfffd,
+                        &address,
+                        frame,
+                        offset,
+                        mtu - 1,
+                        Bytes::try_into_mut,
+                    )
+                    .unwrap_err();
+                    let frame = prepend(
+                        95,
+                        0xfffd,
+                        &address,
+                        frame,
+                        header - 1,
+                        mtu,
+                        Bytes::try_into_mut,
+                    )
+                    .unwrap_err();
+                    let result = prepend(
+                        95,
+                        0xfffd,
+                        &address,
+                        frame,
+                        offset,
+                        mtu,
+                        Bytes::try_into_mut,
+                    )
+                    .unwrap();
                     assert_eq!(result[header..].as_ptr(), before);
                     let expected = datagrams(95, 0xfffd, &address, &payload, mtu)
                         .unwrap()
                         .next()
                         .unwrap();
                     assert_eq!(result, expected);
+
+                    let mut pool = BytesMut::with_capacity(offset + size + 8);
+                    pool.resize(offset, 0x5a);
+                    pool.extend_from_slice(&payload);
+                    let ptr = pool[offset..].as_ptr();
+                    let frame = pool.split();
+                    pool.extend_from_slice(b"retained");
+                    let result = prepend(95, 0xfffd, &address, frame, offset, mtu, Ok).unwrap();
+                    assert_eq!(result[header..].as_ptr(), ptr);
+                    assert_eq!(result, expected);
+                    assert_eq!(&pool[..], b"retained");
                 }
             }
         }
@@ -529,7 +665,7 @@ mod tests {
                     assert_eq!((part.session, part.packet), (17, u16::MAX));
                     assert_eq!(usize::from(part.index), i);
                     assert_eq!(usize::from(part.count), size.div_ceil(usable).max(1));
-                    assert_eq!(part.address, address);
+                    assert_eq!(part.address.as_str(), address);
                     reassembled.extend_from_slice(&part.data);
                     count += 1;
                 }
@@ -548,6 +684,51 @@ mod tests {
     }
 
     #[test]
+    fn address_and_data_reuse_the_datagram_and_preserve_wire_validation() {
+        for address in [
+            "example.org:53",
+            "192.0.2.1:8080",
+            "[2001:db8::1]:443",
+            "EXAMPLE.test:1",
+        ] {
+            let frame = datagrams(5, 6, address, b"hello", 1400)
+                .unwrap()
+                .next()
+                .unwrap();
+            let start = header_size(address);
+            let payload = frame.as_ptr().wrapping_add(start);
+            let host = frame.as_ptr().wrapping_add(start - address.len());
+            let fragment = Fragment::parse(frame).unwrap();
+            assert_eq!(fragment.address.as_str(), address);
+            assert_eq!(fragment.address.as_str().as_ptr(), host);
+            assert_eq!(fragment.data.as_ptr(), payload);
+            assert_eq!(fragment.data, &b"hello"[..]);
+        }
+        for address in [
+            "",
+            "a",
+            "a:0",
+            ":1",
+            "x:65536",
+            "user@x:53",
+            "x:1/",
+            "[::1",
+            "x y:42",
+        ] {
+            assert!(wire::address(address).is_err());
+            let frame = datagrams(5, 6, address, b"hello", 1400)
+                .unwrap()
+                .next()
+                .unwrap();
+            assert!(Fragment::parse(frame).is_none());
+        }
+        let mut frame = vec![0, 0, 0, 2, 0, 1, 0, 1, 4, 0xff, b':', b'5', b'3'];
+        assert!(Fragment::parse(Bytes::copy_from_slice(&frame)).is_none());
+        frame[9] = b'x';
+        assert!(Fragment::parse(frame.into()).is_some());
+    }
+
+    #[test]
     fn rejects_truncated_and_impossible_datagrams() {
         for bytes in [
             &[][..],
@@ -562,45 +743,81 @@ mod tests {
 
     #[test]
     fn receive_queue_accepts_small_bursts_and_limits_large_packets() {
+        for normal_queue in [NORMAL_QUEUE, SERVER_QUEUE] {
+            let (sender, mut receiver) = mpsc::channel(RECEIVE_QUEUE);
+            let slot = Slot {
+                normal_queue,
+                sender,
+                generation: Arc::new(()),
+                queue_drops: Arc::default(),
+                pending: Vec::new(),
+                active: Instant::now(),
+            };
+            let large = SMALL_PAYLOAD + 1;
+            for _ in 0..LARGE_QUEUE {
+                slot.reserve(large, 16).unwrap().send((
+                    Authority::from_static("example.org:53"),
+                    Bytes::from(vec![0; large]),
+                ));
+            }
+            assert!(slot.reserve(large, 16).is_none());
+            for _ in LARGE_QUEUE..normal_queue {
+                slot.reserve(SMALL_PAYLOAD, 16).unwrap().send((
+                    Authority::from_static("example.org:53"),
+                    Bytes::from(vec![0; SMALL_PAYLOAD]),
+                ));
+            }
+            assert!(slot.reserve(BURST_PAYLOAD + 1, 16).is_none());
+            assert!(slot.reserve(1, BURST_PAYLOAD + 1).is_none());
+            for _ in normal_queue..RECEIVE_QUEUE {
+                slot.reserve(BURST_PAYLOAD, 16).unwrap().send((
+                    Authority::from_static("example.org:53"),
+                    Bytes::from_static(&[0; BURST_PAYLOAD]),
+                ));
+            }
+            assert!(slot.reserve(1, 16).is_none());
+            assert_eq!(receiver.len(), RECEIVE_QUEUE);
+            assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 4);
+            receiver.close();
+            assert!(slot.reserve(1, 16).is_none());
+            assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 4);
+        }
+    }
+
+    #[test]
+    fn only_a_successful_fill_of_the_normal_queue_requests_a_turn() {
         let (sender, mut receiver) = mpsc::channel(RECEIVE_QUEUE);
-        let slot = Slot {
+        let mut slot = Slot {
+            normal_queue: NORMAL_QUEUE,
             sender,
             generation: Arc::new(()),
             queue_drops: Arc::default(),
             pending: Vec::new(),
             active: Instant::now(),
         };
-        let large = SMALL_PAYLOAD + 1;
-        for _ in 0..LARGE_QUEUE {
-            slot.reserve(large, 16)
-                .unwrap()
-                .send((String::new(), Bytes::from(vec![0; large])));
+        let single = |data| Fragment {
+            count: 1,
+            ..fragment(0, data)
+        };
+        let packet = || single(&[9; 1152]);
+        for _ in 1..NORMAL_QUEUE {
+            assert!(!slot.push(packet()));
         }
-        assert!(slot.reserve(large, 16).is_none());
-        for _ in LARGE_QUEUE..NORMAL_QUEUE {
-            slot.reserve(SMALL_PAYLOAD, 16)
-                .unwrap()
-                .send((String::new(), Bytes::from(vec![0; SMALL_PAYLOAD])));
-        }
-        assert!(slot.reserve(BURST_PAYLOAD + 1, 16).is_none());
-        assert!(slot.reserve(1, BURST_PAYLOAD + 1).is_none());
-        for _ in NORMAL_QUEUE..RECEIVE_QUEUE {
-            slot.reserve(BURST_PAYLOAD, 16)
-                .unwrap()
-                .send((String::new(), Bytes::from_static(&[0; BURST_PAYLOAD])));
-        }
-        assert!(slot.reserve(1, 16).is_none());
-        assert_eq!(receiver.len(), RECEIVE_QUEUE);
-        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 4);
-        receiver.close();
-        assert!(slot.reserve(1, 16).is_none());
-        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 4);
+        assert!(slot.push(packet()));
+        assert!(!slot.push(packet()));
+        assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 1);
+        receiver.try_recv().unwrap();
+        assert!(slot.push(packet()));
+        receiver.try_recv().unwrap();
+        assert!(!slot.push(single(&[9; 160])));
+        assert_eq!(receiver.len(), NORMAL_QUEUE);
     }
 
     #[test]
     fn unfragmented_payload_keeps_the_quic_buffer() {
         let (sender, mut receiver) = mpsc::channel(1);
         let mut slot = Slot {
+            normal_queue: NORMAL_QUEUE,
             sender,
             generation: Arc::new(()),
             queue_drops: Arc::default(),

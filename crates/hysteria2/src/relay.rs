@@ -56,6 +56,33 @@ impl DownloadStart {
     }
 }
 
+/// A full connection wakes several writers on the same ACK. A bulk
+/// response that immediately polls again can repeatedly take all the
+/// credit before a new response writes even its header. Give other
+/// tasks one turn *after* a blocked poll, without a timer or a lock.
+async fn write_turn<T>(
+    bulk: bool,
+    mut write: impl FnMut(&mut std::task::Context<'_>) -> std::task::Poll<T>,
+) -> T {
+    use std::{future::poll_fn, task::Poll};
+    loop {
+        let mut waited = false;
+        let result = poll_fn(|cx| {
+            if waited {
+                return Poll::Ready(None);
+            }
+            let next = write(cx);
+            waited = bulk && next.is_pending();
+            next.map(Some)
+        })
+        .await;
+        if let Some(result) = result {
+            return result;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 impl Stream {
     /// Relay a connected TCP socket while keeping the QUIC session alive.
     /// The callbacks count bytes accepted by QUIC and read from QUIC, respectively.
@@ -75,6 +102,8 @@ impl Stream {
             #[cfg(feature = "server")]
             let mut start = DownloadStart::new(self._client.is_none());
             let mut capacity = 8192;
+            #[cfg(feature = "server")]
+            let mut bulk = false;
             let mut buf = BytesMut::with_capacity(capacity);
             loop {
                 if buf.capacity() == 0 {
@@ -99,10 +128,26 @@ impl Stream {
                     std::mem::take(&mut buf).freeze()
                 };
                 while !pending.is_empty() {
-                    let written = self
-                        .send
-                        .write_chunks(std::slice::from_mut(&mut pending))
-                        .await?;
+                    #[cfg(feature = "server")]
+                    let share = bulk
+                        && self
+                            .inbound_streams
+                            .as_ref()
+                            .is_some_and(|s| std::sync::Arc::strong_count(s) > 2);
+                    #[cfg(not(feature = "server"))]
+                    let share = false;
+                    let written = write_turn(share, |cx| {
+                        let result = self
+                            .send
+                            .poll_write_chunks(cx, std::slice::from_mut(&mut pending));
+                        Self::writer_waiting(self._client.as_deref(), result.is_pending());
+                        result
+                    })
+                    .await?;
+                    #[cfg(feature = "server")]
+                    {
+                        bulk = self._client.is_none();
+                    }
                     if written.bytes == 0 {
                         return Err(io::ErrorKind::WriteZero.into());
                     }
@@ -196,6 +241,35 @@ mod tests {
             assert!(partial.should_yield(128 * 1024));
         }
         assert!(!partial.should_yield(256 * 1024));
+    }
+
+    #[tokio::test]
+    async fn only_blocked_bulk_responses_defer_their_retry() {
+        use std::{cell::Cell, pin::pin, task::Poll};
+
+        for bulk in [false, true] {
+            let polls = Cell::new(0);
+            let mut write = pin!(write_turn(bulk, |cx| {
+                let n = polls.get();
+                polls.set(n + 1);
+                if n == 0 {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(7)
+                }
+            }));
+            assert!(futures_util::poll!(write.as_mut()).is_pending());
+            if bulk {
+                assert!(futures_util::poll!(write.as_mut()).is_pending());
+                assert_eq!(polls.get(), 1);
+            }
+            assert_eq!(write.await, 7);
+            assert_eq!(polls.get(), 2);
+
+            let mut ready = pin!(write_turn(bulk, |_| Poll::Ready(3)));
+            assert_eq!(futures_util::poll!(ready.as_mut()), Poll::Ready(3));
+        }
     }
 
     #[tokio::test]

@@ -646,12 +646,18 @@ impl Prepared {
                             continue;
                         };
                         let data = &packet[meta.header + 8..];
+                        let mut give_turn = false;
                         if let Some(permit) = UdpQueueDrops::reserve(
                             &owner.udp_queue_drops.input,
                             &udp_input,
                             data.len(),
                             64,
                         ) {
+                            // The reader and the dispatcher share a task.
+                            // Let the dispatcher run before its input fills.
+                            let queued = udp_input.max_capacity() - udp_input.capacity();
+                            give_turn = data.len() > crate::datagram::BURST_PAYLOAD
+                                && queued.is_multiple_of(UDP_FLOW_QUEUE);
                             // Copy a borrowed driver slot before the relay
                             // can await. Reassembled packets are already
                             // owned. Keep the header as spare space for the
@@ -670,6 +676,11 @@ impl Prepared {
                                     can_fragment: fragmented || meta.src.is_ipv4() && !meta.df,
                                 },
                             ));
+                        }
+                        if give_turn {
+                            #[cfg(windows)]
+                            drop(received);
+                            tokio::task::yield_now().await;
                         }
                         continue;
                     }
@@ -790,6 +801,7 @@ async fn udp_flows(
     struct Sink {
         tx: mpsc::Sender<crate::sniff::Captured>,
         normal_limit: usize,
+        stalled: bool,
     }
     let mut flows: HashMap<(SocketAddr, SocketAddr), Sink> = HashMap::new();
     let mut jobs = JoinSet::new();
@@ -805,8 +817,10 @@ async fn udp_flows(
             return Ok(());
         };
         let key = (source, dest);
-        if let Some(sink) = flows.get(&key).filter(|s| !s.tx.is_closed()) {
+        if let Some(sink) = flows.get_mut(&key).filter(|s| !s.tx.is_closed()) {
             let len = data.packet.len() - data.offset;
+            UdpQueueDrops::yield_on_burst(&sink.tx, len, sink.normal_limit, &mut sink.stalled)
+                .await;
             UdpQueueDrops::enqueue_flow(
                 &owner.udp_queue_drops.to_flow,
                 &sink.tx,
@@ -830,7 +844,14 @@ async fn udp_flows(
         };
         let (tx, packets) = mpsc::channel(UDP_BURST_QUEUE);
         let _ = tx.try_send(data);
-        flows.insert(key, Sink { tx, normal_limit });
+        flows.insert(
+            key,
+            Sink {
+                tx,
+                normal_limit,
+                stalled: false,
+            },
+        );
         let back = back.clone();
         let ptb = ptb.clone();
         let ctx = owner.clone();

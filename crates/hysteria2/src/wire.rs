@@ -5,10 +5,46 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(crate) const MAX_ADDRESS: usize = 2048;
 
+// These are optional transport hints on an authenticated HTTP/3 exchange.
+// A missing or unrecognised hint cannot grant UDP or raise a local rate.
+pub(crate) fn peer_rate(headers: &http::HeaderMap) -> u64 {
+    let Some(value) = headers.get("hysteria-cc-rx").and_then(|v| v.to_str().ok()) else {
+        return 0;
+    };
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return 0;
+    }
+    // Preserve the server's explicit upper bound on numeric values. On
+    // the client the local limit is always applied before using this value.
+    value.parse().unwrap_or(u64::MAX)
+}
+
+pub(crate) fn response_limits(headers: &http::HeaderMap, upload: u64) -> (bool, u64) {
+    // Match Go's ParseBool true spellings. Other values leave TCP usable.
+    let udp = matches!(
+        headers.get("hysteria-udp").map(http::HeaderValue::as_bytes),
+        Some(b"true" | b"True" | b"TRUE" | b"1" | b"t" | b"T")
+    );
+    let rate = if headers.get("hysteria-cc-rx").is_some_and(|v| v == "auto") {
+        0
+    } else {
+        match peer_rate(headers) {
+            0 => upload,
+            remote => upload.min(remote),
+        }
+    };
+    (udp, rate)
+}
+
 pub(crate) fn address(value: &str) -> io::Result<()> {
     let authority = value
         .parse::<http::uri::Authority>()
         .map_err(|_| invalid("invalid Hysteria2 destination"))?;
+    validate(&authority)
+}
+
+pub(crate) fn validate(authority: &http::uri::Authority) -> io::Result<()> {
+    let value = authority.as_str();
     if value.len() > MAX_ADDRESS
         || value.contains('@')
         || authority.host().is_empty()
@@ -63,4 +99,46 @@ pub(crate) async fn field(
     let mut value = vec![0; len as usize];
     stream.read_exact(&mut value).await?;
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn response_accepts_only_positive_udp_spellings() {
+        let mut h = HeaderMap::new();
+        assert_eq!(response_limits(&h, 123), (false, 123));
+        for value in ["true", "1", "t", "T", "True", "TRUE"] {
+            h.insert("hysteria-udp", HeaderValue::from_static(value));
+            assert_eq!(response_limits(&h, 123), (true, 123), "{value}");
+        }
+        for value in [
+            "false", "0", "f", "F", "False", "FALSE", "", "yes", "trUe", "0.0",
+        ] {
+            h.insert("hysteria-udp", HeaderValue::from_static(value));
+            assert_eq!(response_limits(&h, 123), (false, 123), "{value}");
+        }
+    }
+
+    #[test]
+    fn receive_hint_cannot_increase_configured_upload() {
+        let mut h = HeaderMap::new();
+        h.insert("hysteria-udp", HeaderValue::from_static("1"));
+        for (value, received, tx) in [
+            ("auto", 0, 0),
+            ("0", 0, 123),
+            ("", 0, 123),
+            ("unspecified", 0, 123),
+            ("45", 45, 45),
+            ("555", 555, 123),
+            ("18446744073709551616", u64::MAX, 123),
+        ] {
+            h.insert("hysteria-cc-rx", HeaderValue::from_static(value));
+            assert_eq!(peer_rate(&h), received);
+            assert_eq!(response_limits(&h, 123), (true, tx));
+            assert_eq!(response_limits(&h, 0), (true, 0));
+        }
+    }
 }

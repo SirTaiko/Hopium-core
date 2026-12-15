@@ -1,26 +1,108 @@
 use crate::{
-    config::Outbound,
+    config::{Optimisation, Outbound},
     platform::{Egress, NetworkPath},
     resolve::Context,
     wire::invalid,
 };
 use futures_util::future::{BoxFuture, FutureExt, Shared};
-use mvpn_hysteria2::{Client, ClientConfig};
+use mvpn_hysteria2::{Client, ClientConfig, CongestionControl, Stream, TcpReservation};
 use std::{
     io,
     net::SocketAddr,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
+use tokio::time::{Duration, Instant, timeout};
 use tokio_util::sync::CancellationToken;
+
+const MAX_SESSIONS: usize = 4;
+// A just-closed authentication stream can return credit a little later.
+const CREDIT_GRACE: Duration = Duration::from_millis(10);
+const BLOCKED_EXPANSION_TIMEOUT: Duration = Duration::from_secs(3);
+const EXPANSION_BACKOFF: Duration = Duration::from_secs(5);
+const SPARE_IDLE: Duration = Duration::from_secs(10);
 
 type Candidate = (SocketAddr, NetworkPath);
 type Dial = Shared<BoxFuture<'static, Result<Arc<Entry>, Arc<io::Error>>>>;
 struct Entry {
     route: Candidate,
     client: Client,
+    // Optional TCP siblings belong to this authenticated route. Replacing
+    // the primary never publishes a late result on the new route.
+    parallel: OnceLock<Arc<Mutex<Parallel>>>,
+}
+
+#[derive(Default)]
+struct Parallel {
+    clients: Vec<Client>,
+    opening: Weak<Flight>,
+    retry_at: Option<Instant>,
+    keep_until: Option<Instant>,
+    cleanup: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Parallel {
+    fn drop(&mut self) {
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup.abort();
+        }
+    }
+}
+
+impl Parallel {
+    // QUIC keepalives outlive an application burst. Keep one weakly owned
+    // timer per expanded route and never retire a live or borrowed handle.
+    fn trim_when_idle(&mut self, shared: &Arc<Mutex<Self>>) {
+        let until = Instant::now() + SPARE_IDLE;
+        self.keep_until = Some(until);
+        if self.cleanup.is_some() {
+            return;
+        }
+        let weak = Arc::downgrade(shared);
+        self.cleanup = Some(tokio::spawn(async move {
+            let mut next = until;
+            loop {
+                tokio::time::sleep_until(next).await;
+                let Some(shared) = weak.upgrade() else { return };
+                let mut set = shared.lock().unwrap();
+                let now = Instant::now();
+                if let Some(at) = set.keep_until
+                    && at > now
+                {
+                    next = at;
+                    continue;
+                }
+                set.clients.retain(|client| !client.is_unused());
+                if set.clients.is_empty() {
+                    set.cleanup = None;
+                    return;
+                }
+                next = now + SPARE_IDLE;
+            }
+        }));
+    }
+
+    /// Snapshot occupancy once. A concurrent close may change the next
+    /// selection, but cannot change the comparator midway through sorting.
+    fn ordered(&mut self, primary: &Client) -> Vec<Client> {
+        self.clients.retain(|client| !client.is_closed());
+        if self.clients.is_empty() {
+            return Vec::new();
+        }
+        let mut order = [(0, primary); MAX_SESSIONS];
+        let count = self.clients.len() + 1;
+        for (slot, client) in order
+            .iter_mut()
+            .zip(std::iter::once(primary).chain(&self.clients))
+        {
+            *slot = (client.active_tcp_streams(), client);
+        }
+        let order = &mut order[..count];
+        order.sort_by_key(|(active, _)| *active);
+        order.iter().map(|(_, client)| (*client).clone()).collect()
+    }
 }
 struct Flight {
     // Canonicalized only for comparison; dialing retains resolver preference.
@@ -34,7 +116,7 @@ struct State {
     opening: Weak<Flight>,
 }
 
-/// One authenticated session for new flows. Old streams own their transport.
+/// One primary for UDP and sequential TCP. Old streams own their transport.
 /// Only callers own an outstanding handshake; cancelling the last waiter
 /// releases its sockets without leaving an unpolled future inside the pool.
 pub(super) struct Pool {
@@ -62,6 +144,10 @@ impl Pool {
     }
 
     pub async fn acquire(&self, ctx: &Context, out: &Outbound) -> io::Result<Client> {
+        Ok(self.primary(ctx, out).await?.client.clone())
+    }
+
+    async fn primary(&self, ctx: &Context, out: &Outbound) -> io::Result<Arc<Entry>> {
         let generation = self.requests.fetch_add(1, Ordering::Relaxed);
         let ips = ctx.endpoint_ips(out).await?;
         let egress = ctx.snapshot.egress;
@@ -83,7 +169,7 @@ impl Pool {
                 && !entry.client.is_closed()
                 && key.binary_search(&entry.route).is_ok()
             {
-                let client = entry.client.clone();
+                let client = entry.clone();
                 state.generation = state.generation.max(generation);
                 return Ok(client);
             }
@@ -112,7 +198,117 @@ impl Pool {
         if state.opening.ptr_eq(&Arc::downgrade(&flight)) {
             state.current = Some(entry.clone());
         }
-        Ok(entry.client.clone())
+        Ok(entry)
+    }
+
+    pub async fn open_tcp(
+        &self,
+        ctx: &Context,
+        out: &Outbound,
+        destination: &str,
+        fast_open: bool,
+    ) -> io::Result<Stream> {
+        let entry = self.primary(ctx, out).await?;
+        // Never multiply a configured bandwidth or a negotiated fixed rate.
+        let allow_pool = ctx.snapshot.cfg.optimisation == Optimisation::Server
+            && out.up_mbps == 0
+            && out.down_mbps == 0
+            && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_));
+        let result = if allow_pool {
+            let reservation = self.reserve(&entry, ctx.snapshot.egress).await;
+            match reservation {
+                // Once a lane is selected, never repeat its destination
+                // request because a different lane happened to close.
+                Ok(reservation) => return reservation.open(destination, fast_open).await,
+                Err(error) => Err(error),
+            }
+        } else {
+            Client::open_tcp_on_any(std::slice::from_ref(&entry.client), destination, fast_open)
+                .await
+        };
+        match result {
+            Err(e) if e.kind() != io::ErrorKind::ConnectionRefused && entry.client.is_closed() => {
+                // A stale primary can disappear before opening. Never send
+                // caller payload twice or retry a destination rejection.
+                let next = self.primary(ctx, out).await?;
+                Client::open_tcp_on_any(std::slice::from_ref(&next.client), destination, fast_open)
+                    .await
+            }
+            result => result,
+        }
+    }
+
+    async fn reserve(&self, primary: &Entry, egress: Egress) -> io::Result<TcpReservation> {
+        loop {
+            if self.stop.is_cancelled() {
+                return Err(invalid("Hysteria2 pool stopped"));
+            }
+            // Keep the uncontended path allocation-free, including the first
+            // request. An expansion is only polled if all QUIC opens block.
+            let (extra, can_grow) = if let Some(parallel) = primary.parallel.get() {
+                let mut set = parallel.lock().unwrap();
+                let clients = set.ordered(&primary.client);
+                if !clients.is_empty() && primary.client.active_tcp_streams() != 0 {
+                    set.keep_until = Some(Instant::now() + SPARE_IDLE);
+                }
+                let can_grow = clients.len() < MAX_SESSIONS
+                    && !set.retry_at.is_some_and(|at| at > Instant::now());
+                (clients, can_grow)
+            } else {
+                (Vec::new(), true)
+            };
+            let clients = if extra.is_empty() {
+                std::slice::from_ref(&primary.client)
+            } else {
+                &extra
+            };
+            tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => return Err(invalid("Hysteria2 pool stopped")),
+                result = Client::reserve_tcp_on_any(clients) => return result,
+                _ = self.expand(primary, egress, clients.len()), if can_grow => {}
+            }
+        }
+    }
+
+    async fn expand(&self, primary: &Entry, egress: Egress, previous: usize) {
+        // The existing open futures remain armed and win immediately on
+        // MAX_STREAMS. Do not start a new QUIC handshake for a short gap.
+        tokio::time::sleep(CREDIT_GRACE).await;
+        let parallel = primary.parallel.get_or_init(Arc::default);
+        let flight = {
+            let mut set = parallel.lock().unwrap();
+            if set.clients.len() + 1 != previous
+                || set.retry_at.is_some_and(|at| at > Instant::now())
+            {
+                return;
+            }
+            // Only callers own the extra handshake. The last waiter can
+            // abandon it without leaving a background dial behind.
+            if let Some(pending) = set.opening.upgrade() {
+                pending
+            } else {
+                let pending = self.start(vec![primary.route], egress, vec![primary.route]);
+                set.opening = Arc::downgrade(&pending);
+                pending
+            }
+        };
+        let result = timeout(BLOCKED_EXPANSION_TIMEOUT, flight.dial.clone()).await;
+        let mut set = parallel.lock().unwrap();
+        if !set.opening.ptr_eq(&Arc::downgrade(&flight)) {
+            return;
+        }
+        set.opening = Weak::new();
+        if let Ok(Ok(new)) = result
+            && matches!(new.client.congestion_control(), CongestionControl::Bbr(_))
+            && !new.client.is_closed()
+        {
+            set.clients.push(new.client.clone());
+            set.trim_when_idle(parallel);
+            set.retry_at = None;
+        } else {
+            set.retry_at = Some(Instant::now() + EXPANSION_BACKOFF);
+        }
     }
 
     fn start(&self, key: Vec<Candidate>, egress: Egress, routes: Vec<Candidate>) -> Arc<Flight> {
@@ -128,6 +324,7 @@ impl Pool {
             Ok(Arc::new(Entry {
                 route: (peer, path),
                 client,
+                parallel: OnceLock::new(),
             }))
         }
         .boxed()

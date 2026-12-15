@@ -187,12 +187,15 @@ where
         }
         Ok(())
     }
+    /// Return the inspected bytes while releasing the borrow on a stream
+    /// that must remain accessible during outbound setup.
+    pub fn into_prefix(self) -> BytesMut {
+        self.prefix
+    }
+
     pub async fn replay(mut self) -> io::Result<Replay<T>> {
         self.open().await?;
-        Ok(Replay {
-            inner: self.inner.unwrap(),
-            prefix: self.prefix,
-        })
+        Ok(Replay::new(self.inner.unwrap(), self.prefix))
     }
 }
 #[async_trait::async_trait]
@@ -238,8 +241,12 @@ pub(crate) struct Replay<T> {
     inner: T,
     prefix: BytesMut,
 }
-#[cfg(feature = "tun")]
 impl<T> Replay<T> {
+    pub fn new(inner: T, prefix: BytesMut) -> Self {
+        Self { inner, prefix }
+    }
+
+    #[cfg(feature = "tun")]
     pub fn into_parts(self) -> (T, BytesMut) {
         (self.inner, self.prefix)
     }

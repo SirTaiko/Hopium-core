@@ -197,6 +197,26 @@ impl Response {
         Poll::Ready(Ok(()))
     }
 }
+#[cfg(target_os = "linux")]
+impl ClientStream<tokio::net::TcpStream> {
+    /// Plain VLESS has no framing after the response. The peer may wait
+    /// for the first application bytes, so writes must remain independent
+    /// of the header read. Never read ahead into the payload.
+    pub(crate) fn split_plain(
+        &mut self,
+    ) -> (
+        tokio::net::tcp::WriteHalf<'_>,
+        impl Future<Output = io::Result<tokio::net::tcp::ReadHalf<'_>>> + '_,
+    ) {
+        let (mut reader, writer) = self.stream.split();
+        let response = &mut self.response;
+        (writer, async move {
+            std::future::poll_fn(|cx| response.poll(&mut reader, cx, false)).await?;
+            Ok(reader)
+        })
+    }
+}
+
 impl<S: AsyncRead + Unpin> AsyncRead for ClientStream<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,

@@ -3,7 +3,8 @@ use futures_util::{FutureExt, future::BoxFuture};
 use std::{future::Future, time::Duration};
 
 // Allow about 1 MiB per ms of RTT (over 8 Gbit/s), shared across
-// streams on the same connection. Never reduce a live writer's budget.
+// streams on the same connection. The base limit is monotonic. A blocked
+// single uploader may temporarily wait for some of this credit to return.
 // Stop tracking when fully expanded or on heavy multiplexing.
 const MAX_TRACKED: usize = 16;
 const MIB: u64 = 1024 * 1024;
@@ -37,6 +38,16 @@ impl Budget {
 
     pub(super) fn limit(&self) -> u64 {
         self.limit
+    }
+
+    #[cfg(any(windows, target_os = "linux", test))]
+    fn refill_limit(&self) -> u64 {
+        // Only a short, single upload may wait for a batch of ACKs.
+        if self.limit <= 4 * MIB && self.writers.len() == 1 {
+            self.limit - 256 * 1024
+        } else {
+            self.limit
+        }
     }
 
     pub(super) fn writing(&self) -> bool {
@@ -81,7 +92,7 @@ impl Budget {
 
 // End both tasks when HTTP/3 closes. If the window has already grown,
 // continue polling the same HTTP/3 driver for the rest of the session.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn drive(closed: impl Future, monitor: impl Future<Output = ()>) {
     tokio::pin!(closed);
     tokio::select! {
@@ -90,21 +101,27 @@ pub(super) async fn drive(closed: impl Future, monitor: impl Future<Output = ()>
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod upload {
     use super::Budget;
     use crate::CongestionControl;
     use quinn::{Connection, SendStream};
+    use std::sync::atomic::{AtomicU8, Ordering};
     use std::{
         sync::{Arc, Mutex},
         time::Duration,
     };
     use tokio::sync::Notify;
 
+    const DISABLED: u8 = 0;
+    const WRITABLE: u8 = 1;
+    const REFILLING: u8 = 2;
+
     pub(crate) struct Upload {
         conn: Connection,
         window: Mutex<Budget>,
         active: Notify,
+        state: AtomicU8,
     }
 
     impl Upload {
@@ -118,7 +135,45 @@ mod upload {
                 conn: conn.clone(),
                 window: Mutex::new(window),
                 active: Notify::new(),
+                state: AtomicU8::new(DISABLED),
             }))
+        }
+
+        // A new stream and the periodic path check both restore the full
+        // budget. Concurrent writers skip the lock on the write path.
+        fn configure(&self, window: &Budget, changed: bool) {
+            let state = if window.refill_limit() < window.limit() {
+                WRITABLE
+            } else {
+                DISABLED
+            };
+            let old = self.state.swap(state, Ordering::Relaxed);
+            if changed || old == REFILLING {
+                self.conn.set_send_window(window.limit());
+            }
+        }
+
+        pub(crate) fn writer_waiting(&self, waiting: bool) {
+            let (before, after) = if waiting {
+                (WRITABLE, REFILLING)
+            } else {
+                (REFILLING, WRITABLE)
+            };
+            if self.state.load(Ordering::Relaxed) != before {
+                return;
+            }
+            // Only the fast check above runs outside the lock. A new
+            // stream or an RTT increase could have intervened.
+            let window = self.window.lock().unwrap();
+            if self.state.load(Ordering::Relaxed) == before {
+                self.state.store(after, Ordering::Relaxed);
+                let limit = if waiting {
+                    window.refill_limit()
+                } else {
+                    window.limit()
+                };
+                self.conn.set_send_window(limit);
+            }
         }
 
         pub(crate) fn opened(&self, send: &SendStream) {
@@ -128,9 +183,8 @@ mod upload {
             }
             let idle = !window.writing();
             let rtt = self.conn.rtt();
-            if let Some(limit) = window.opened(rtt, send.stopped()) {
-                self.conn.set_send_window(limit);
-            }
+            let changed = window.opened(rtt, send.stopped()).is_some();
+            self.configure(&window, changed);
             if idle {
                 self.active.notify_one();
             }
@@ -144,9 +198,8 @@ mod upload {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     let mut window = self.window.lock().unwrap();
                     let rtt = self.conn.rtt();
-                    if let Some(limit) = window.refresh(rtt) {
-                        self.conn.set_send_window(limit);
-                    }
+                    let changed = window.refresh(rtt).is_some();
+                    self.configure(&window, changed);
                     if !window.compact() {
                         return;
                     }
@@ -159,13 +212,28 @@ mod upload {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) use upload::Upload;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::future::{pending, ready};
+
+    #[test]
+    fn refill_batch_only_applies_to_one_short_adaptive_stream() {
+        let short = Duration::from_micros(500);
+        let mut budget = Budget::new(true, short);
+        assert_eq!(budget.refill_limit(), 2 * MIB);
+        budget.opened(short, std::future::pending::<()>());
+        assert_eq!(budget.refill_limit(), 2 * MIB - 256 * 1024);
+        assert_eq!(budget.limit(), 2 * MIB);
+        budget.opened(short, std::future::pending::<()>());
+        assert_eq!(budget.refill_limit(), 2 * MIB);
+        budget.refresh(Duration::from_millis(170));
+        assert_eq!(budget.refill_limit(), FULL);
+        assert_eq!(Budget::new(false, short).refill_limit(), FULL);
+    }
 
     #[test]
     fn only_adaptive_connections_start_with_a_path_budget() {
@@ -241,7 +309,7 @@ mod tests {
         assert!(!w.compact());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn http3_lifetime_is_independent_of_the_monitor() {
         assert!(drive(ready(()), pending()).now_or_never().is_some());

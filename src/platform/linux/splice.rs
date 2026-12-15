@@ -177,7 +177,13 @@ pub(crate) async fn try_relay(
             .downcast_ref::<Replay<TcpStream>>()
             .and_then(Replay::plain_socket)
     });
-    match flow.out()?.kind.as_str() {
+    let outbound = flow.out()?;
+    match outbound.kind.as_str() {
+        "vless" if outbound.tls.reality.is_none() => {
+            let client = (&mut *meter.stream as &mut dyn Any)
+                .downcast_mut::<crate::vless::ClientStream<TcpStream>>()?;
+            relay_plain(flow, near?, client).await
+        }
         "vless" => relay_vision(flow, near?, meter).await,
         "direct" => {
             let far = (&*meter.stream as &dyn Any).downcast_ref::<TcpStream>()?;
@@ -204,9 +210,32 @@ async fn relay(flow: &Flow, near: &TcpStream, far: &TcpStream) -> Option<io::Res
     )
 }
 
+async fn relay_plain(
+    flow: &Flow,
+    near: &TcpStream,
+    client: &mut crate::vless::ClientStream<TcpStream>,
+) -> Option<io::Result<()>> {
+    // All fallible setup precedes the first read or write. The ordinary
+    // ClientStream relay can still take over when a pipe is unavailable.
+    let _slot = permit()?;
+    let up = Pipe::new().ok()?;
+    let down = Pipe::new().ok()?;
+    let (writer, confirmed) = client.split_plain();
+    let download = async {
+        let reader = confirmed.await?;
+        copy(reader.as_ref(), near, down, |n| flow.received(n)).await
+    };
+    Some(tokio::try_join!(copy(near, writer.as_ref(), up, |n| flow.sent(n)), download).map(|_| ()))
+}
+
+enum VisionPath {
+    Raw(TcpStream),
+    Buffered,
+}
+
 struct VisionReadGate<'a, T: ?Sized> {
     stream: &'a mut T,
-    socket: &'a OnceLock<TcpStream>,
+    socket: &'a OnceLock<VisionPath>,
     probe: Option<fn(&mut T) -> RawRead<'_>>,
 }
 
@@ -228,13 +257,16 @@ impl<T: AsyncRead + Unpin + ?Sized> AsyncRead for VisionReadGate<'_, T> {
                         .and_then(|socket| TcpStream::from_std(socket.into()));
                     self.probe = None;
                     if let Ok(socket) = socket {
-                        let _ = self.socket.set(socket);
+                        let _ = self.socket.set(VisionPath::Raw(socket));
                         // The download loop checks the socket before treating
                         // an empty read as EOF.
                         return Poll::Ready(Ok(()));
                     }
                 }
-                RawRead::Never => self.probe = None,
+                RawRead::Never => {
+                    self.probe = None;
+                    let _ = self.socket.set(VisionPath::Buffered);
+                }
                 RawRead::NotYet => {}
             }
         }
@@ -344,29 +376,51 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
 
 async fn vision_to_tcp(
     mut reader: impl AsyncRead + Unpin,
-    socket: &OnceLock<TcpStream>,
+    socket: &OnceLock<VisionPath>,
     destination: &TcpStream,
     pipe: Pipe,
     count_buffered: impl Fn(usize),
     count_direct: impl Fn(usize),
 ) -> io::Result<()> {
+    use futures_util::FutureExt;
+    const BATCH: usize = 64 * 1024;
     const INITIAL: usize = 8 * 1024;
     const TLS_RECORD: usize = 16 * 1024;
     let mut buf = vec![0; INITIAL];
     loop {
-        let n = reader.read(&mut buf).await?;
-        if let Some(source) = socket.get() {
+        let mut n = reader.read(&mut buf).await?;
+        if let Some(VisionPath::Raw(source)) = socket.get() {
             tracing::debug!("Vision splice active");
             return copy(source, destination, pipe, count_direct).await;
         }
         if n == 0 {
             return SockRef::from(destination).shutdown(Shutdown::Write);
         }
+        if n == BATCH && buf.len() == BATCH * 2 {
+            // The transport returns at most 64 KiB. Poll for one more ready
+            // chunk, but never block the first on the arrival of the next.
+            match reader.read(&mut buf[n..]).now_or_never() {
+                Some(Ok(m)) if m != 0 => n += m,
+                Some(result) => {
+                    write(destination, &buf[..n], &count_buffered).await?;
+                    result?;
+                    return SockRef::from(destination).shutdown(Shutdown::Write);
+                }
+                None => {}
+            }
+        }
         write(destination, &buf[..n], &count_buffered).await?;
-        // A peer can keep sending full TLS records without switching to Direct.
-        // Grow only after the handshake has filled our small read buffer.
-        if n == INITIAL && buf.len() == INITIAL {
-            buf.resize(TLS_RECORD, 0);
+        // Once the transport has ruled out a raw socket, it can return
+        // several already-decrypted records in a single read. Never wait
+        // for an extra record or grow the buffer on the way to Direct.
+        if n == buf.len() {
+            if n == INITIAL {
+                buf.resize(TLS_RECORD, 0);
+            } else if n == TLS_RECORD && matches!(socket.get(), Some(VisionPath::Buffered)) {
+                buf.resize(BATCH, 0);
+            } else if n == BATCH {
+                buf.resize(BATCH * 2, 0);
+            }
         }
     }
 }
@@ -490,30 +544,113 @@ mod tests {
 
     #[tokio::test]
     async fn buffered_vision_grows_after_full_read_and_preserves_eof() -> io::Result<()> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let (output, (mut input, _)) = tokio::try_join!(
-            TcpStream::connect(listener.local_addr()?),
-            listener.accept()
-        )?;
-        let payload = (0..40967).map(|i| (i % 251) as u8).collect::<Vec<_>>();
-        let mut received = Vec::new();
-        let sizes = RefCell::new(Vec::new());
-        let socket = OnceLock::new();
-        let relay = vision_to_tcp(
-            io::Cursor::new(&payload),
-            &socket,
-            &output,
-            Pipe::new()?,
-            |n| sizes.borrow_mut().push(n),
-            |_| panic!("no raw socket available"),
-        );
-        let (_, total) = timeout(std::time::Duration::from_secs(5), async {
-            tokio::try_join!(relay, input.read_to_end(&mut received))
-        })
-        .await??;
-        assert_eq!(total, payload.len());
-        assert_eq!(received, payload);
-        assert_eq!(sizes.into_inner(), [8192, 16384, 16384, 7]);
+        for buffered in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let (output, (mut input, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let payload = (0..(8192 + 16384 + 65536 + 7))
+                .map(|i| (i % 251) as u8)
+                .collect::<Vec<_>>();
+            let mut received = Vec::new();
+            let sizes = RefCell::new(Vec::new());
+            let socket = OnceLock::new();
+            let mut reader = io::Cursor::new(&payload);
+            let gated = VisionReadGate {
+                stream: &mut reader,
+                socket: &socket,
+                probe: if buffered {
+                    Some(|_| RawRead::Never)
+                } else {
+                    Some(|_| RawRead::NotYet)
+                },
+            };
+            let relay = vision_to_tcp(
+                gated,
+                &socket,
+                &output,
+                Pipe::new()?,
+                |n| sizes.borrow_mut().push(n),
+                |_| panic!("no raw socket available"),
+            );
+            let (_, total) = timeout(std::time::Duration::from_secs(5), async {
+                tokio::try_join!(relay, input.read_to_end(&mut received))
+            })
+            .await??;
+            assert_eq!(total, payload.len());
+            assert_eq!(received, payload);
+            if buffered {
+                assert_eq!(sizes.into_inner(), [8192, 16384, 65536, 7]);
+            } else {
+                assert_eq!(
+                    sizes.into_inner(),
+                    [8192, 16384, 16384, 16384, 16384, 16384, 7]
+                );
+            }
+        }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn buffered_vision_forwards_ready_bytes_before_waiting_or_returning_an_error() {
+        use tokio::io::AsyncWriteExt;
+
+        struct FailAfterBody;
+        impl AsyncRead for FailAfterBody {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+            }
+        }
+
+        timeout(std::time::Duration::from_secs(5), async {
+            for fail in [false, true] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let (output, (mut input, _)) = tokio::try_join!(
+                    TcpStream::connect(listener.local_addr().unwrap()),
+                    listener.accept()
+                )
+                .unwrap();
+                // Fill each growth threshold, then finish the first 64 KiB
+                // read in the double-sized buffer. There is no second chunk.
+                let payload = vec![37; 8192 + 16384 + 2 * 65536];
+                let (mut delayed, source) = tokio::io::duplex(16);
+                let last: Box<dyn AsyncRead + Unpin> = if fail {
+                    Box::new(FailAfterBody)
+                } else {
+                    Box::new(source)
+                };
+                let reader = io::Cursor::new(&payload).chain(last);
+                let path = OnceLock::from(VisionPath::Buffered);
+                let relay = vision_to_tcp(
+                    reader,
+                    &path,
+                    &output,
+                    Pipe::new().unwrap(),
+                    |_| {},
+                    |_| panic!("unexpected splice"),
+                );
+                let check = async {
+                    let mut received = vec![0; payload.len()];
+                    input.read_exact(&mut received).await.unwrap();
+                    assert_eq!(received, payload);
+                    if !fail {
+                        delayed.shutdown().await.unwrap();
+                    }
+                };
+                let (result, ()) = tokio::join!(relay, check);
+                if fail {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+                } else {
+                    result.unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap();
     }
 }

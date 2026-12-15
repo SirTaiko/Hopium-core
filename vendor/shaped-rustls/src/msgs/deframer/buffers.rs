@@ -154,11 +154,39 @@ pub(crate) struct DeframerVecBuffer {
     /// For buffer size management, checkout out the [`DeframerVecBuffer::prepare_read()`] method.
     buf: Vec<u8>,
 
+    /// Only a post-handshake read with relaxed record alignment can lend
+    /// its backing allocation to the plaintext reader.
+    batch: bool,
+
     /// What size prefix of `buf` is used.
     used: usize,
 }
 
 impl DeframerVecBuffer {
+    pub(crate) fn can_lend(&self) -> bool {
+        self.batch && self.used >= 16384
+    }
+
+    // Transfer the allocation after all record processing has completed.
+    // Only the unfinished suffix belongs to the next call to read_tls.
+    pub(crate) fn handoff(&mut self, storage: &mut Vec<u8>, taken: usize) {
+        let tail = &self.buf[taken.min(self.used)..self.used];
+        if storage.len() < tail.len() {
+            storage.resize(tail.len(), 0);
+        }
+        storage[..tail.len()].copy_from_slice(tail);
+        self.used = tail.len();
+        mem::swap(storage, &mut self.buf);
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn recycle(&mut self, storage: &mut Vec<u8>) {
+        if storage.len() > self.buf.len() {
+            storage[..self.used].copy_from_slice(&self.buf[..self.used]);
+            mem::swap(storage, &mut self.buf);
+        }
+    }
+
     /// Discard `taken` bytes from the start of our buffer.
     pub(crate) fn discard(&mut self, taken: usize) {
         #[allow(clippy::comparison_chain)]
@@ -196,8 +224,13 @@ impl DeframerVecBuffer {
 #[cfg(feature = "std")]
 impl DeframerVecBuffer {
     /// Read some bytes from `rd`, and add them to the buffer.
-    pub(crate) fn read(&mut self, rd: &mut dyn io::Read, in_handshake: bool) -> io::Result<usize> {
-        if let Err(err) = self.prepare_read(in_handshake) {
+    pub(crate) fn read(
+        &mut self,
+        rd: &mut dyn io::Read,
+        in_handshake: bool,
+        batch: bool,
+    ) -> io::Result<usize> {
+        if let Err(err) = self.prepare_read(in_handshake, batch) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, err));
         }
 
@@ -207,11 +240,12 @@ impl DeframerVecBuffer {
         // the next layer up, which is fine.
         let new_bytes = rd.read(&mut self.buf[self.used..])?;
         self.used += new_bytes;
+        self.batch = batch && !in_handshake;
         Ok(new_bytes)
     }
 
     /// Resize the internal `buf` if necessary for reading more bytes.
-    fn prepare_read(&mut self, is_joining_hs: bool) -> Result<(), &'static str> {
+    fn prepare_read(&mut self, is_joining_hs: bool, batch: bool) -> Result<(), &'static str> {
         /// TLS allows for handshake messages of up to 16MB.  We
         /// restrict that to 64KB to limit potential for denial-of-
         /// service.
@@ -219,7 +253,7 @@ impl DeframerVecBuffer {
 
         const READ_SIZE: usize = 4096;
 
-        // We allow a maximum of 64k of buffered data for handshake messages only. Enforce this
+        // Limit handshake assembly to 64 KiB independently of a batch read. Enforce this
         // by varying the maximum allowed buffer size here based on whether a prefix of a
         // handshake payload is currently being buffered. Given that the first read of such a
         // payload will only ever be 4k bytes, the next time we come around here we allow a
@@ -246,11 +280,16 @@ impl DeframerVecBuffer {
         // again (large messages should be rare).
         let need_capacity = match is_joining_hs {
             true => Ord::min(allow_max, self.used + READ_SIZE),
+            // The bound on a partial record above still applies. This
+            // changes only how many records we can read at once.
+            // Seven full TLS 1.3 records with a five-byte header, inner
+            // content type and sixteen-byte authentication tag.
+            false if batch => 7 * (16384 + 22),
             false => allow_max,
         };
         if need_capacity > self.buf.len() {
             self.buf.resize(need_capacity, 0);
-        } else if self.buf.len() > allow_max {
+        } else if self.buf.len() > allow_max.max(need_capacity) {
             self.buf.resize(need_capacity, 0);
             self.buf.shrink_to(need_capacity);
         }

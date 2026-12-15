@@ -127,6 +127,15 @@ impl TcpRequest {
     }
 }
 
+/// Limits sampled together when accepting a QUIC connection. Existing
+/// connections retain their per-session budget across profile changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerLimits {
+    pub peers: usize,
+    /// Raise the normal datagram budget for inbound UDP bursts only.
+    pub udp_burst: bool,
+}
+
 pub struct Server {
     endpoint: Endpoint,
     requests: Mutex<mpsc::Receiver<Request>>,
@@ -144,6 +153,18 @@ impl Server {
         addr: SocketAddr,
         config: ServerConfig,
         limit: watch::Receiver<usize>,
+    ) -> io::Result<Self> {
+        Self::bind_with_limits(addr, config, move || ServerLimits {
+            peers: *limit.borrow(),
+            udp_burst: false,
+        })
+    }
+
+    /// The callback runs synchronously on the accept task and must not block.
+    pub fn bind_with_limits(
+        addr: SocketAddr,
+        config: ServerConfig,
+        limits: impl Fn() -> ServerLimits + Send + 'static,
     ) -> io::Result<Self> {
         #[cfg(not(target_os = "linux"))]
         let endpoint = Endpoint::server(config.crypto.clone(), addr)?;
@@ -167,7 +188,8 @@ impl Server {
                 tokio::select! {
                     conn = incoming.accept() => {
                         let Some(conn) = conn else { break };
-                        if peers.len() >= *limit.borrow() { conn.refuse(); continue; }
+                        let limits = limits();
+                        if peers.len() >= limits.peers { conn.refuse(); continue; }
                         let sender = sender.clone();
                         let config = config.clone();
                         peers.spawn(async move {
@@ -176,7 +198,7 @@ impl Server {
                             quic.transport = Arc::new(transport(rate.clone()));
                             let connecting = conn.accept_with(Arc::new(quic)).map_err(io::Error::other)?;
                             let conn = deadline(async { connecting.await.map_err(io::Error::other) }).await?;
-                            serve_peer(conn, config, rate, sender).await
+                            serve_peer(conn, config, rate, sender, limits.udp_burst).await
                         });
                     }
                     Some(_) = peers.join_next(), if !peers.is_empty() => {}
@@ -216,6 +238,7 @@ async fn serve_peer(
     config: ServerConfig,
     rate: Arc<crate::congestion::Rate>,
     sender: mpsc::Sender<Request>,
+    udp_burst: bool,
 ) -> io::Result<()> {
     // The H3 connection owns control streams. Keep it alive while the raw proxy streams
     // are active and let only one consumer accept bidirectional streams at any instant.
@@ -229,7 +252,11 @@ async fn serve_peer(
         tracing::debug!(bytes = budget.limit(), "Hysteria2 compact send window");
         conn.set_send_window(budget.limit());
     }
-    let router = Router::new(conn.clone());
+    let router = Router::new(conn.clone(), udp_burst);
+    // One reference here and one per live stream on this connection.
+    // Only the relay uses this count as a scheduling hint.
+    #[cfg(target_os = "linux")]
+    let inbound_streams = Arc::new(());
     let mut tasks = JoinSet::new();
     tasks.spawn({
         let sender = sender.clone();
@@ -251,8 +278,14 @@ async fn serve_peer(
                     }
                 }
                 let sender = sender.clone();
+                #[cfg(target_os = "linux")]
+                let token = inbound_streams.clone();
                 tasks.spawn(deadline(async move {
-                    let request = tcp_request(send, recv).await?;
+                    let request = tcp_request(
+                        send, recv,
+                        #[cfg(target_os = "linux")]
+                        token,
+                    ).await?;
                     sender.send(Request::Tcp(request)).await.map_err(|_| invalid("Hysteria2 server closed"))
                 }));
             }
@@ -295,23 +328,17 @@ async fn authorize(
         .passwords
         .iter()
         .fold(0u8, |acc, p| acc | p.as_bytes().ct_eq(password).unwrap_u8());
-    let peer_rate = req
-        .headers()
-        .get("hysteria-cc-rx")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .filter(|&v| v <= crate::congestion::MAX_RATE);
+    let requested = wire::peer_rate(req.headers());
     let valid = matched == 1
         && req.method() == http::Method::POST
         && req.uri().scheme_str() == Some("https")
         && req.uri().authority().map(|a| a.as_str()) == Some("hysteria")
         && req.uri().path_and_query().map(|v| v.as_str()) == Some("/auth")
-        && peer_rate.is_some()
+        && requested <= crate::congestion::MAX_RATE
         && !(config.ignore_client_bandwidth
             && config.receive_bytes_per_second > 0
-            && peer_rate == Some(0));
+            && requested == 0);
     let response = if valid {
-        let requested = peer_rate.unwrap_or(0);
         let adaptive_only = config.ignore_client_bandwidth && config.receive_bytes_per_second == 0;
         let tx = if adaptive_only || requested == 0 {
             0
@@ -352,7 +379,11 @@ async fn authorize(
     Ok(h3)
 }
 
-async fn tcp_request(send: SendStream, mut recv: RecvStream) -> io::Result<TcpRequest> {
+async fn tcp_request(
+    send: SendStream,
+    mut recv: RecvStream,
+    #[cfg(target_os = "linux")] token: Arc<()>,
+) -> io::Result<TcpRequest> {
     if wire::number(&mut recv).await? != 0x401 {
         return Err(invalid("invalid Hysteria2 stream type"));
     }
@@ -366,6 +397,8 @@ async fn tcp_request(send: SendStream, mut recv: RecvStream) -> io::Result<TcpRe
             send,
             recv: crate::Receive::Ready(recv),
             _client: None,
+            #[cfg(target_os = "linux")]
+            inbound_streams: Some(token),
         },
     })
 }

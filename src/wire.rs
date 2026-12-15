@@ -34,10 +34,14 @@ impl Target {
             port,
         })
     }
+    #[cfg(feature = "hysteria2-inbound")]
     pub fn parse(addr: &str) -> io::Result<Self> {
         let auth: hyper::http::uri::Authority =
             addr.parse().map_err(|_| invalid("invalid authority"))?;
-        if addr.contains('@') {
+        Self::from_authority(&auth)
+    }
+    pub fn from_authority(auth: &hyper::http::uri::Authority) -> io::Result<Self> {
+        if auth.as_str().contains('@') {
             return Err(invalid("userinfo in destination"));
         }
         Self::new(
@@ -46,6 +50,12 @@ impl Target {
                 .ok_or_else(|| invalid("missing destination port"))?,
         )
     }
+    pub fn parsed_authority(&self) -> io::Result<hyper::http::uri::Authority> {
+        self.authority()
+            .try_into()
+            .map_err(|_| invalid("invalid authority"))
+    }
+
     pub fn authority(&self) -> String {
         match self.host.parse::<IpAddr>() {
             Ok(ip) => SocketAddr::new(ip, self.port).to_string(),

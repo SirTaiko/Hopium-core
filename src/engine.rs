@@ -108,23 +108,9 @@ impl Snapshot {
         target: &Target,
         fast_open: bool,
     ) -> io::Result<hy::Stream> {
-        let pool = &self.clients[&out.tag];
-        let client = pool.acquire(ctx, out).await?;
-        let destination = target.authority();
-        let open = async |client: &hy::Client| {
-            if fast_open {
-                client.open_tcp_fast(&destination).await
-            } else {
-                client.open_tcp(&destination).await
-            }
-        };
-        match open(&client).await {
-            Err(e) if client.is_closed() && e.kind() != io::ErrorKind::ConnectionRefused => {
-                // Opening the stream sends only the destination, never caller payload.
-                open(&pool.acquire(ctx, out).await?).await
-            }
-            result => result,
-        }
+        self.clients[&out.tag]
+            .open_tcp(ctx, out, &target.authority(), fast_open)
+            .await
     }
 
     pub async fn hy_udp(
@@ -1010,7 +996,7 @@ pub struct Engine {
     pub(crate) shared: Arc<Shared>,
     listeners: Vec<(String, SocketAddr)>,
     #[cfg(feature = "hysteria2-inbound")]
-    peer_limit: watch::Sender<usize>,
+    peer_limits: watch::Sender<hy::ServerLimits>,
     tun_names: Vec<(String, String)>,
     #[cfg(feature = "tun")]
     tuns: HashMap<String, std::sync::Weak<crate::tun::Control>>,
@@ -1091,7 +1077,7 @@ impl Engine {
         let tun_names = Vec::new();
         let mut listeners = vec![];
         #[cfg(feature = "hysteria2-inbound")]
-        let (peer_limit, limit) = watch::channel(cfg.optimisation.hysteria_peers());
+        let (peer_limits, limit) = watch::channel(cfg.optimisation.hysteria_limits());
         let mut bound = vec![];
         #[cfg(feature = "tun")]
         let mut tuns = vec![];
@@ -1125,7 +1111,10 @@ impl Engine {
                     } else {
                         server
                     };
-                    let s = hy::Server::bind_with_peer_limit(entry.addr(), server, limit.clone())?;
+                    let current = limit.clone();
+                    let s = hy::Server::bind_with_limits(entry.addr(), server, move || {
+                        *current.borrow()
+                    })?;
                     let addr = s.local_addr()?;
                     (Listener::Hy(s), addr)
                 }
@@ -1185,7 +1174,7 @@ impl Engine {
             shared,
             listeners,
             #[cfg(feature = "hysteria2-inbound")]
-            peer_limit,
+            peer_limits,
             tun_names,
             #[cfg(feature = "tun")]
             tuns: tun_controls,
@@ -1510,8 +1499,8 @@ impl Engine {
         l.advance_network();
         staged_dns.disarm();
         #[cfg(feature = "hysteria2-inbound")]
-        self.peer_limit
-            .send_replace(next.cfg.optimisation.hysteria_peers());
+        self.peer_limits
+            .send_replace(next.cfg.optimisation.hysteria_limits());
         let grew = next.cfg.optimisation.connection_slots()
             > l.snapshot.cfg.optimisation.connection_slots();
         l.snapshot = next.clone();
@@ -1603,10 +1592,22 @@ async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {
         .unwrap();
     let extra = timeout(Duration::from_secs(1), pending).await.unwrap();
     #[cfg(feature = "hysteria2-inbound")]
-    assert_eq!(*engine.peer_limit.borrow(), 128);
+    assert_eq!(
+        *engine.peer_limits.borrow(),
+        hy::ServerLimits {
+            peers: 128,
+            udp_burst: true
+        }
+    );
     engine.apply(Config::parse("{}").unwrap()).await.unwrap();
     #[cfg(feature = "hysteria2-inbound")]
-    assert_eq!(*engine.peer_limit.borrow(), 32);
+    assert_eq!(
+        *engine.peer_limits.borrow(),
+        hy::ServerLimits {
+            peers: 32,
+            udp_burst: false
+        }
+    );
     assert!(engine.shared.try_slot().is_none());
     drop(extra);
     assert!(engine.shared.try_slot().is_none());

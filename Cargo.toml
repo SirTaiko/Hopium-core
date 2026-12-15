@@ -29,7 +29,7 @@ cli-api = ["dep:prost", "dep:tokio-stream", "dep:tonic", "dep:tonic-build", "dep
 
 [dependencies]
 # Require the HRR-capable backend even when built in a separate workspace.
-shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["mvpn-reality-hrr"] }
+shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["mvpn-reality-hrr", "mvpn-vision-batch"] }
 etherparse = { version = "0.16.1", optional = true }
 async-trait = "0.1"
 httparse = "1"
@@ -75,6 +75,10 @@ tonic-prost = { version = "0.14", optional = true }
 
 [build-dependencies]
 tonic-build = { version = "0.14", default-features = false, optional = true }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+# Opt in only on the architecture where the AES-GCM fast path was measured.
+shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["reality-ring-aes"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 netlink-sys = "0.8"

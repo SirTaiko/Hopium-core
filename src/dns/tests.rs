@@ -99,6 +99,114 @@ impl DnsDial for Egress {
         Ok(Box::new(TcpStream::connect(destination).await?))
     }
 }
+
+struct MultiAddress {
+    first: &'static str,
+    bootstraps: Mutex<usize>,
+    calls: Mutex<Vec<(&'static str, SocketAddr)>>,
+}
+impl DnsDial for MultiAddress {
+    fn bootstrap<'a>(
+        &'a self,
+        name: &'a str,
+        reference: &'a crate::config::ResolverRef,
+    ) -> futures_util::future::BoxFuture<'a, io::Result<Vec<IpAddr>>> {
+        Box::pin(async move {
+            assert_eq!(name, "resolver.test");
+            assert_eq!(reference.tag(), "bootstrap");
+            *self.bootstraps.lock().unwrap() += 1;
+            Ok(vec![
+                "192.0.2.1".parse().unwrap(),
+                "192.0.2.2".parse().unwrap(),
+            ])
+        })
+    }
+
+    async fn udp(
+        &self,
+        dest: SocketAddr,
+        detour: Option<&str>,
+        packet: &[u8],
+    ) -> io::Result<Vec<u8>> {
+        assert_eq!(detour, Some("vpn"));
+        self.calls.lock().unwrap().push(("udp", dest));
+        if dest.ip() == Ipv4Addr::new(192, 0, 2, 1) {
+            match self.first {
+                "silent" => return std::future::pending().await,
+                "wrong-id" => {
+                    let mut reply = answer(packet, Ipv4Addr::UNSPECIFIED);
+                    reply[0] ^= 1;
+                    return Ok(reply);
+                }
+                _ => return Err(io::ErrorKind::NetworkUnreachable.into()),
+            }
+        }
+        if self.first == "unreachable" {
+            let mut query = Message::from_vec(packet).unwrap();
+            return query
+                .set_message_type(MessageType::Response)
+                .set_truncated(true)
+                .to_vec()
+                .map_err(io::Error::other);
+        }
+        Ok(answer(packet, Ipv4Addr::LOCALHOST))
+    }
+
+    async fn tcp(&self, dest: SocketAddr, detour: Option<&str>) -> io::Result<Stream> {
+        assert_eq!(detour, Some("vpn"));
+        self.calls.lock().unwrap().push(("tcp", dest));
+        let (client, mut server) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let mut packet = vec![0; usize::from(server.read_u16().await.unwrap())];
+            server.read_exact(&mut packet).await.unwrap();
+            let reply = answer(&packet, Ipv4Addr::LOCALHOST);
+            server.write_u16(reply.len() as u16).await.unwrap();
+            server.write_all(&reply).await.unwrap();
+        });
+        Ok(Box::new(client))
+    }
+}
+
+async fn check_multi_address(first: &'static str) -> io::Result<()> {
+    let resolver = resolver(json!({"servers":[
+        {"type":"udp","server":"resolver.test","domain_resolver":"bootstrap","detour":"vpn"},
+        {"type":"local","tag":"bootstrap"}
+    ], "strategy":"ipv4_only"}));
+    let dial = MultiAddress {
+        first,
+        bootstraps: Mutex::default(),
+        calls: Mutex::default(),
+    };
+    for _ in 0..2 {
+        let ips = resolver.lookup("host.test", None, "Rule", 0, &dial).await?;
+        assert_eq!(ips, [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    }
+    let first_ip = "192.0.2.1:53".parse().unwrap();
+    let second_ip = "192.0.2.2:53".parse().unwrap();
+    let mut expected = vec![("udp", first_ip), ("udp", second_ip)];
+    if first == "unreachable" {
+        expected.push(("tcp", second_ip));
+    }
+    assert_eq!(*dial.calls.lock().unwrap(), expected);
+    assert_eq!(*dial.bootstraps.lock().unwrap(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_dns_address_leaves_time_for_the_next_one() -> io::Result<()> {
+    check_multi_address("silent").await
+}
+
+#[tokio::test]
+async fn mismatched_dns_reply_does_not_hide_the_next_address() -> io::Result<()> {
+    check_multi_address("wrong-id").await
+}
+
+#[tokio::test]
+async fn truncated_dns_retries_the_responding_ip_without_a_second_bootstrap() -> io::Result<()> {
+    check_multi_address("unreachable").await
+}
+
 #[tokio::test]
 async fn oversized_edns_options_respect_udp_limit_and_keep_cached_tcp_reply_intact() {
     use hickory_proto::op::Edns;
@@ -152,6 +260,47 @@ async fn dns_rules_and_lookups_reject_more_than_one_trailing_dot() {
             "rules":[{(field):name,"server":"sys"}]}});
         assert!(crate::Config::parse(&cfg.to_string()).is_err());
     }
+}
+
+#[tokio::test]
+async fn cached_lookups_share_the_message_but_wire_ids_and_ttls_are_private() -> io::Result<()> {
+    let resolver = resolver(json!({"servers":[{"type":"udp","server":"127.0.0.1"}]}));
+    let dial = Egress::default();
+    let mut query = Message::new();
+    query.set_id(19).add_query(Query::query(
+        Name::from_ascii("share.test.").unwrap(),
+        RecordType::A,
+    ));
+    let first = resolver.cached_query(&query, 0, 0, &dial).await?;
+    let original_id = first.message().id();
+    query.set_id(49);
+    let second = resolver.cached_query(&query, 0, 0, &dial).await?;
+    assert!(std::ptr::eq(first.message(), second.message()));
+    let mut outgoing = second.into_reply(query.id());
+    assert_eq!(outgoing.id(), 49);
+    assert!(outgoing.answers()[0].ttl() <= 30);
+    outgoing.answers_mut().clear();
+    let third = resolver.cached_query(&query, 0, 0, &dial).await?;
+    assert!(std::ptr::eq(first.message(), third.message()));
+    assert_eq!(third.message().id(), original_id);
+    assert_eq!(third.message().answers()[0].ttl(), 60);
+    assert_eq!(dial.calls.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_mode_only_overrides_known_resolvers() {
+    let r = resolver(json!({
+        "servers":[{"type":"udp","tag":"real","server":"127.0.0.1"}],
+        "strategy":"ipv4_only","direct_mode_server":"real"
+    }));
+    let dial = Egress::default();
+    assert!(
+        r.lookup("host.test", Some("missing"), "Direct", 1, &dial)
+            .await
+            .is_err()
+    );
+    assert!(dial.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

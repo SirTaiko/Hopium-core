@@ -45,6 +45,115 @@ impl Drop for DbFile {
 }
 
 #[tokio::test]
+async fn persistent_dns_tcp_and_udp_use_the_new_urltest_route_and_cache() -> io::Result<()> {
+    let web = TcpListener::bind("127.0.0.1:0").await?;
+    let upstream = TcpListener::bind("127.0.0.1:0").await?;
+    let proxy_config = json!({
+        "inbounds":[{"type":"socks"}],
+        "route":{"rules":[{"port":web.local_addr()?.port(),"action":"reject"}]}
+    });
+    let proxy = Engine::start(Config::parse(&proxy_config.to_string()).unwrap()).await?;
+    let cfg = json!({
+        "inbounds":[{"type":"socks"}],
+        "outbounds":[
+            {"type":"urltest","tag":"auto","outbounds":["via","direct"],"url":format!("http://{}/",web.local_addr()?)},
+            {"type":"socks","tag":"via","server":"127.0.0.1","server_port":proxy.listeners()[0].1.port(),"network":"tcp"},
+            {"type":"direct","tag":"direct"}
+        ],
+        "dns":{"servers":[{"type":"tcp","server":"127.0.0.1","server_port":upstream.local_addr()?.port(),"detour":"auto"}]},
+        "route":{"rules":[{"port":53,"action":"hijack-dns"}]}
+    });
+    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    let replies = tokio::spawn(async move {
+        for last in 1..=2 {
+            let (mut client, _) = upstream.accept().await?;
+            let mut query = vec![0; usize::from(client.read_u16().await?)];
+            client.read_exact(&mut query).await?;
+            let mut answer = Message::from_vec(&query).unwrap();
+            let name = answer.query().unwrap().name().clone();
+            answer
+                .set_message_type(MessageType::Response)
+                .add_answer(Record::from_rdata(
+                    name,
+                    60,
+                    RData::A(A(Ipv4Addr::new(192, 0, 2, last))),
+                ));
+            let wire = answer.to_vec().unwrap();
+            client.write_u16(wire.len() as u16).await?;
+            client.write_all(&wire).await?;
+        }
+        Ok::<_, io::Error>(())
+    });
+    timeout(Duration::from_secs(5), async {
+        // Hold the successful probe so the first query uses the initial
+        // SOCKS member. Switch to Direct while keeping one DNS TCP stream.
+        let (mut probe, _) = web.accept().await?;
+        let addr = engine.listeners()[0].1;
+        let mut dns = socks(addr, Ipv4Addr::new(192, 0, 2, 53), 53).await?;
+        let mut control = TcpStream::connect(addr).await?;
+        control
+            .write_all(&[5, 1, 0, 5, 3, 0, 1, 0, 0, 0, 0, 0, 0])
+            .await?;
+        let mut assoc = [0; 12];
+        control.read_exact(&mut assoc).await?;
+        assert_eq!(&assoc[..10], &[5, 0, 5, 0, 0, 1, 127, 0, 0, 1]);
+        let udp = UdpSocket::bind("127.0.0.1:0").await?;
+        udp.connect((
+            Ipv4Addr::LOCALHOST,
+            u16::from_be_bytes([assoc[10], assoc[11]]),
+        ))
+        .await?;
+        for (id, expected) in [(1, 1), (2, 1), (3, 2), (4, 2)] {
+            if id == 3 {
+                let mut header = vec![];
+                while !header.ends_with(b"\r\n\r\n") {
+                    header.push(probe.read_u8().await?);
+                }
+                probe
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await?;
+                while engine.groups()[0].selected.as_deref() != Some("direct") {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let wire = Message::new()
+                .set_id(id)
+                .add_query(Query::query(
+                    Name::from_ascii("repeat.test.").unwrap(),
+                    RecordType::A,
+                ))
+                .to_vec()
+                .unwrap();
+            let answer = if id % 2 == 1 {
+                dns.write_u16(wire.len() as u16).await?;
+                dns.write_all(&wire).await?;
+                let mut body = vec![0; usize::from(dns.read_u16().await?)];
+                dns.read_exact(&mut body).await?;
+                Message::from_vec(&body).unwrap()
+            } else {
+                let header = [0, 0, 0, 1, 192, 0, 2, 53, 0, 53];
+                udp.send(&[header.as_slice(), &wire].concat()).await?;
+                let mut response = [0; 1024];
+                let n = udp.recv(&mut response).await?;
+                assert_eq!(&response[..header.len()], &header);
+                Message::from_vec(&response[header.len()..n]).unwrap()
+            };
+            assert_eq!(answer.id(), id);
+            assert_eq!(
+                answer.answers()[0].data(),
+                &RData::A(A(Ipv4Addr::new(192, 0, 2, expected)))
+            );
+        }
+        replies.await??;
+        Ok::<_, io::Error>(())
+    })
+    .await??;
+    engine.shutdown().await;
+    proxy.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn fakeip_reverse_and_named_resolve_feed_the_cidr_route() {
     timeout(Duration::from_secs(8),async{
         let origin=TcpListener::bind("127.0.0.1:0").await.unwrap();let port=origin.local_addr().unwrap().port();

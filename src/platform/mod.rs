@@ -11,6 +11,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 use tokio::net::{TcpSocket, TcpStream};
+use tokio::time::{Instant, timeout_at};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -42,6 +43,63 @@ pub(crate) struct NameServer {
     pub address: SocketAddr,
     pub egress: Egress,
 }
+
+/// Keep resolver order and the overall deadline, leaving a share of the
+/// remaining time for each untried address. A fast error costs no extra wait.
+pub(crate) async fn try_addresses<A, T, F: Future<Output = io::Result<T>>>(
+    addresses: impl IntoIterator<Item = A, IntoIter: ExactSizeIterator>,
+    deadline: Instant,
+    mut attempt: impl FnMut(A) -> F,
+) -> io::Result<T> {
+    let mut last = None;
+    let mut addresses = addresses.into_iter();
+    while let Some(address) = addresses.next() {
+        let remaining = addresses.len() + 1;
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let until = if remaining == 1 {
+            deadline
+        } else {
+            now + (deadline - now) / u32::try_from(remaining).unwrap_or(u32::MAX)
+        };
+        match timeout_at(until, attempt(address)).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => last = Some(error),
+            Err(_) => last = Some(io::ErrorKind::TimedOut.into()),
+        }
+    }
+    Err(last.unwrap_or_else(|| invalid("no reachable address")))
+}
+
+#[tokio::test(start_paused = true)]
+async fn address_attempts_share_the_deadline_and_stop_at_success() {
+    use std::time::Duration;
+    let start = Instant::now();
+    let end = start + Duration::from_secs(6);
+    let mut tried = Vec::new();
+    let result = try_addresses([1, 2, 3, 4], end, |id| {
+        tried.push(id);
+        async move {
+            match id {
+                1 => Err(io::ErrorKind::ConnectionRefused.into()),
+                2 => std::future::pending().await,
+                _ => Ok(id),
+            }
+        }
+    })
+    .await;
+    assert_eq!(result.unwrap(), 3);
+    assert_eq!(tried, [1, 2, 3]);
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+    let error = try_addresses([1, 2], end, |_| std::future::pending::<io::Result<()>>())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(Instant::now(), end);
+}
+
 impl Egress {
     pub fn tun(index: u32) -> Self {
         Self {
@@ -144,31 +202,19 @@ impl Egress {
     }
     pub async fn tcp(
         self,
-        peers: &[SocketAddr],
+        peers: impl IntoIterator<Item = SocketAddr, IntoIter: ExactSizeIterator>,
         opts: crate::config::TcpOptions,
     ) -> io::Result<TcpStream> {
-        tokio::time::timeout(opts.connect, async {
-            let mut last = invalid("no reachable TCP address");
-            for &peer in peers {
-                let socket = match self.tcp_socket(peer) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        last = e;
-                        continue;
-                    }
-                };
-                let keep = socket2::TcpKeepalive::new()
-                    .with_time(opts.idle)
-                    .with_interval(opts.interval);
-                socket2::SockRef::from(&socket).set_tcp_keepalive(&keep)?;
-                match socket.connect(peer).await {
-                    Ok(stream) => return Ok(stream),
-                    Err(e) => last = e,
-                }
-            }
-            Err(last)
+        let deadline = Instant::now() + opts.connect;
+        let keep = &socket2::TcpKeepalive::new()
+            .with_time(opts.idle)
+            .with_interval(opts.interval);
+        try_addresses(peers, deadline, |peer| async move {
+            let socket = self.tcp_socket(peer)?;
+            socket2::SockRef::from(&socket).set_tcp_keepalive(keep)?;
+            socket.connect(peer).await
         })
-        .await?
+        .await
     }
     pub async fn dns_datagram(
         self,

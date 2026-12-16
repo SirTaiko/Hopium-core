@@ -240,6 +240,16 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ClientStream<S> {
     ) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.stream).poll_write(cx, bytes)
     }
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+    }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_flush(cx)
     }
@@ -329,8 +339,78 @@ pub async fn read_packet<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec
 }
 
 pub async fn write_packet<S: AsyncWrite + Unpin>(stream: &mut S, packet: &[u8]) -> io::Result<()> {
+    use bytes::Buf;
     let len = u16::try_from(packet.len()).map_err(|_| invalid("VLESS UDP datagram too large"))?;
-    stream.write_all(&len.to_be_bytes()).await?;
-    stream.write_all(packet).await?;
+    let header = len.to_be_bytes();
+    stream
+        .write_all_buf(&mut Buf::chain(header.as_slice(), packet))
+        .await?;
     stream.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Writer {
+        limit: usize,
+        writes: usize,
+        wire: Vec<u8>,
+    }
+
+    impl AsyncWrite for Writer {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.poll_write_vectored(cx, &[io::IoSlice::new(buf)])
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            true
+        }
+
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bufs: &[io::IoSlice<'_>],
+        ) -> Poll<io::Result<usize>> {
+            self.writes += 1;
+            let mut n = 0;
+            for buf in bufs {
+                let accepted = (self.limit - n).min(buf.len());
+                self.wire.extend_from_slice(&buf[..accepted]);
+                n += accepted;
+            }
+            Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_length_and_payload_share_a_write_and_survive_short_writes() -> io::Result<()> {
+        for limit in [64, 1, 2, 3, 5] {
+            let writer = Writer {
+                limit,
+                writes: 0,
+                wire: Vec::new(),
+            };
+            let mut client = ClientStream {
+                stream: writer,
+                response: Response::Version,
+            };
+            write_packet(&mut client, b"abcdef").await?;
+            assert_eq!(client.stream.wire, b"\x00\x06abcdef");
+            assert_eq!(client.stream.writes, 8_usize.div_ceil(limit));
+        }
+        Ok(())
+    }
 }

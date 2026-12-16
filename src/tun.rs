@@ -26,7 +26,7 @@ mod tests;
 
 use crate::{
     config::{Inbound, Optimisation},
-    datagram::{Packet, UDP_BURST_QUEUE, UDP_FLOW_QUEUE, UdpQueueDrops, forward},
+    datagram::{UDP_BURST_QUEUE, UDP_FLOW_QUEUE, UdpQueueDrops, forward},
     engine::Shared,
     wire::{Target, invalid},
 };
@@ -886,7 +886,7 @@ async fn udp_flows(
             // respond share one task. Other transports must stay nonblocking.
             let stream = flow.out().is_some_and(|out| out.kind == "vless");
             let (send, mut replies) =
-                mpsc::channel::<Packet>(if stream { 4 } else { UDP_BURST_QUEUE });
+                mpsc::channel::<Bytes>(if stream { 4 } else { UDP_BURST_QUEUE });
             let sink = if stream {
                 crate::datagram::Replies::Backpressure(send)
             } else {
@@ -894,7 +894,7 @@ async fn udp_flows(
             };
             let respond = async {
                 let mut stalled = false;
-                while let Some((_, data)) = replies.recv().await {
+                while let Some(data) = replies.recv().await {
                     if stream {
                         UdpQueueDrops::yield_on_burst(&back, data.len(), 32, &mut stalled).await;
                     }
@@ -904,11 +904,12 @@ async fn udp_flows(
                         permit.send((data, dest, source));
                     }
                 }
+                Ok(())
             };
+            let relay = forward(&flow, &dst, packets, sink, Some(ptb));
             tokio::select! {
                 _ = flow.cancel.cancelled() => {}
-                _ = forward(&flow, &dst, packets, sink, Some(ptb)) => {}
-                _ = respond => {}
+                _ = crate::datagram::drain_replies(relay, respond) => {}
             }
         });
     }

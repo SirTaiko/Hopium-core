@@ -245,6 +245,8 @@ pub(crate) struct VlessClient {
 #[serde(default)]
 pub(crate) struct Outbound {
     #[serde(skip)]
+    pub url_test: Option<Arc<crate::urltest::Settings>>,
+    #[serde(skip)]
     pub vless: Option<Arc<VlessClient>>,
     pub connect_timeout: String,
     pub tcp_keep_alive: String,
@@ -254,6 +256,8 @@ pub(crate) struct Outbound {
     #[serde(rename = "type")]
     pub kind: String,
     pub tag: String,
+    #[serde(skip)]
+    pub server_ip: Option<IpAddr>,
     pub server: String,
     pub server_port: u16,
     pub domain_resolver: Option<ResolverRef>,
@@ -387,6 +391,11 @@ pub struct Config {
     pub(crate) outbounds: Vec<Outbound>,
     pub(crate) route: Route,
     pub(crate) indices: HashMap<String, usize>,
+    // Validation already builds the QUIC/TLS settings. Transfer these to
+    // the engine when it owns the configuration exclusively.
+    pub(crate) hy_clients: HashMap<String, Arc<mvpn_hysteria2::ClientConfig>>,
+    #[cfg(feature = "hysteria2-inbound")]
+    pub(crate) hy_servers: HashMap<String, Arc<mvpn_hysteria2::ServerConfig>>,
 }
 
 impl Config {
@@ -482,6 +491,9 @@ impl Config {
             outbounds: input.outbounds,
             route: input.route,
             indices: HashMap::new(),
+            hy_clients: HashMap::new(),
+            #[cfg(feature = "hysteria2-inbound")]
+            hy_servers: HashMap::new(),
         };
         cfg.validate(base)?;
         Ok(cfg)
@@ -743,12 +755,14 @@ impl Config {
             #[cfg(feature = "hysteria2-inbound")]
             if udp {
                 listener.tls.load(base, &format!("{p}/tls"), true)?;
-                listener.hy_server().map_err(|_| {
+                let server = listener.hy_server().map_err(|_| {
                     error(
                         format!("{p}/tls"),
                         "invalid Hysteria2 certificate, key or credentials",
                     )
                 })?;
+                self.hy_servers
+                    .insert(listener.tag.clone(), Arc::new(server));
             }
         }
         if self.outbounds.is_empty() {
@@ -792,8 +806,17 @@ impl Config {
                     ));
                 }
             }
-            if !out.server.is_empty() && !crate::wire::valid_host(&out.server) {
+            if !out.server.is_empty() {
+                out.server_ip = out.server.parse().ok();
+            }
+            if !out.server.is_empty()
+                && out.server_ip.is_none()
+                && !crate::wire::valid_name(&out.server)
+            {
                 return Err(error(format!("{p}/server"), "expected IP or hostname"));
+            }
+            if out.kind == "urltest" {
+                out.url_test = Some(Arc::new(crate::urltest::Settings::new(out, &p)?));
             }
             if out.kind == "vless" {
                 let user = crate::vless::parse_uuid(&out.uuid)
@@ -827,9 +850,10 @@ impl Config {
             }
             if out.kind == "hysteria2" {
                 out.tls.load(base, &format!("{p}/tls"), false)?;
-                out.hy_client().map_err(|_| {
+                let client = out.hy_client().map_err(|_| {
                     error(format!("{p}/tls"), "invalid Hysteria2 TLS or credentials")
                 })?;
+                self.hy_clients.insert(out.tag.clone(), Arc::new(client));
             }
             if out.kind == "socks"
                 && (out.username.len() > 255
@@ -841,8 +865,8 @@ impl Config {
         }
         if let Some(dns) = &mut self.dns {
             let dns = Arc::make_mut(dns);
-            dns.inherit_bootstrap(self.route.default_domain_resolver.as_ref());
             dns.validate(&self.indices, base)?;
+            dns.inherit_bootstrap(self.route.default_domain_resolver.as_ref());
         }
         let check_resolver = |r: &ResolverRef, p: String| {
             if self.dns.as_ref().is_some_and(|dns| dns.has_server(r.tag())) {
@@ -859,7 +883,7 @@ impl Config {
                 check_resolver(r, format!("$/outbounds/{i}/domain_resolver"))?;
             }
             if !out.server.is_empty()
-                && out.server.parse::<IpAddr>().is_err()
+                && out.server_ip.is_none()
                 && self.dns.is_some()
                 && out.domain_resolver.is_none()
                 && self.route.default_domain_resolver.is_none()
@@ -869,30 +893,27 @@ impl Config {
                     "hostname endpoint requires an explicit bootstrap DNS resolver",
                 ));
             }
-        }
-        for (i, out) in self.outbounds.iter().enumerate() {
             for (j, tag) in out.outbounds.iter().enumerate() {
-                if !self.indices.contains_key(tag) {
+                let Some(&member_index) = self.indices.get(tag) else {
                     return Err(error(
                         format!("$/outbounds/{i}/outbounds/{j}"),
                         "unknown outbound",
                     ));
-                }
-            }
-            if out.kind == "urltest" {
-                let path = format!("$/outbounds/{i}");
-                crate::urltest::Group::new(out, &path)?;
-                for (j, tag) in out.outbounds.iter().enumerate() {
-                    let member = &self.outbounds[self.indices[tag]];
+                };
+                if out.kind == "urltest" {
+                    let member = &self.outbounds[member_index];
                     if matches!(member.kind.as_str(), "urltest" | "selector" | "block")
                         || member.network == "udp"
                     {
                         return Err(error(
-                            format!("{path}/outbounds/{j}"),
+                            format!("$/outbounds/{i}/outbounds/{j}"),
                             "probe requires a concrete TCP-capable outbound",
                         ));
                     }
                 }
+            }
+            if out.kind == "urltest" {
+                let path = format!("$/outbounds/{i}");
                 for (member, r) in &out.probe_domain_resolvers {
                     if !out.outbounds.contains(member)
                         || !self.dns.as_ref().is_some_and(|d| d.has_server(&r.server))
@@ -911,11 +932,7 @@ impl Config {
                 ));
             }
         }
-        // Three-colour traversal also checks inactive selector alternatives.
-        let mut marks = vec![0; self.outbounds.len()];
-        for i in 0..marks.len() {
-            self.visit(i, &mut marks)?;
-        }
+        crate::dns::validate_paths(self)?;
         if self.route.default.is_empty() {
             self.route.default.clone_from(&self.outbounds[0].tag);
         }
@@ -967,26 +984,6 @@ impl Config {
             }
             rule.compile(&p, &inbound_tags, &set_tags)?;
         }
-        if let Some(dns) = &self.dns {
-            dns.validate_paths(self)?;
-        }
-        Ok(())
-    }
-    fn visit(&self, i: usize, marks: &mut [u8]) -> Result<(), ConfigError> {
-        if marks[i] == 2 {
-            return Ok(());
-        }
-        if marks[i] == 1 {
-            return Err(error(
-                format!("$/outbounds/{i}/outbounds"),
-                "selector cycle",
-            ));
-        }
-        marks[i] = 1;
-        for tag in &self.outbounds[i].outbounds {
-            self.visit(self.indices[tag], marks)?;
-        }
-        marks[i] = 2;
         Ok(())
     }
 }

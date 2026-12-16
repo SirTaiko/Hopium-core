@@ -57,30 +57,34 @@ impl Snapshot {
     }
 
     fn new(
-        cfg: Config,
+        mut cfg: Config,
         egress: crate::platform::Egress,
         refresh_tasks: TaskTracker,
     ) -> io::Result<Self> {
-        let clients = cfg
-            .outbounds
-            .iter()
-            .filter(|o| o.kind == "hysteria2")
-            .map(|o| {
-                let client = o.hy_client()?;
-                Ok((o.tag.clone(), Pool::new(client)))
+        // A cloned Config may start independent engines. Share no TLS
+        // session state between them, even when both start concurrently.
+        let clients = std::mem::take(&mut cfg.hy_clients)
+            .into_iter()
+            .map(|(tag, prepared)| {
+                let client = match Arc::into_inner(prepared) {
+                    Some(client) => client,
+                    None => cfg.outbounds[cfg.indices[&tag]].hy_client()?,
+                };
+                Ok((tag, Pool::new(client)))
             })
             .collect::<io::Result<_>>()?;
+        // Hot reload retains the bound listeners.
+        #[cfg(feature = "hysteria2-inbound")]
+        cfg.hy_servers.clear();
         let groups = cfg
             .outbounds
             .iter()
-            .filter(|o| o.kind == "urltest")
-            .map(|o| {
-                Ok((
-                    o.tag.clone(),
-                    crate::urltest::Group::new(o, "outbound").map_err(io::Error::other)?,
-                ))
+            .filter_map(|o| {
+                o.url_test
+                    .as_ref()
+                    .map(|options| (o.tag.clone(), crate::urltest::Group::new(options.clone())))
             })
-            .collect::<io::Result<_>>()?;
+            .collect();
         Ok(Self {
             sets: crate::ruleset::Table::new(&cfg.route.rule_set),
             owners: Default::default(),
@@ -102,9 +106,36 @@ impl Snapshot {
             clients,
         })
     }
-    pub async fn tcp(&self, peers: &[SocketAddr]) -> io::Result<TcpStream> {
-        self.egress.tcp(peers, Default::default()).await
+    /// Traffic, DNS detours and rule-set downloads must follow the same
+    /// selectors. Only ordinary flows retain the group path for cancellation.
+    pub(crate) fn resolve_outbound(
+        &self,
+        tag: &str,
+        network: &str,
+        choices: &HashMap<String, String>,
+        mut visit: impl FnMut(&str),
+    ) -> io::Result<usize> {
+        let cfg = &self.cfg;
+        let mut index = *cfg
+            .indices
+            .get(tag)
+            .ok_or_else(|| invalid("unknown outbound"))?;
+        loop {
+            let out = &cfg.outbounds[index];
+            match out.kind.as_str() {
+                "selector" => {
+                    visit(&out.tag);
+                    index = cfg.indices[selected(out, choices)];
+                }
+                "urltest" => {
+                    visit(&out.tag);
+                    index = self.groups[&out.tag].choice(self, out, network)?;
+                }
+                _ => return Ok(index),
+            }
+        }
     }
+
     pub async fn hy_tcp(
         &self,
         ctx: &crate::resolve::Context,
@@ -287,7 +318,8 @@ fn validate_choices(cfg: &Config, choices: &HashMap<String, String>) -> io::Resu
 }
 
 fn selected<'a>(out: &'a Outbound, choices: &'a HashMap<String, String>) -> &'a str {
-    if let Some(member) = choices.get(&out.tag).filter(|m| out.outbounds.contains(m)) {
+    // Every published or staged choice was checked against this configuration.
+    if let Some(member) = choices.get(&out.tag) {
         member
     } else if out.default.is_empty() {
         &out.outbounds[0]
@@ -298,18 +330,25 @@ fn selected<'a>(out: &'a Outbound, choices: &'a HashMap<String, String>) -> &'a 
 
 fn effective_choices(
     cfg: &Config,
-    previous: &HashMap<String, String>,
+    previous: &Arc<HashMap<String, String>>,
     overrides: &HashMap<String, String>,
-) -> HashMap<String, String> {
-    let mut choices = previous.clone();
-    choices.retain(|tag, choice| {
+) -> Arc<HashMap<String, String>> {
+    let valid = |(tag, choice): (&String, &String)| {
         cfg.indices
             .get(tag)
             .map(|&i| &cfg.outbounds[i])
             .is_some_and(|o| o.kind == "selector" && o.outbounds.contains(choice))
-    });
-    choices.extend(overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
-    choices
+    };
+    if overrides.is_empty() && previous.iter().all(valid) {
+        return previous.clone();
+    }
+    let choices = previous
+        .iter()
+        .filter(|&(tag, member)| !overrides.contains_key(tag) && valid((tag, member)))
+        .chain(overrides)
+        .map(|(tag, member)| (tag.clone(), member.clone()))
+        .collect();
+    Arc::new(choices)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,7 +394,7 @@ impl Live {
     fn change_controls(
         &mut self,
         next: &Config,
-        choices: HashMap<String, String>,
+        choices: Arc<HashMap<String, String>>,
         mode: Mode,
         close_all: bool,
         reload: bool,
@@ -378,7 +417,8 @@ impl Live {
             })
             .map(|out| &out.tag)
             .collect();
-        let dns_context_changed = reload || mode != self.mode || *self.choices != choices;
+        let dns_context_changed =
+            reload || mode != self.mode || !Arc::ptr_eq(&self.choices, &choices);
         for flow in self.connections.values() {
             if close_all
                 || (dns_context_changed && flow.hijacked_dns)
@@ -398,7 +438,7 @@ impl Live {
             tracing::warn!("could not clear the Windows DNS resolver cache");
         }
         self.mode = mode;
-        self.choices = Arc::new(choices);
+        self.choices = choices;
     }
     fn advance_network(&mut self) {
         self.epoch += 1;
@@ -422,47 +462,21 @@ impl Live {
             mode: self.mode,
         }
     }
-    fn resolve_group<'a>(
-        &'a self,
-        mut tag: &'a str,
-        network: &str,
-    ) -> io::Result<(Option<usize>, Vec<String>)> {
-        let cfg = &self.snapshot.cfg;
+    fn resolve_group(&self, tag: &str, network: &str) -> io::Result<(Option<usize>, Vec<String>)> {
         let mut selectors = Vec::new();
-        loop {
-            let index = *cfg
-                .indices
-                .get(tag)
-                .ok_or_else(|| invalid("unknown outbound"))?;
-            let out = &cfg.outbounds[index];
-            if out.kind == "urltest" {
-                selectors.push(tag.to_owned());
-                let member = self.snapshot.groups[tag].choice(&self.snapshot, out, network)?;
-                tag = &cfg.outbounds[cfg.indices[&member]].tag;
-                continue;
-            }
-            if out.kind != "selector" {
-                if out.kind == "block" || (!out.network.is_empty() && out.network != network) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "outbound rejected",
-                    ));
-                }
-                return Ok((Some(index), selectors));
-            }
-            selectors.push(tag.to_owned());
-            tag = self
-                .choices
-                .get(tag)
-                .map(String::as_str)
-                .unwrap_or_else(|| {
-                    if out.default.is_empty() {
-                        &out.outbounds[0]
-                    } else {
-                        &out.default
-                    }
-                });
+        let index = self
+            .snapshot
+            .resolve_outbound(tag, network, &self.choices, |name| {
+                selectors.push(name.to_owned())
+            })?;
+        let out = &self.snapshot.cfg.outbounds[index];
+        if out.kind == "block" || (!out.network.is_empty() && out.network != network) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "outbound rejected",
+            ));
         }
+        Ok((Some(index), selectors))
     }
 }
 
@@ -478,6 +492,12 @@ pub(crate) struct Shared {
 }
 
 pub(crate) struct Slot(Arc<Shared>);
+
+impl Slot {
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.0
+    }
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -521,6 +541,10 @@ impl Shared {
         });
         (shared, probes)
     }
+    pub(crate) fn context(&self) -> crate::resolve::Context {
+        self.live.lock().unwrap().context()
+    }
+
     pub(crate) fn optimisation(&self) -> Optimisation {
         self.live.lock().unwrap().snapshot.cfg.optimisation
     }
@@ -550,13 +574,13 @@ impl Shared {
 
     #[cfg(feature = "vless-inbound")]
     pub async fn cover_tcp(&self, host: &str, port: u16) -> io::Result<TcpStream> {
-        let ctx = self.live.lock().unwrap().context();
+        let ctx = self.context();
         let ips = ctx.direct_ips(None, host).await?;
         ctx.snapshot
+            .egress
             .tcp(
-                &ips.into_iter()
-                    .map(|ip| SocketAddr::new(ip, port))
-                    .collect::<Vec<_>>(),
+                ips.into_iter().map(|ip| SocketAddr::new(ip, port)),
+                Default::default(),
             )
             .await
     }
@@ -677,7 +701,7 @@ impl Shared {
         let mut process = None;
         let dst_ip = dst.host.parse::<std::net::IpAddr>().ok();
         loop {
-            let ctx = self.live.lock().unwrap().context();
+            let ctx = self.context();
             let (target, target_ip) = if let (Some(ip), Some(resolver)) =
                 (dst_ip, &ctx.snapshot.resolver)
                 && let Some(host) = resolver.reverse(ip).await?
@@ -834,6 +858,7 @@ impl Shared {
             return Ok(Flow {
                 bytes,
                 target,
+                target_ip,
                 addresses,
                 context: ctx,
                 shared: self.clone(),
@@ -851,6 +876,7 @@ pub(crate) struct Flow {
     pub bytes: Arc<Counters>,
     pub snapshot: Arc<Snapshot>,
     pub target: Target,
+    target_ip: Option<std::net::IpAddr>,
     pub addresses: Vec<std::net::IpAddr>,
     index: Option<usize>,
     id: u64,
@@ -879,7 +905,9 @@ impl Flow {
         &self,
         out: &Outbound,
     ) -> io::Result<std::borrow::Cow<'_, [std::net::IpAddr]>> {
-        if self.addresses.is_empty() {
+        if self.target_ip.is_some() {
+            Ok(std::borrow::Cow::Borrowed(self.target_ip.as_slice()))
+        } else if self.addresses.is_empty() {
             Ok(std::borrow::Cow::Owned(
                 self.context
                     .direct_ips(Some(out), &self.target.host)
@@ -909,21 +937,22 @@ impl Flow {
         let dst = &self.target;
         let Some(out) = self.out() else {
             let (r, w) = tokio::io::duplex(65536);
-            let ctx = self.context.clone();
+            let owner = self.shared.clone();
             let cancel = self.cancel.clone();
             self.shared.tasks.spawn(async move {
-                tokio::select! {_=cancel.cancelled()=>{},_=ctx.serve_dns_tcp(w)=>{}}
+                tokio::select! {_=cancel.cancelled()=>{},_=owner.serve_dns_tcp(w)=>{}}
             });
             return Ok(Box::new(r));
         };
+        let deadline = tokio::time::Instant::now() + DEADLINE.max(out.tcp_options.connect);
         let dial = async {
             if out.kind == "direct" {
                 let peers = self.direct_ips(out).await?;
-                let addrs: Vec<_> = peers
+                let addrs = peers
                     .iter()
-                    .map(|&ip| SocketAddr::new(ip, dst.port))
-                    .collect();
-                let tcp = self.snapshot.egress.tcp(&addrs, out.tcp_options).await?;
+                    .copied()
+                    .map(|ip| SocketAddr::new(ip, dst.port));
+                let tcp = self.snapshot.egress.tcp(addrs, out.tcp_options).await?;
                 setup(&tcp)?;
                 return Ok(Box::new(tcp) as Stream);
             }
@@ -933,10 +962,18 @@ impl Flow {
                 dst,
                 &self.addresses,
                 allow_fast_open,
+                deadline,
             )
             .await
         };
-        tokio::select! { _=self.cancel.cancelled()=>Err(io::Error::other("connection cancelled")), r=timeout(DEADLINE.max(out.tcp_options.connect),dial)=>Ok(Box::new(Meter{stream:r??,totals:self.traffic().clone(),session:self.bytes.clone()}) as Stream) }
+        tokio::select! {
+            _ = self.cancel.cancelled() => Err(io::Error::other("connection cancelled")),
+            r = tokio::time::timeout_at(deadline, dial) => Ok(Box::new(Meter {
+                stream: r??,
+                totals: self.traffic().clone(),
+                session: self.bytes.clone(),
+            }) as Stream),
+        }
     }
     #[cfg(target_os = "linux")]
     async fn try_hysteria_relay(
@@ -1030,13 +1067,13 @@ pub enum Apply {
     RestartRequired,
 }
 #[cfg(feature = "tun")]
-struct TunUpdate {
+struct TunUpdate<'a> {
     tun: Arc<crate::tun::Control>,
-    before: Inbound,
-    after: Inbound,
+    before: &'a Inbound,
+    after: &'a Inbound,
 }
 #[cfg(feature = "tun")]
-type ListenerUpdates = Vec<TunUpdate>;
+type ListenerUpdates = Vec<usize>;
 #[cfg(not(feature = "tun"))]
 type ListenerUpdates = ();
 
@@ -1109,6 +1146,8 @@ impl Engine {
         #[cfg(feature = "tun")] mut devices: Option<HashMap<String, tun_rs::AsyncDevice>>,
         control: Control,
     ) -> io::Result<Self> {
+        #[cfg(feature = "hysteria2-inbound")]
+        let mut cfg = cfg;
         validate_choices(&cfg, &control.selectors)?;
         let mode = control.mode.unwrap_or_default();
         let choices = Arc::new(control.selectors);
@@ -1151,7 +1190,10 @@ impl Engine {
             let (socket, addr) = match entry.kind.as_str() {
                 #[cfg(feature = "hysteria2-inbound")]
                 "hysteria2" => {
-                    let server = entry.hy_server()?;
+                    let server = match cfg.hy_servers.remove(&entry.tag).and_then(Arc::into_inner) {
+                        Some(server) => server,
+                        None => entry.hy_server()?,
+                    };
                     #[cfg(target_os = "linux")]
                     let server = if cfg.optimisation == Optimisation::Server {
                         let workers = tokio::runtime::Handle::current().metrics().num_workers();
@@ -1185,24 +1227,37 @@ impl Engine {
         for (inbound, socket) in bound {
             let owner = shared.clone();
             shared.tasks.spawn(async move {
-                let inbound=Arc::new(inbound);
+                let inbound = Arc::new(inbound);
                 loop {
-                    let permit=tokio::select!{_=owner.stop.cancelled()=>break,p=owner.acquire_slot()=>p};
-                    let accepted=tokio::select!{
-                        _=owner.stop.cancelled()=>break,
-                        a=async { match &socket{
-                            Listener::Tcp(s)=>s.accept().await.map(|(s,_)|crate::proxy::Accepted::Tcp(s)),
+                    let accepted = tokio::select! {
+                        _ = owner.stop.cancelled() => break,
+                        a = async { match &socket {
+                            Listener::Tcp(s) => s.accept().await.map(|(s, _)| crate::proxy::Accepted::Tcp(s)),
                             #[cfg(feature = "hysteria2-inbound")]
-                            Listener::Hy(s)=>s.accept().await.map(crate::proxy::Accepted::Hy)
-                        }}=>a
+                            Listener::Hy(s) => s.accept().await.map(crate::proxy::Accepted::Hy),
+                        }} => a,
                     };
-                    let accepted=match accepted { Ok(s)=>s,Err(_)=>{tokio::time::sleep(Duration::from_millis(100)).await;continue;} };
-                    let engine=owner.clone();let inbound=inbound.clone();
+                    let Ok(accepted) = accepted else {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    // Idle listeners must not reserve capacity. At saturation
+                    // each listener waits here with at most one pending request.
+                    let permit = tokio::select! {
+                        _ = owner.stop.cancelled() => break,
+                        p = owner.acquire_slot() => p,
+                    };
+                    let stop = owner.stop.clone();
+                    let inbound = inbound.clone();
                     owner.tasks.spawn(async move {
-                        let _permit=permit;
-                        tokio::select!{_=engine.stop.cancelled()=>{},r=crate::proxy::serve(&engine,&inbound,accepted)=>{
-                            if let Err(e)=r{tracing::debug!(kind=?e.kind(),"proxy request ended");}
-                        }}
+                        tokio::select! {
+                            _ = stop.cancelled() => {},
+                            r = crate::proxy::serve(permit, &inbound, accepted) => {
+                                if let Err(e) = r {
+                                    tracing::debug!(kind=?e.kind(), "proxy request ended");
+                                }
+                            }
+                        }
                     });
                 }
             });
@@ -1233,7 +1288,7 @@ impl Engine {
         name: &str,
         server: Option<&str>,
     ) -> io::Result<Vec<std::net::IpAddr>> {
-        let context = self.shared.live.lock().unwrap().context();
+        let context = self.shared.context();
         tokio::select! {_=self.shared.stop.cancelled()=>Err(io::Error::other("engine stopped")),r=timeout(DEADLINE,context.lookup(name,server))=>r?}
     }
     /// Resolve A records at the requested server, independently of the default family strategy.
@@ -1242,7 +1297,7 @@ impl Engine {
         name: &str,
         server: Option<&str>,
     ) -> io::Result<Vec<std::net::Ipv4Addr>> {
-        let context = self.shared.live.lock().unwrap().context();
+        let context = self.shared.context();
         let addresses = tokio::select! {
             _ = self.shared.stop.cancelled() => return Err(io::Error::other("engine stopped")),
             r = timeout(DEADLINE, context.lookup_with_strategy(name, server, Some("ipv4_only"))) => r??,
@@ -1391,9 +1446,16 @@ impl Engine {
         let snapshot = l.snapshot.clone();
         let cfg = &snapshot.cfg;
         validate_choices(cfg, &control.selectors)?;
-        let choices = effective_choices(cfg, &l.choices, &control.selectors);
+        let mut choices = l.choices.clone();
+        if control
+            .selectors
+            .iter()
+            .any(|(tag, member)| choices.get(tag) != Some(member))
+        {
+            Arc::make_mut(&mut choices).extend(control.selectors);
+        }
         let mode = control.mode.unwrap_or(l.mode);
-        if mode != l.mode || *l.choices != choices {
+        if mode != l.mode || !Arc::ptr_eq(&choices, &l.choices) {
             l.advance_network();
         }
         l.change_controls(cfg, choices, mode, control.close_connections, false);
@@ -1442,7 +1504,7 @@ impl Engine {
         #[cfg(feature = "tun")]
         {
             let mut updates = Vec::new();
-            for (before, after) in old.inbounds.iter().zip(&new.inbounds) {
+            for (i, (before, after)) in old.inbounds.iter().zip(&new.inbounds).enumerate() {
                 if before == after {
                     continue;
                 }
@@ -1450,11 +1512,7 @@ impl Engine {
                 if !tun.can_update(before, after) {
                     return None;
                 }
-                updates.push(TunUpdate {
-                    tun,
-                    before: before.clone(),
-                    after: after.clone(),
-                });
+                updates.push(i);
             }
             Some(updates)
         }
@@ -1475,7 +1533,7 @@ impl Engine {
         control: Control,
     ) -> io::Result<Apply> {
         validate_choices(&cfg, &control.selectors)?;
-        let (base, changed, staged_choices, staged_mode) = {
+        let (base, changed, staged_choices, staged_mode, staged_updates) = {
             let live = self.shared.live.lock().unwrap();
             let old = &live.snapshot.cfg;
             if self.shared.stop.is_cancelled() {
@@ -1484,14 +1542,15 @@ impl Engine {
             if expected.is_some_and(|r| r != live.revision) {
                 return Err(io::Error::other("stale revision"));
             }
-            if self.hot_updates(old, &cfg).is_none() {
+            let Some(updates) = self.hot_updates(old, &cfg) else {
                 return Ok(Apply::RestartRequired);
-            }
+            };
             (
                 live.context(),
                 live.network_changed.clone(),
-                Arc::new(effective_choices(&cfg, &live.choices, &control.selectors)),
+                effective_choices(&cfg, &live.choices, &control.selectors),
                 control.mode.unwrap_or(live.mode),
+                updates,
             )
         };
         let next = Arc::new(Snapshot::new(
@@ -1500,11 +1559,11 @@ impl Engine {
             self.shared.tasks.clone(),
         )?);
         let staged_dns = next.refresh_stop.clone().drop_guard();
-        next.sets.inherit(&base.snapshot, &next.cfg.route.rule_set);
+        let inherited = next.sets.inherit(&base.snapshot, &next.cfg.route.rule_set);
         let stale =
             || io::Error::other("stale revision or network context during rule-set preparation");
         let pending = if next.sets.missing(&next.cfg.route.rule_set) {
-            tokio::select! {biased;_=self.shared.stop.cancelled()=>return Err(io::Error::other("engine stopped")),_=changed.cancelled()=>return Err(stale()),r=next.prepare_sets(staged_choices,staged_mode.as_str(),base.epoch)=>r?}
+            tokio::select! {biased;_=self.shared.stop.cancelled()=>return Err(io::Error::other("engine stopped")),_=changed.cancelled()=>return Err(stale()),r=next.prepare_sets(staged_choices.clone(),staged_mode.as_str(),base.epoch)=>r?}
         } else {
             Vec::new()
         };
@@ -1515,17 +1574,41 @@ impl Engine {
         if expected.is_some_and(|r| r != l.revision) {
             return Err(io::Error::other("stale revision"));
         }
-        let Some(updates) = self.hot_updates(&l.snapshot.cfg, &next.cfg) else {
-            return Ok(Apply::RestartRequired);
-        };
-        #[cfg(not(feature = "tun"))]
-        let () = updates;
         if !pending.is_empty() && changed.is_cancelled() {
             return Err(stale());
         }
+        // A refresh publishes under this same lock, without changing the
+        // engine revision. Keep a newer copy of any unchanged remote set.
+        if !l.snapshot.sets.unchanged_since(&inherited) {
+            next.sets.inherit(&l.snapshot, &next.cfg.route.rule_set);
+        }
+        let planned = if Arc::ptr_eq(&l.snapshot, &base.snapshot) {
+            Some(staged_updates)
+        } else {
+            self.hot_updates(&l.snapshot.cfg, &next.cfg)
+        };
+        let Some(planned) = planned else {
+            return Ok(Apply::RestartRequired);
+        };
+        #[cfg(not(feature = "tun"))]
+        let () = planned;
+        #[cfg(feature = "tun")]
+        let updates = planned
+            .into_iter()
+            .map(|index| {
+                let before = &l.snapshot.cfg.inbounds[index];
+                let after = &next.cfg.inbounds[index];
+                let tun = self
+                    .tuns
+                    .get(&before.tag)
+                    .and_then(std::sync::Weak::upgrade)
+                    .ok_or_else(|| io::Error::other("TUN unavailable during reload"))?;
+                Ok(TunUpdate { tun, before, after })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
         #[cfg(feature = "tun")]
         for (i, update) in updates.iter().enumerate() {
-            if let Err(e) = update.tun.update(&update.before, &update.after) {
+            if let Err(e) = update.tun.update(update.before, update.after) {
                 self.rollback_tun(&updates[..i]);
                 if e.kind() == io::ErrorKind::BrokenPipe {
                     self.shared.stop.cancel();
@@ -1537,7 +1620,11 @@ impl Engine {
         #[cfg(feature = "tun")]
         let publication = publication.inspect_err(|_| self.rollback_tun(&updates));
         publication?;
-        let choices = effective_choices(&next.cfg, &l.choices, &control.selectors);
+        let choices = if changed.is_cancelled() {
+            effective_choices(&next.cfg, &l.choices, &control.selectors)
+        } else {
+            staged_choices
+        };
         let mode = control.mode.unwrap_or(l.mode);
         l.change_controls(&next.cfg, choices, mode, control.close_connections, true);
         l.probes.cancel();
@@ -1563,9 +1650,9 @@ impl Engine {
         Ok(Apply::Applied(revision))
     }
     #[cfg(feature = "tun")]
-    fn rollback_tun(&self, updates: &[TunUpdate]) {
+    fn rollback_tun(&self, updates: &[TunUpdate<'_>]) {
         for update in updates.iter().rev() {
-            if update.tun.update(&update.after, &update.before).is_err() {
+            if update.tun.update(update.after, update.before).is_err() {
                 tracing::error!("failed to restore TUN policy");
                 self.shared.stop.cancel();
             }
@@ -1623,6 +1710,9 @@ impl Drop for Engine {
 
 #[cfg(all(test, feature = "tun", feature = "process", feature = "fakeip"))]
 mod profile_tests;
+
+#[cfg(test)]
+mod admission_tests;
 
 #[tokio::test]
 async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {

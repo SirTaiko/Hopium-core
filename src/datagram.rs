@@ -5,6 +5,7 @@ use crate::{
 };
 use bytes::Bytes;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     io,
     pin::{Pin, pin},
@@ -16,65 +17,84 @@ use std::{
 use tokio::{net::UdpSocket, sync::mpsc, task::JoinSet, time::timeout};
 
 pub(crate) type Packet = (Target, Bytes);
+type Reply<'a> = (Cow<'a, Target>, Bytes);
 
 /// The inbound owns the reply queue and chooses how to handle a busy writer.
 #[derive(Clone)]
 pub(crate) enum Replies {
-    Backpressure(mpsc::Sender<Packet>),
+    Socks(mpsc::Sender<Packet>),
+    // A plain VLESS stream or TUN flow already knows its reply address.
+    #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+    Backpressure(mpsc::Sender<Bytes>),
     #[cfg(any(test, feature = "tun"))]
-    DropWhenFull(mpsc::Sender<Packet>),
+    DropWhenFull(mpsc::Sender<Bytes>),
     #[cfg(feature = "hysteria2-inbound")]
     Hysteria(mpsc::Sender<HyReply>, usize),
     #[cfg(feature = "vless-inbound")]
     Xudp(u16, mpsc::Sender<vless::xudp::Response>),
 }
 
-fn send_or_wait<T>(
-    tx: &mpsc::Sender<T>,
-    item: T,
-) -> Option<impl Future<Output = io::Result<()>> + '_> {
-    let item = tx.try_send(item).err()?.into_inner();
-    Some(async move {
-        tx.send(item)
-            .await
-            .map_err(|_| io::ErrorKind::BrokenPipe.into())
-    })
-}
-
 impl Replies {
-    /// Fast path for a free slot. Only a full queue with backpressure retains
-    /// a packet, and only the task for that destination stops reading.
-    fn offer(
-        &self,
+    /// Only queues that multiplex destinations need to own a source address.
+    /// Keep a full queue's item outside the channel until its slot is ready.
+    fn offer<'a>(
+        &'a self,
         _drops: &AtomicU64,
-        packet: Packet,
-    ) -> Option<impl Future<Output = io::Result<()>> + '_> {
-        match self {
+        (source, data): Reply<'_>,
+    ) -> Option<impl Future<Output = io::Result<()>> + use<'a>> {
+        enum Waiting<'a> {
+            Socks(&'a mpsc::Sender<Packet>, Packet),
+            #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+            Payload(&'a mpsc::Sender<Bytes>, Bytes),
+            #[cfg(feature = "vless-inbound")]
+            Xudp(
+                &'a mpsc::Sender<vless::xudp::Response>,
+                vless::xudp::Response,
+            ),
+        }
+        let pending = match self {
+            Self::Socks(tx) => Waiting::Socks(
+                tx,
+                tx.try_send((source.into_owned(), data)).err()?.into_inner(),
+            ),
+            #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+            Self::Backpressure(tx) => Waiting::Payload(tx, tx.try_send(data).err()?.into_inner()),
             #[cfg(any(test, feature = "tun"))]
             Self::DropWhenFull(tx) => {
-                let len = packet.1.len();
-                UdpQueueDrops::enqueue(_drops, tx, packet, len);
-                None
+                let len = data.len();
+                UdpQueueDrops::enqueue(_drops, tx, data, len);
+                return None;
             }
             #[cfg(feature = "hysteria2-inbound")]
             Self::Hysteria(tx, limit) => {
-                let len = packet.1.len();
-                UdpQueueDrops::enqueue_flow(_drops, tx, HyReply::Routed(packet), len, *limit);
-                None
+                let len = data.len();
+                let reply = HyReply::Routed((source.into_owned(), data));
+                UdpQueueDrops::enqueue_flow(_drops, tx, reply, len, *limit);
+                return None;
             }
             #[cfg(feature = "vless-inbound")]
-            Self::Xudp(_, tx) => send_or_wait(tx, vless::xudp::Response::Routed(packet))
-                .map(futures_util::future::Either::Right),
-            #[cfg(feature = "vless-inbound")]
-            Self::Backpressure(tx) => {
-                send_or_wait(tx, packet).map(futures_util::future::Either::Left)
+            Self::Xudp(_, tx) => {
+                let item = vless::xudp::Response::Routed((source.into_owned(), data));
+                Waiting::Xudp(tx, tx.try_send(item).err()?.into_inner())
             }
-            #[cfg(not(feature = "vless-inbound"))]
-            Self::Backpressure(tx) => send_or_wait(tx, packet),
-        }
+        };
+        Some(async move {
+            let sent = match pending {
+                Waiting::Socks(tx, packet) => tx.send(packet).await.is_ok(),
+                #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+                Waiting::Payload(tx, data) => tx.send(data).await.is_ok(),
+                #[cfg(feature = "vless-inbound")]
+                Waiting::Xudp(tx, item) => tx.send(item).await.is_ok(),
+            };
+            if sent {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        })
     }
 
-    async fn deliver(&self, drops: &AtomicU64, packet: Packet) -> io::Result<()> {
+    async fn deliver(&self, drops: &AtomicU64, packet: Reply<'_>) -> io::Result<()> {
         if let Some(wait) = self.offer(drops, packet) {
             wait.await?;
         }
@@ -88,6 +108,24 @@ async fn flush_reply<F: Future<Output = io::Result<()>>>(
     pending: Pin<&mut Option<F>>,
 ) -> io::Result<()> {
     pending.as_pin_mut().expect("pending reply").await
+}
+
+/// The relay owns the only sender. After it exits (including EOF), finish
+/// writing complete frames. A writer failure or outer cancellation still
+/// releases the relay immediately.
+#[cfg(any(feature = "tun", feature = "vless-inbound"))]
+pub(crate) async fn drain_replies(
+    relay: impl Future<Output = io::Result<()>>,
+    writer: impl Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    tokio::pin!(writer);
+    tokio::select! {
+        r = &mut writer => r,
+        r = relay => {
+            writer.await?;
+            r
+        }
+    }
 }
 
 // A 16 Mbit/s sender can deliver ~195 packets of 160 bytes in one 15.6 ms
@@ -390,11 +428,23 @@ pub(crate) async fn recv_prefixed(
     Ok((buffer.split(), len))
 }
 
-async fn recv_direct(socket: &UdpSocket, buffer: &mut Vec<u8>) -> io::Result<Bytes> {
-    // recv_buf appends to the spare capacity. Keep room for a full datagram
-    // without first writing zeroes to every page of every flow's buffer.
+const DATAGRAM_CAPACITY: usize = u16::MAX as usize;
+const DIRECT_BUFFER: usize = DATAGRAM_CAPACITY + 8192;
+
+async fn recv_direct(socket: &UdpSocket, buffer: &mut bytes::BytesMut) -> io::Result<Bytes> {
+    // Loan short replies from the front while always retaining space for
+    // the next maximum datagram, even if the receiver holds every loan.
     buffer.clear();
-    socket.recv_buf(buffer).await?;
+    let _ = buffer.try_reclaim(DIRECT_BUFFER);
+    debug_assert!(buffer.capacity() >= DATAGRAM_CAPACITY);
+    let len = socket.recv_buf(buffer).await?;
+    if len == 0 {
+        return Ok(Bytes::new());
+    }
+    if buffer.capacity() - len >= DATAGRAM_CAPACITY {
+        return Ok(buffer.split().freeze());
+    }
+    // A queued burst must not pin another full receive allocation per packet.
     Ok(Bytes::copy_from_slice(buffer))
 }
 
@@ -413,10 +463,10 @@ pub(crate) async fn forward(
     };
     let Some(out) = flow.out() else {
         while let Some(q) = timeout(UDP_IDLE, recv.recv()).await? {
-            if let Ok(response) = flow.context.dns_reply(&q, true).await {
+            if let Ok(response) = flow.shared.context().dns_reply(&q, true).await {
                 timeout(
                     UDP_IDLE,
-                    replies.deliver(counter, (dst.clone(), response.into())),
+                    replies.deliver(counter, (Cow::Borrowed(dst), response.into())),
                 )
                 .await??;
             }
@@ -522,7 +572,7 @@ pub(crate) async fn forward(
             #[cfg(feature = "tun")]
             let mut fragmentation = None;
             let source = Target::from_socket(source)?;
-            let mut buffer = Vec::with_capacity(u16::MAX as usize);
+            let mut buffer = bytes::BytesMut::with_capacity(DIRECT_BUFFER);
             let mut pending = pin!(None);
             loop {
                 tokio::select! {
@@ -560,7 +610,7 @@ pub(crate) async fn forward(
                         if ptb.is_some() && packet.as_ref().is_err_and(crate::tun::direct_mtu::too_large){continue;}
                         let packet = packet?;
                         flow.received(packet.len());
-                        pending.set(replies.offer(counter, (source.clone(), packet)));
+                        pending.set(replies.offer(counter, (Cow::Borrowed(&source), packet)));
                     }
                 }
             }
@@ -590,7 +640,7 @@ pub(crate) async fn forward(
                         if let Replies::DropWhenFull(tx) = &replies {
                             UdpQueueDrops::yield_on_burst(tx, d.len(), UDP_FLOW_QUEUE, &mut stalled).await;
                         }
-                        pending.set(replies.offer(counter, (Target::from_authority(&src)?,d)));
+                        pending.set(replies.offer(counter, (Cow::Owned(Target::from_authority(&src)?),d)));
                     }
                 }
             }
@@ -630,8 +680,8 @@ pub(crate) async fn forward(
                     };
                     idle.record_packet();
                     let source = match source {
-                        Some((host, port)) => Target::new(host, port)?,
-                        None => dst.clone(),
+                        Some((host, port)) => Cow::Owned(Target::new(host, port)?),
+                        None => Cow::Borrowed(dst),
                     };
                     flow.received(bytes.len());
                     replies.deliver(counter, (source, bytes.into())).await?;
@@ -649,9 +699,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn response(seq: u8) -> Packet {
+    fn response(seq: u8) -> Reply<'static> {
         (
-            Target::new("192.0.2.1", 53).unwrap(),
+            Cow::Owned(Target::new("192.0.2.1", 53).unwrap()),
             Bytes::from(vec![seq; 160]),
         )
     }
@@ -719,13 +769,13 @@ mod tests {
             assert!(futures_util::poll!(pin!(flush_reply(first.as_mut()))).is_pending());
             assert!(futures_util::poll!(pin!(flush_reply(second.as_mut()))).is_pending());
         }
-        assert_eq!(rx.recv().await.unwrap().1, response(0).1);
+        assert_eq!(rx.recv().await.unwrap(), response(0).1);
         assert!(futures_util::poll!(pin!(flush_reply(second.as_mut()))).is_pending());
         flush_reply(first.as_mut()).await.unwrap();
-        assert_eq!(rx.recv().await.unwrap().1, response(1).1);
+        assert_eq!(rx.recv().await.unwrap(), response(1).1);
         flush_reply(second.as_mut()).await.unwrap();
         for i in 2..6 {
-            assert_eq!(rx.try_recv().unwrap().1, response(i).1);
+            assert_eq!(rx.try_recv().unwrap(), response(i).1);
         }
         assert!(rx.try_recv().is_err());
         assert_eq!(drops.load(Ordering::Relaxed), 0);
@@ -760,7 +810,7 @@ mod tests {
         let replies = Replies::DropWhenFull(tx);
         assert!(replies.offer(&drops, response(1)).is_none());
         assert!(replies.offer(&drops, response(2)).is_none());
-        assert_eq!(rx.try_recv().unwrap().1, response(1).1);
+        assert_eq!(rx.try_recv().unwrap(), response(1).1);
         assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 
@@ -843,13 +893,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_udp_loans_disjoint_ranges_and_bounds_a_stalled_queue() -> io::Result<()> {
+        let local = UdpSocket::bind("127.0.0.1:0").await?;
+        let peer = UdpSocket::bind("127.0.0.1:0").await?;
+        local.connect(peer.local_addr()?).await?;
+        peer.connect(local.local_addr()?).await?;
+        let mut buffer = bytes::BytesMut::with_capacity(DIRECT_BUFFER);
+        let start = buffer.as_ptr();
+        let mut queued = Vec::new();
+        for (i, len) in [160, 1152, 0, 2048, 4832, 1, 65507].into_iter().enumerate() {
+            assert!(futures_util::poll!(pin!(recv_direct(&local, &mut buffer))).is_pending());
+            let next = buffer.as_ptr();
+            let data = vec![i as u8; len];
+            peer.send(&data).await?;
+            let reply = timeout(Duration::from_secs(2), recv_direct(&local, &mut buffer)).await??;
+            if len > 0 {
+                assert_eq!(reply.as_ptr() == next, i <= 4);
+            }
+            assert!(buffer.capacity() >= DATAGRAM_CAPACITY);
+            queued.push((reply, data));
+        }
+        for (reply, original) in queued {
+            assert_eq!(reply, original);
+        }
+        peer.send(b"again").await?;
+        let reply = timeout(Duration::from_secs(2), recv_direct(&local, &mut buffer)).await??;
+        assert_eq!(reply.as_ptr(), start);
+        assert_eq!(reply, &b"again"[..]);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn direct_udp_reuse_preserves_queued_packets_and_lengths() -> io::Result<()> {
         let first = UdpSocket::bind("127.0.0.1:0").await?;
         let second = UdpSocket::bind("127.0.0.1:0").await?;
         first.connect(second.local_addr()?).await?;
         second.connect(first.local_addr()?).await?;
 
-        let mut buffer = Vec::with_capacity(u16::MAX as usize);
+        let mut buffer = bytes::BytesMut::with_capacity(DIRECT_BUFFER);
         let large = vec![0xa5; 65_507];
         first.send(&large).await?;
         let queued = timeout(Duration::from_secs(2), recv_direct(&second, &mut buffer)).await??;

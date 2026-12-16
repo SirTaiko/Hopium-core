@@ -29,6 +29,58 @@ fn udp_packet(src: SocketAddr, dst: SocketAddr, data: &[u8]) -> Option<Vec<u8>> 
     Some(bytes)
 }
 
+#[tokio::test]
+async fn vless_eof_drains_complete_udp_replies_to_tun() -> std::io::Result<()> {
+    use crate::{Config, Engine, sniff::Captured, vless};
+    use tokio::{io::AsyncWriteExt, net::TcpListener, sync::mpsc, time::timeout};
+
+    let remote = TcpListener::bind("127.0.0.1:0").await?;
+    let config = serde_json::json!({"outbounds":[{
+        "type":"vless", "server":"127.0.0.1", "server_port":remote.local_addr()?.port(),
+        "packet_encoding":"", "uuid":"01010101-0101-0101-0101-010101010101"
+    }]});
+    let engine = Engine::start(Config::parse(&config.to_string()).unwrap()).await?;
+    let (input, rx) = mpsc::channel(1);
+    let (back, mut output) = mpsc::channel(32);
+    let (ptb, _rx) = mpsc::channel(1);
+    let (src, dst) = endpoints(false);
+    let service = super::udp_flows(rx, back, ptb, &engine.shared, "test");
+    let exchange = async {
+        let packet = Captured {
+            packet: udp_packet(src, dst, b"start").unwrap().into(),
+            offset: 28,
+            can_fragment: true,
+        };
+        input.send((src, dst, packet)).await.unwrap();
+        let (mut peer, _) = remote.accept().await?;
+        vless::accept(&mut peer, &[[1; 16]]).await?;
+        assert_eq!(vless::read_packet(&mut peer).await?, b"start");
+        let mut batch = Vec::new();
+        vless::respond(&mut batch).await?;
+        for id in 0..7 {
+            vless::write_packet(&mut batch, &[id; 160]).await?;
+        }
+        peer.write_all(&batch).await?;
+        peer.shutdown().await?;
+        for id in 0..7 {
+            let (reply, from, to) = timeout(Duration::from_secs(2), output.recv())
+                .await
+                .unwrap_or_else(|_| panic!("only {id}/7 complete frames arrived"))
+                .unwrap();
+            assert_eq!((from, to), (dst, src));
+            assert_eq!(reply, [id; 160].as_slice());
+        }
+        drop(input);
+        Ok::<_, std::io::Error>(())
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::try_join!(service, exchange)
+    })
+    .await??;
+    engine.shutdown().await;
+    Ok(())
+}
+
 #[test]
 fn reused_udp_output_has_no_trailing_data_or_headers_from_previous_packets() {
     let mut buf = Vec::new();

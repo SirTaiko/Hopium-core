@@ -2,7 +2,7 @@
 //! one configuration snapshot and never fall back to the OS resolver.
 mod cache;
 mod fakeip;
-pub(crate) use cache::RequestKey;
+pub(crate) use cache::Refresh;
 mod transport;
 #[cfg(feature = "fakeip")]
 use hickory_proto::rr::{Record, rdata::A};
@@ -30,7 +30,7 @@ pub(crate) trait DnsDial: Sync {
     fn epoch(&self) -> u64 {
         0
     }
-    fn refresh(&self, _key: RequestKey) -> bool {
+    fn refresh(&self, _refresh: Refresh) -> bool {
         false
     }
     fn physical_servers(
@@ -74,6 +74,8 @@ pub(crate) struct DnsConfig {
     #[serde(skip)]
     stale_window: Duration,
     servers: Vec<Server>,
+    #[serde(skip)]
+    indices: HashMap<String, usize>,
     direct_mode_server: String,
     rules: Vec<DnsRule>,
     #[serde(rename = "final")]
@@ -92,6 +94,8 @@ struct Server {
     tag: String,
     #[serde(default)]
     server: String,
+    #[serde(skip)]
+    ip: Option<IpAddr>,
     #[serde(default)]
     domain_resolver: Option<crate::config::ResolverRef>,
     #[serde(default)]
@@ -174,14 +178,121 @@ fn strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Err
 fn config_error(path: String, message: &'static str) -> ConfigError {
     ConfigError { path, message }
 }
+/// Selectors and DNS detours belong to the same graph. Check all alternatives
+/// with an explicit stack, including configurations without DNS.
+pub(crate) fn validate_paths(cfg: &crate::Config) -> Result<(), ConfigError> {
+    let n = cfg.outbounds.len();
+    let dns = cfg.dns.as_deref();
+    let mut edges = vec![Vec::new(); n + dns.map_or(0, |d| d.servers.len())];
+    for (i, out) in cfg.outbounds.iter().enumerate() {
+        edges[i].extend(out.outbounds.iter().map(|member| cfg.indices[member]));
+        if let Some(dns) = dns
+            && !out.server.is_empty()
+            && out.server_ip.is_none()
+            && let Some(r) = out
+                .domain_resolver
+                .as_ref()
+                .or(cfg.route.default_domain_resolver.as_ref())
+        {
+            // Outbound and default resolver references were validated together.
+            edges[i].push(n + dns.indices[r.tag()]);
+        }
+    }
+    let mut direct = None;
+    if let Some(dns) = dns {
+        if !dns.direct_mode_server.is_empty() {
+            let index = dns.indices.get(&dns.direct_mode_server).ok_or_else(|| {
+                config_error(
+                    "$/dns/direct_mode_server".into(),
+                    "unknown Direct mode DNS server",
+                )
+            })?;
+            direct = Some(n + index);
+        }
+        for (i, server) in dns.servers.iter().enumerate() {
+            if !server.detour.is_empty() {
+                edges[n + i].push(cfg.indices[&server.detour]);
+            }
+            let needs_lookup = !server.server.is_empty() && server.ip.is_none();
+            if let Some(r) = &server.domain_resolver {
+                let index = dns.indices.get(r.tag()).ok_or_else(|| {
+                    config_error(
+                        format!("$/dns/servers/{i}/domain_resolver"),
+                        "unknown bootstrap DNS server",
+                    )
+                })?;
+                if needs_lookup {
+                    edges[n + i].push(n + index);
+                }
+            } else if needs_lookup {
+                return Err(config_error(
+                    format!("$/dns/servers/{i}/domain_resolver"),
+                    "DNS server hostname requires a bootstrap resolver",
+                ));
+            }
+        }
+    }
+
+    // Only edges pointing at resolvers change in Direct mode.
+    let mut marks = vec![0; edges.len()];
+    let mut stack = Vec::new();
+    for redirect in std::iter::once(None).chain(direct.map(Some)) {
+        marks.fill(0);
+        for start in 0..edges.len() {
+            if marks[start] != 0 || edges[start].is_empty() {
+                continue;
+            }
+            stack.push((start, 0));
+            marks[start] = 1;
+            while let Some((node, idx)) = stack.last_mut() {
+                let Some(&child) = edges[*node].get(*idx) else {
+                    marks[*node] = 2;
+                    stack.pop();
+                    continue;
+                };
+                *idx += 1;
+                let next = if child >= n {
+                    redirect.unwrap_or(child)
+                } else {
+                    child
+                };
+                match marks[next] {
+                    0 => {
+                        marks[next] = 1;
+                        stack.push((next, 0));
+                    }
+                    1 if next < n && *node < n => {
+                        return Err(config_error(
+                            format!("$/outbounds/{next}/outbounds"),
+                            "selector cycle",
+                        ));
+                    }
+                    1 => {
+                        let path = if *node < n {
+                            format!("$/outbounds/{node}")
+                        } else {
+                            format!("$/dns/servers/{}", *node - n)
+                        };
+                        return Err(config_error(path, "DNS bootstrap/detour cycle"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl DnsConfig {
     pub fn system() -> Self {
         Self {
             default: "local".into(),
+            indices: [("local".into(), 0)].into(),
             servers: vec![Server {
                 kind: "local".into(),
                 tag: "local".into(),
                 server: String::new(),
+                ip: None,
                 domain_resolver: None,
                 inet4_range: None,
                 migration: Default::default(),
@@ -194,121 +305,14 @@ impl DnsConfig {
         }
     }
     pub(crate) fn has_server(&self, tag: &str) -> bool {
-        self.servers.iter().any(|s| s.tag == tag)
+        self.indices.contains_key(tag)
     }
     pub(crate) fn configure_cache(&mut self, path: Option<PathBuf>) {
         self.cache_path = path;
     }
-    pub(crate) fn validate_paths(&self, cfg: &crate::Config) -> Result<(), ConfigError> {
-        let n = cfg.outbounds.len();
-        let server_index: HashMap<_, _> = self
-            .servers
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.tag.as_str(), i + n))
-            .collect();
-        if !self.direct_mode_server.is_empty() && !self.has_server(&self.direct_mode_server) {
-            return Err(config_error(
-                "$/dns/direct_mode_server".into(),
-                "unknown Direct mode DNS server",
-            ));
-        }
-        // The two graphs are identical without a Direct-mode override.
-        let modes: &[bool] = if self.direct_mode_server.is_empty() {
-            &[false]
-        } else {
-            &[false, true]
-        };
-        for &direct in modes {
-            let mut edges = vec![Vec::<usize>::new(); n + self.servers.len()];
-            let resolve =
-                |r: &crate::config::ResolverRef, p: String| -> Result<usize, ConfigError> {
-                    let specified = server_index
-                        .get(r.tag())
-                        .copied()
-                        .ok_or_else(|| config_error(p, "unknown bootstrap DNS server"))?;
-                    Ok(if direct {
-                        server_index[self.direct_mode_server.as_str()]
-                    } else {
-                        specified
-                    })
-                };
-            for (i, o) in cfg.outbounds.iter().enumerate() {
-                for member in &o.outbounds {
-                    edges[i].push(cfg.indices[member]);
-                }
-                if !o.server.is_empty()
-                    && o.server.parse::<IpAddr>().is_err()
-                    && let Some(r) = o
-                        .domain_resolver
-                        .as_ref()
-                        .or(cfg.route.default_domain_resolver.as_ref())
-                {
-                    edges[i].push(resolve(r, format!("$/outbounds/{i}/domain_resolver"))?);
-                }
-            }
-            for (i, s) in self.servers.iter().enumerate() {
-                if !s.detour.is_empty() {
-                    edges[i + n].push(cfg.indices[&s.detour]);
-                }
-                if !s.server.is_empty() && s.server.parse::<IpAddr>().is_err() {
-                    let r = s
-                        .domain_resolver
-                        .as_ref()
-                        .or(cfg.route.default_domain_resolver.as_ref())
-                        .ok_or_else(|| {
-                            config_error(
-                                format!("$/dns/servers/{i}/domain_resolver"),
-                                "DNS server hostname requires a bootstrap resolver",
-                            )
-                        })?;
-                    edges[i + n].push(resolve(r, format!("$/dns/servers/{i}/domain_resolver"))?);
-                } else if let Some(r) = s.domain_resolver.as_ref() {
-                    resolve(r, format!("$/dns/servers/{i}/domain_resolver"))?;
-                }
-            }
-            // Iterative DFS also covers every selectable alternative in a detour.
-            let mut marks = vec![0; edges.len()];
-            for start in 0..edges.len() {
-                if marks[start] != 0 {
-                    continue;
-                }
-                let mut stack = vec![(start, 0)];
-                marks[start] = 1;
-                while let Some((node, idx)) = stack.last_mut() {
-                    if *idx == edges[*node].len() {
-                        marks[*node] = 2;
-                        stack.pop();
-                        continue;
-                    }
-                    let next = edges[*node][*idx];
-                    *idx += 1;
-                    match marks[next] {
-                        0 => {
-                            marks[next] = 1;
-                            stack.push((next, 0));
-                        }
-                        1 => {
-                            let path = if *node < n {
-                                format!("$/outbounds/{node}")
-                            } else {
-                                format!("$/dns/servers/{}", *node - n)
-                            };
-                            return Err(config_error(path, "DNS bootstrap/detour cycle"));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
     pub(crate) fn inherit_bootstrap(&mut self, default: Option<&crate::config::ResolverRef>) {
         for s in &mut self.servers {
-            if !s.server.is_empty()
-                && s.server.parse::<IpAddr>().is_err()
-                && s.domain_resolver.is_none()
-            {
+            if !s.server.is_empty() && s.ip.is_none() && s.domain_resolver.is_none() {
                 s.domain_resolver = default.cloned();
             }
         }
@@ -343,14 +347,14 @@ impl DnsConfig {
         } else {
             Duration::ZERO
         };
-        let mut tags = HashSet::new();
+        self.indices.clear();
         let mut fake = false;
         for (i, s) in self.servers.iter_mut().enumerate() {
             let p = format!("$/dns/servers/{i}");
             if s.tag.is_empty() {
                 s.tag = i.to_string();
             }
-            if !tags.insert(s.tag.clone()) {
+            if self.indices.insert(s.tag.clone(), i).is_some() {
                 return Err(config_error(format!("{p}/tag"), "duplicate DNS server tag"));
             }
             if s.kind == "fakeip" {
@@ -386,7 +390,8 @@ impl DnsConfig {
                 s.migration.validate(pool, &p)?;
                 continue;
             }
-            if s.kind != "local" && !crate::wire::valid_host(&s.server) {
+            s.ip = s.server.parse().ok();
+            if s.kind != "local" && s.ip.is_none() && !crate::wire::valid_name(&s.server) {
                 return Err(config_error(
                     format!("{p}/server"),
                     "invalid DNS transport host",
@@ -450,11 +455,11 @@ impl DnsConfig {
                 .tag
                 .clone();
         }
-        if !tags.contains(&self.default) {
+        if !self.has_server(&self.default) {
             return Err(config_error("$/dns/final".into(), "unknown DNS server"));
         }
         for (i, r) in self.rules.iter_mut().enumerate() {
-            if r.action != "predefined" && !tags.contains(&r.server) {
+            if r.action != "predefined" && !self.indices.contains_key(&r.server) {
                 return Err(config_error(
                     format!("$/dns/rules/{i}/server"),
                     "unknown DNS server",
@@ -613,13 +618,22 @@ impl Resolver {
         inbound_dns: bool,
     ) -> io::Result<Option<usize>> {
         let cfg = &self.config;
-        let mut tag =
-            if explicit.is_some() && mode == "Direct" && !cfg.direct_mode_server.is_empty() {
-                Some(cfg.direct_mode_server.as_str())
+        let index = |tag: &str| {
+            cfg.indices
+                .get(tag)
+                .copied()
+                .ok_or_else(|| invalid("unknown DNS server"))
+        };
+        let idx = if let Some(tag) = explicit {
+            // Validate the caller's choice even when Direct uses another
+            // transport. A misspelled tag must fail consistently in both modes.
+            let requested = index(tag)?;
+            if mode == "Direct" && !cfg.direct_mode_server.is_empty() {
+                index(&cfg.direct_mode_server)?
             } else {
-                explicit
-            };
-        if tag.is_none() {
+                requested
+            }
+        } else {
             for rule in &cfg.rules {
                 if !rule.matches(name, mode, ty) {
                     continue;
@@ -627,24 +641,13 @@ impl Resolver {
                 if rule.action == "predefined" {
                     return Ok(None);
                 }
-                if !inbound_dns
-                    && cfg
-                        .servers
-                        .iter()
-                        .any(|s| s.tag == rule.server && s.kind == "fakeip")
-                {
-                    continue;
+                let candidate = index(&rule.server)?;
+                if inbound_dns || cfg.servers[candidate].kind != "fakeip" {
+                    return Ok(Some(candidate));
                 }
-                tag = Some(&rule.server);
-                break;
             }
-        }
-        let selected = tag.unwrap_or(&cfg.default);
-        let idx = cfg
-            .servers
-            .iter()
-            .position(|s| s.tag == selected)
-            .ok_or_else(|| invalid("unknown DNS server"))?;
+            index(&cfg.default)?
+        };
         if cfg.servers[idx].kind == "fakeip" && !inbound_dns {
             return Err(invalid("FakeIP cannot resolve an outbound destination"));
         }
@@ -769,6 +772,7 @@ impl Resolver {
         {
             self.cached_query(&request, server, dial.epoch(), dial)
                 .await?
+                .into_reply(request.id())
         } else {
             let mut reply = Message::new();
             reply
@@ -842,7 +846,8 @@ impl Resolver {
             let q = Query::query(name.clone(), ty);
             let mut request = Message::new();
             request.set_recursion_desired(true).add_query(q);
-            let response = self.cached_query(&request, server, epoch, dial).await?;
+            let answer = self.cached_query(&request, server, epoch, dial).await?;
+            let response = answer.message();
             if response.truncated() {
                 return Err(invalid("truncated DNS response"));
             }

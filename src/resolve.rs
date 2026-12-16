@@ -6,6 +6,7 @@ use crate::{
     wire::{Target, invalid},
 };
 use std::{
+    borrow::Cow,
     collections::HashMap,
     io,
     net::{IpAddr, SocketAddr},
@@ -21,44 +22,42 @@ pub(crate) struct Context {
 }
 impl Context {
     pub async fn direct_ips(&self, out: Option<&Outbound>, host: &str) -> io::Result<Vec<IpAddr>> {
-        if let Ok(ip) = host.parse() {
-            return Ok(vec![ip]);
-        }
         let reference = out.and_then(|o| o.domain_resolver.as_ref()).or(self
             .snapshot
             .cfg
             .route
             .default_domain_resolver
             .as_ref());
-        match (&self.snapshot.resolver, reference) {
-            (Some(dns), Some(r)) => {
-                dns.lookup_with_strategy(
-                    host,
-                    Some(r.tag()),
-                    self.mode,
-                    self.epoch,
-                    r.strategy(),
-                    self,
-                )
-                .await
-            }
-            _ => self.lookup(host, None).await,
-        }
+        self.lookup_with_strategy(
+            host,
+            reference.map(|r| r.tag()),
+            reference.and_then(|r| r.strategy()),
+        )
+        .await
     }
-    pub fn endpoint_ips<'a>(
+
+    // Break the DNS -> detour -> endpoint DNS future type cycle only
+    // when the endpoint actually requires a lookup.
+    fn named_endpoint<'a>(
         &'a self,
         out: &'a Outbound,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<Vec<IpAddr>>> + Send + 'a>>
-    {
-        Box::pin(async move { self.direct_ips(Some(out), &out.server).await })
+    ) -> futures_util::future::BoxFuture<'a, io::Result<Vec<IpAddr>>> {
+        Box::pin(self.direct_ips(Some(out), &out.server))
+    }
+
+    pub async fn endpoint_ips<'a>(&self, out: &'a Outbound) -> io::Result<Cow<'a, [IpAddr]>> {
+        if out.server_ip.is_some() {
+            return Ok(Cow::Borrowed(out.server_ip.as_slice()));
+        }
+        Ok(Cow::Owned(self.named_endpoint(out).await?))
     }
     pub async fn endpoint_tcp(&self, out: &Outbound) -> io::Result<tokio::net::TcpStream> {
         let ips = self.endpoint_ips(out).await?;
-        let peers: Vec<_> = ips
-            .into_iter()
-            .map(|ip| SocketAddr::new(ip, out.server_port))
-            .collect();
-        self.snapshot.egress.tcp(&peers, out.tcp_options).await
+        let peers = ips
+            .iter()
+            .copied()
+            .map(|ip| SocketAddr::new(ip, out.server_port));
+        self.snapshot.egress.tcp(peers, out.tcp_options).await
     }
     pub async fn lookup(&self, name: &str, server: Option<&str>) -> io::Result<Vec<IpAddr>> {
         self.lookup_with_strategy(name, server, None).await
@@ -70,9 +69,6 @@ impl Context {
         server: Option<&str>,
         strategy: Option<&str>,
     ) -> io::Result<Vec<IpAddr>> {
-        if let Ok(ip) = name.parse() {
-            return Ok(vec![ip]);
-        }
         if let Some(resolver) = &self.snapshot.resolver {
             return match strategy {
                 None => {
@@ -93,6 +89,9 @@ impl Context {
                         .await
                 }
             };
+        }
+        if let Ok(ip) = name.parse() {
+            return Ok(vec![ip]);
         }
         if server.is_some() {
             return Err(invalid("unknown DNS server"));
@@ -133,17 +132,6 @@ impl Context {
             }
         }
     }
-    pub async fn serve_dns_tcp(&self, mut s: tokio::io::DuplexStream) -> io::Result<()> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        loop {
-            let n = s.read_u16().await?;
-            let mut q = vec![0; usize::from(n)];
-            s.read_exact(&mut q).await?;
-            let reply = self.dns_reply(&q, false).await?;
-            s.write_u16(reply.len() as u16).await?;
-            s.write_all(&reply).await?;
-        }
-    }
     pub(crate) async fn dial_tag(
         &self,
         target: &Target,
@@ -157,12 +145,11 @@ impl Context {
             .direct_ips(out, &target.host)
             .await?
             .into_iter()
-            .map(|ip| SocketAddr::new(ip, target.port))
-            .collect::<Vec<_>>();
+            .map(|ip| SocketAddr::new(ip, target.port));
         Ok(Box::new(
             self.snapshot
                 .egress
-                .tcp(&peers, out.map(|o| o.tcp_options).unwrap_or_default())
+                .tcp(peers, out.map(|o| o.tcp_options).unwrap_or_default())
                 .await?,
         ))
     }
@@ -176,43 +163,44 @@ impl Context {
         detour: Option<&str>,
         network: &str,
     ) -> io::Result<Option<&Outbound>> {
-        let Some(mut tag) = detour else {
+        let Some(tag) = detour else {
             return Ok(None);
         };
-        let cfg = &self.snapshot.cfg;
+        let index = self
+            .snapshot
+            .resolve_outbound(tag, network, &self.choices, |_| {})?;
+        let out = &self.snapshot.cfg.outbounds[index];
+        match out.kind.as_str() {
+            "block" => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "DNS detour blocked",
+            )),
+            _ if out.network.is_empty() || out.network == network => Ok(Some(out)),
+            _ => Err(invalid("unsupported DNS network for detour")),
+        }
+    }
+}
+
+impl crate::engine::Shared {
+    pub(crate) async fn serve_dns_tcp(
+        &self,
+        mut stream: tokio::io::DuplexStream,
+    ) -> io::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut query = Vec::new();
         loop {
-            let out = &cfg.outbounds[*cfg
-                .indices
-                .get(tag)
-                .ok_or_else(|| invalid("unknown DNS detour"))?];
-            match out.kind.as_str() {
-                "direct" => return Ok(Some(out)),
-                "urltest" => {
-                    let member = self.snapshot.groups[tag].choice(&self.snapshot, out, network)?;
-                    tag = &cfg.outbounds[cfg.indices[&member]].tag;
-                }
-                "selector" => {
-                    tag = self
-                        .choices
-                        .get(tag)
-                        .filter(|member| out.outbounds.contains(member))
-                        .unwrap_or_else(|| {
-                            if out.default.is_empty() {
-                                &out.outbounds[0]
-                            } else {
-                                &out.default
-                            }
-                        })
-                }
-                "block" => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "DNS detour blocked",
-                    ));
-                }
-                _ if out.network.is_empty() || out.network == network => return Ok(Some(out)),
-                _ => return Err(invalid("unsupported DNS network for detour")),
-            }
+            let len = stream.read_u16().await?;
+            query.resize(usize::from(len), 0);
+            stream.read_exact(&mut query).await?;
+            // URLTest can change the detour without closing this connection.
+            // Each question must use the corresponding DNS cache generation.
+            let reply = self.context().dns_reply(&query, false).await?;
+            stream
+                .write_u16(
+                    u16::try_from(reply.len()).map_err(|_| invalid("oversize DNS response"))?,
+                )
+                .await?;
+            stream.write_all(&reply).await?;
         }
     }
 }
@@ -223,22 +211,22 @@ pub(crate) async fn dial_proxy_resolved(
     target: &Target,
     addresses: &[IpAddr],
     allow_fast_open: bool,
+    deadline: tokio::time::Instant,
 ) -> io::Result<Stream> {
     if addresses.is_empty() {
         return dial_proxy(ctx, out, target, allow_fast_open).await;
     }
     // Fail over only while establishing the carrier. Once a stream is
     // returned, a later error must never cause a replay of caller data.
-    let fast_open = allow_fast_open && addresses.len() == 1;
-    let mut last = invalid("no reachable destination address");
-    for &ip in addresses {
-        let concrete = Target::from_socket(SocketAddr::new(ip, target.port))?;
-        match dial_proxy(ctx, out, &concrete, fast_open).await {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last = error,
-        }
+    if let [ip] = addresses {
+        let concrete = Target::from_socket(SocketAddr::new(*ip, target.port))?;
+        return dial_proxy(ctx, out, &concrete, allow_fast_open).await;
     }
-    Err(last)
+    crate::platform::try_addresses(addresses.iter().copied(), deadline, |ip| async move {
+        let concrete = Target::from_socket(SocketAddr::new(ip, target.port))?;
+        dial_proxy(ctx, out, &concrete, false).await
+    })
+    .await
 }
 
 async fn dial_proxy(
@@ -267,7 +255,7 @@ impl DnsDial for Context {
     fn epoch(&self) -> u64 {
         self.epoch
     }
-    fn refresh(&self, key: crate::dns::RequestKey) -> bool {
+    fn refresh(&self, refresh: crate::dns::Refresh) -> bool {
         if self.snapshot.refresh_stop.is_cancelled() {
             return false;
         }
@@ -276,7 +264,7 @@ impl DnsDial for Context {
             if let Some(resolver) = &ctx.snapshot.resolver {
                 tokio::select! {
                     _=ctx.snapshot.refresh_stop.cancelled()=>{},
-                    _=resolver.refresh_wire(key,&ctx)=>{},
+                    _=resolver.refresh_wire(refresh,&ctx)=>{},
                 }
             }
         });
@@ -314,7 +302,12 @@ impl DnsDial for Context {
     }
     async fn tcp(&self, destination: SocketAddr, detour: Option<&str>) -> io::Result<Stream> {
         match self.egress(detour, "tcp")? {
-            None => Ok(Box::new(self.snapshot.tcp(&[destination]).await?)),
+            None => Ok(Box::new(
+                self.snapshot
+                    .egress
+                    .tcp([destination], Default::default())
+                    .await?,
+            )),
             Some(out) => dial_proxy(self, out, &Target::from_socket(destination)?, false).await,
         }
     }

@@ -3,7 +3,7 @@ use crate::vless;
 use crate::{
     config::{Inbound, Optimisation, User},
     datagram::{Destinations, Packet, Replies},
-    engine::{DEADLINE, Shared, UDP_IDLE},
+    engine::{DEADLINE, Shared, Slot, UDP_IDLE},
     wire::{Target, encode_addr, invalid, read_addr},
 };
 use bytes::Bytes;
@@ -33,10 +33,11 @@ fn credentials(users: &[User], login: &[u8], password: &[u8]) -> bool {
     }) != 0
 }
 pub(crate) async fn serve(
-    shared: &Arc<Shared>,
+    slot: Slot,
     inbound: &Arc<Inbound>,
     accepted: Accepted,
 ) -> io::Result<()> {
+    let shared = slot.shared();
     match accepted {
         Accepted::Tcp(tcp) => {
             let kind = if inbound.kind == "mixed" {
@@ -49,7 +50,7 @@ pub(crate) async fn serve(
                 &inbound.kind
             };
             match kind {
-                "http" => crate::http::serve(shared.clone(), inbound.clone(), tcp).await,
+                "http" => crate::http::serve(slot, inbound.clone(), tcp).await,
                 "socks" => socks(shared, inbound, tcp).await,
                 #[cfg(feature = "vless-inbound")]
                 "vless" => {
@@ -85,18 +86,30 @@ pub(crate) async fn serve(
                             let (mut r, mut w) = tcp.into_split();
                             let (tx, rx) = mpsc::channel(4);
                             let _ = tx.try_send(first.into());
-                            let (back, mut result) = mpsc::channel::<Packet>(4);
+                            let (back, mut result) = mpsc::channel::<Bytes>(4);
                             let idle = crate::datagram::AssociationIdle::new();
+                            let down = async {
+                                while let Some(data) = result.recv().await {
+                                    idle.record_packet();
+                                    vless::write_packet(&mut w, &data).await?;
+                                }
+                                Ok(())
+                            };
                             let relay = async {
                                 let mut packets = crate::sniff::UdpPackets::new(rx);
                                 let flow = shared
                                     .flow_with(&inbound.tag, &dst, "udp", None, peer, &mut packets)
                                     .await?;
+                                let forwarding = crate::datagram::forward(
+                                    &flow,
+                                    &dst,
+                                    packets,
+                                    Replies::Backpressure(back),
+                                    None,
+                                );
                                 tokio::select! {
                                     _ = flow.cancel.cancelled() => Ok(()),
-                                    r = crate::datagram::forward(
-                                        &flow, &dst, packets, Replies::Backpressure(back), None
-                                    ) => r,
+                                    r = crate::datagram::drain_replies(forwarding, down) => r,
                                 }
                             };
                             let up = async {
@@ -108,16 +121,8 @@ pub(crate) async fn serve(
                                         .map_err(|_| io::ErrorKind::BrokenPipe)?;
                                 }
                             };
-                            let down = async {
-                                while let Some((_, data)) = result.recv().await {
-                                    idle.record_packet();
-                                    vless::write_packet(&mut w, &data).await?;
-                                }
-                                Ok(())
-                            };
                             tokio::select! {
                                 r = up => r,
-                                r = down => r,
                                 r = relay => r,
                                 _ = idle.expired() => Ok(()),
                             }
@@ -297,12 +302,8 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
             reply(&mut tcp, 0, socket.local_addr()?).await?;
             let mut client = (port != 0).then(|| SocketAddr::new(peer, port));
             let (back, mut result) = mpsc::channel::<Packet>(4);
-            let mut destinations = Destinations::new(
-                shared,
-                &inbound.tag,
-                owner_peer,
-                Replies::Backpressure(back),
-            );
+            let mut destinations =
+                Destinations::new(shared, &inbound.tag, owner_peer, Replies::Socks(back));
             let mut buf = vec![0; 65535];
             let mut reply = Vec::new();
             let mut control = [0; 1];

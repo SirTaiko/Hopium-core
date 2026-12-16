@@ -153,6 +153,40 @@ async fn named_peer_and_dns_use_the_selected_bootstrap_and_refresh_expired_answe
     peer.shutdown().await;
 }
 #[test]
+fn selector_chains_and_cycles_are_checked_with_and_without_dns() {
+    let mut outbounds: Vec<_> = (0..1023)
+        .map(|i| json!({"type":"selector","outbounds":[(i + 1).to_string()]}))
+        .collect();
+    outbounds.push(json!({"type":"direct"}));
+    let mut config = json!({"outbounds":outbounds});
+    for with_dns in [false, true] {
+        if with_dns {
+            config["dns"] = json!({"servers":[{"type":"local","tag":"local"}]});
+        }
+        config["outbounds"][1022]["outbounds"] = json!(["1023"]);
+        Config::parse(&config.to_string()).unwrap();
+        config["outbounds"][1022]["outbounds"] = json!(["1023", "0"]);
+        let err = Config::parse(&config.to_string()).err().unwrap();
+        assert_eq!(err.path, "$/outbounds/0/outbounds");
+    }
+}
+
+#[test]
+fn direct_mode_override_can_close_an_otherwise_acyclic_bootstrap_path() {
+    let mut config = json!({
+        "dns":{"servers":[
+            {"type":"local","tag":"bootstrap"},
+            {"type":"udp","tag":"named","server":"resolver.test","domain_resolver":"bootstrap"}
+        ]}
+    });
+    Config::parse(&config.to_string()).unwrap();
+    config["dns"]["direct_mode_server"] = json!("named");
+    let err = Config::parse(&config.to_string()).err().unwrap();
+    assert_eq!(err.path, "$/dns/servers/1");
+    assert!(err.message.contains("cycle"));
+}
+
+#[test]
 fn dns_transport_and_outbound_cycles_are_rejected_before_io() {
     let config = json!({"dns":{"servers":[{"type":"udp","tag":"resolver","server":"127.0.0.1","detour":"pool"}]},
         "outbounds":[{"type":"selector","tag":"pool","outbounds":["direct","recursive"]},{"type":"direct","tag":"direct"},

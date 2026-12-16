@@ -2,12 +2,12 @@
 use crate::{
     config::{ConfigError, Outbound},
     engine::{DEADLINE, Snapshot, Stream},
+    http::Endpoint,
     resolve::{Context, dial_proxy_resolved},
-    wire::{Target, invalid},
+    wire::invalid,
 };
 use futures_util::{StreamExt, stream};
-use http_body_util::Empty;
-use hyper::{Request, Uri, body::Bytes, header::HOST};
+use hyper::Method;
 use hyper_util::rt::TokioIo;
 use std::{
     collections::HashMap,
@@ -15,12 +15,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::{sync::Notify, time::timeout};
-use tokio_rustls::{
-    TlsConnector,
-    rustls::{self, RootCertStore, pki_types::ServerName},
-};
-
+use tokio::{sync::Notify, time::timeout_at};
 #[derive(Clone, serde::Deserialize)]
 pub(crate) struct ProbeResolver {
     pub server: String,
@@ -33,12 +28,14 @@ struct Results {
     udp: Option<String>,
     used: Option<Instant>,
 }
-pub(crate) struct Group {
-    url: Uri,
-    target: Target,
+pub(crate) struct Settings {
+    endpoint: Endpoint,
     interval: Duration,
     idle: Duration,
     tolerance: Duration,
+}
+pub(crate) struct Group {
+    settings: Arc<Settings>,
     state: Mutex<Results>,
     wake: Notify,
 }
@@ -61,20 +58,18 @@ pub(crate) fn duration(text: &str, default: Duration) -> Option<Duration> {
     }
     (ms <= 31_536_000_000).then(|| Duration::from_millis(ms))
 }
-impl Group {
+impl Settings {
     pub fn new(out: &Outbound, path: &str) -> Result<Self, ConfigError> {
         let err = |field: &str| ConfigError {
             path: format!("{path}/{field}"),
             message: "invalid URL test option",
         };
-        let url: Uri = if out.url.is_empty() {
+        let url = if out.url.is_empty() {
             "https://www.gstatic.com/generate_204"
         } else {
             &out.url
-        }
-        .parse()
-        .map_err(|_| err("url"))?;
-        let target = Target::from_http_uri(&url).map_err(|_| err("url"))?;
+        };
+        let endpoint = Endpoint::new(url).map_err(|_| err("url"))?;
         let interval =
             duration(&out.interval, Duration::from_secs(180)).ok_or_else(|| err("interval"))?;
         let idle = duration(&out.idle_timeout, Duration::from_secs(1800))
@@ -88,11 +83,17 @@ impl Group {
             out.tolerance.into()
         });
         Ok(Self {
-            url,
-            target,
+            endpoint,
             interval,
             idle,
             tolerance,
+        })
+    }
+}
+impl Group {
+    pub fn new(settings: Arc<Settings>) -> Self {
+        Self {
+            settings,
             state: Mutex::new(Results {
                 latest: HashMap::new(),
                 tcp: None,
@@ -100,9 +101,9 @@ impl Group {
                 used: None,
             }),
             wake: Notify::new(),
-        })
+        }
     }
-    pub fn choice(&self, snap: &Snapshot, out: &Outbound, network: &str) -> io::Result<String> {
+    pub fn choice(&self, snap: &Snapshot, out: &Outbound, network: &str) -> io::Result<usize> {
         let mut state = self.state.lock().unwrap();
         state.used = Some(Instant::now());
         self.wake.notify_one();
@@ -112,13 +113,13 @@ impl Group {
             &state.tcp
         };
         choice
-            .clone()
+            .as_ref()
             .or_else(|| {
                 out.outbounds
                     .iter()
                     .find(|tag| eligible(snap, tag, network))
-                    .cloned()
             })
+            .map(|member| snap.cfg.indices[member])
             .ok_or_else(|| invalid("no compatible URL test member"))
     }
     pub fn observation(
@@ -144,14 +145,14 @@ impl Group {
         self.state.lock().unwrap().latest.clone()
     }
     pub async fn wait_next(&self) {
-        tokio::time::sleep(self.interval).await;
+        tokio::time::sleep(self.settings.interval).await;
         loop {
             let recent = self
                 .state
                 .lock()
                 .unwrap()
                 .used
-                .is_some_and(|t| t.elapsed() < self.idle);
+                .is_some_and(|t| t.elapsed() < self.settings.idle);
             if recent {
                 return;
             }
@@ -162,12 +163,14 @@ impl Group {
         stream::iter(0..out.outbounds.len())
             .map(|index| async move {
                 let name = &out.outbounds[index];
-                let result = timeout(
-                    DEADLINE,
+                let deadline = tokio::time::Instant::now() + DEADLINE;
+                let result = timeout_at(
+                    deadline,
                     self.probe(
                         ctx,
                         &ctx.snapshot.cfg.outbounds[ctx.snapshot.cfg.indices[name]],
                         out.probe_domain_resolvers.get(name),
+                        deadline,
                     ),
                 )
                 .await;
@@ -198,7 +201,7 @@ impl Group {
             let mut best = old.and_then(|t| data.get(t).map(|d| (t, *d)));
             for t in out.outbounds.iter().filter(|t| eligible(snap, t, network)) {
                 if let Some(&delay) = data.get(t)
-                    && best.is_none_or(|(_, d)| d > delay + self.tolerance)
+                    && best.is_none_or(|(_, d)| d > delay + self.settings.tolerance)
                 {
                     best = Some((t, delay));
                 }
@@ -218,13 +221,10 @@ impl Group {
         ctx: &Context,
         out: &Outbound,
         resolver: Option<&ProbeResolver>,
+        deadline: tokio::time::Instant,
     ) -> io::Result<Duration> {
-        let auth = self
-            .url
-            .authority()
-            .ok_or_else(|| invalid("missing probe host"))?;
-        let https = self.url.scheme_str() == Some("https");
-        let host = self.target.host.as_str();
+        let endpoint = &self.settings.endpoint;
+        let host = endpoint.target.host.as_str();
         let start = Instant::now();
         let resolved = if let Some(probe) = resolver {
             let dns = ctx
@@ -249,49 +249,31 @@ impl Group {
         } else {
             None
         };
-        let mut carrier: Stream = if out.kind == "direct" {
+        let carrier: Stream = if out.kind == "direct" {
             let ips = match resolved {
                 Some(ips) => ips,
                 None => ctx.direct_ips(Some(out), host).await?,
             };
-            let targets: Vec<_> = ips
+            let targets = ips
                 .into_iter()
-                .map(|ip| std::net::SocketAddr::new(ip, self.target.port))
-                .collect();
-            Box::new(ctx.snapshot.egress.tcp(&targets, out.tcp_options).await?)
+                .map(|ip| std::net::SocketAddr::new(ip, endpoint.target.port));
+            Box::new(ctx.snapshot.egress.tcp(targets, out.tcp_options).await?)
         } else {
             dial_proxy_resolved(
                 ctx,
                 out,
-                &self.target,
+                &endpoint.target,
                 resolved.as_deref().unwrap_or_default(),
                 false,
+                deadline,
             )
             .await?
         };
-        if https {
-            let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let provider = rustls::crypto::aws_lc_rs::default_provider();
-            let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-                .with_safe_default_protocol_versions()
-                .map_err(io::Error::other)?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            let name =
-                ServerName::try_from(host.to_owned()).map_err(|_| invalid("invalid HTTPS host"))?;
-            carrier = Box::new(
-                TlsConnector::from(Arc::new(tls))
-                    .connect(name, carrier)
-                    .await?,
-            );
-        }
+        let carrier = endpoint.wrap(carrier).await?;
         let (mut client, driver) = hyper::client::conn::http1::handshake(TokioIo::new(carrier))
             .await
             .map_err(io::Error::other)?;
-        let req = Request::head(self.url.path_and_query().map_or("/", |v| v.as_str()))
-            .header(HOST, auth.as_str())
-            .body(Empty::<Bytes>::new())
-            .map_err(io::Error::other)?;
+        let req = endpoint.request(Method::HEAD);
         let response = client.send_request(req);
         tokio::pin!(response);
         let received = tokio::select! {

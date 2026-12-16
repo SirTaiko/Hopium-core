@@ -6,7 +6,7 @@
 
 Текущая версия использует собственные [кадры VLESS, Vision и XUDP](doc/vless.md#обработка-кадров). Встроенный TCP-стек передаёт блоки данных в Hysteria2 через `Bytes`. JSON-конфигурация и API запуска приложения сохранены. [Сравнение транспортов и Tachyon-core](doc/transport-comparison.md) · [Проверки и ограничения](doc/transport-issues.md)
 
-[Исправления TCP, UDP, DNS и маршрутизации с проверками до и после](doc/reliability-audit.md)
+[Проверка соединений, DNS и горячего применения на Linux и Windows](doc/connection-checks.md) · [Предыдущие исправления TCP, UDP, DNS и маршрутизации](doc/reliability-audit.md)
 
 [Два профиля и проверка производительности](doc/profile-tuning.md) · [Наблюдения по Tachyon-core 0.7.6](doc/tachyon-logic-07.md)
 

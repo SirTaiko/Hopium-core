@@ -1,5 +1,5 @@
 //! DNS transactions are cached by complete query (without ID), transport and network context.
-use super::{DnsDial, Resolver, check_envelope};
+use super::{DnsDial, Resolver};
 use crate::wire::invalid;
 use hickory_proto::{
     op::{Message, Query, ResponseCode},
@@ -12,14 +12,53 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Eq, PartialEq, Hash)]
-pub(crate) struct RequestKey {
+#[derive(Eq, PartialEq, Hash)]
+struct RequestKey {
     query: Vec<u8>,
     server: usize,
     epoch: u64,
 }
-pub(super) struct Cached {
-    reply: Message,
+pub(crate) struct Refresh {
+    // The existing cache key stays immutable even if it is evicted while
+    // the query buffer from this lookup is used for the outgoing request.
+    tracked: Arc<RequestKey>,
+    request: RequestKey,
+    question: Query,
+}
+
+pub(super) enum Answer {
+    Uncached(Message),
+    Shared(Arc<Message>, Option<u32>),
+}
+
+impl Answer {
+    pub fn message(&self) -> &Message {
+        match self {
+            Self::Uncached(message) => message,
+            Self::Shared(message, _) => message,
+        }
+    }
+
+    /// Only wire replies need a caller-specific ID and remaining lifetime.
+    /// Address lookups read the immutable answer directly outside the lock.
+    pub fn into_reply(self, id: u16) -> Message {
+        let mut reply = match self {
+            Self::Uncached(message) => message,
+            Self::Shared(message, remaining) => {
+                let mut reply = Arc::unwrap_or_clone(message);
+                if let Some(ttl) = remaining {
+                    retime(&mut reply, ttl);
+                }
+                reply
+            }
+        };
+        reply.set_id(id);
+        reply
+    }
+}
+
+struct Cached {
+    reply: Arc<Message>,
     expires: Instant,
     sequence: u64,
     bytes: usize,
@@ -28,7 +67,7 @@ pub(super) struct Cached {
 pub(super) struct WireCache {
     entries: HashMap<Arc<RequestKey>, Cached>,
     expirations: BTreeMap<(Instant, u64), Arc<RequestKey>>,
-    refreshing: HashSet<RequestKey>,
+    refreshing: HashSet<Arc<RequestKey>>,
     bytes: usize,
     sequence: u64,
 }
@@ -69,7 +108,9 @@ fn ttl(reply: &Message) -> u32 {
         .map(Record::ttl)
         .min()
         .unwrap_or(0);
-    if reply.answers().is_empty() {
+    // NXDOMAIN can include a CNAME chain for the queried alias. Its records
+    // do not turn the missing target into a positive cache entry.
+    if reply.response_code() == ResponseCode::NXDomain || reply.answers().is_empty() {
         reply
             .name_servers()
             .iter()
@@ -82,6 +123,36 @@ fn ttl(reply: &Message) -> u32 {
         min
     }
 }
+
+#[test]
+fn negative_alias_answer_respects_the_authority_lifetime() {
+    use hickory_proto::rr::{
+        Name, RecordType,
+        rdata::{CNAME, SOA},
+    };
+    let alias = Name::from_ascii("alias.test.").unwrap();
+    let zone = Name::from_ascii("test.").unwrap();
+    let mut message = Message::new();
+    message
+        .add_query(Query::query(alias.clone(), RecordType::A))
+        .set_response_code(ResponseCode::NXDomain)
+        .add_answer(Record::from_rdata(
+            alias,
+            300,
+            RData::CNAME(CNAME(Name::from_ascii("missing.test.").unwrap())),
+        ));
+    message.add_name_server(Record::from_rdata(
+        zone.clone(),
+        120,
+        RData::SOA(SOA::new(zone.clone(), zone, 1, 600, 60, 3600, 15)),
+    ));
+    assert_eq!(ttl(&message), 15);
+    message.name_servers_mut().clear();
+    assert_eq!(ttl(&message), 0);
+    message.set_response_code(ResponseCode::NoError);
+    assert_eq!(ttl(&message), 300);
+}
+
 pub(super) fn retime(reply: &mut Message, ttl: u32) {
     let update = |records: &mut Vec<Record>| {
         for rr in records {
@@ -99,7 +170,7 @@ impl Resolver {
         server: usize,
         epoch: u64,
         dial: &impl DnsDial,
-    ) -> io::Result<Message> {
+    ) -> io::Result<Answer> {
         let question = request
             .query()
             .ok_or_else(|| invalid("missing DNS question"))?;
@@ -117,46 +188,52 @@ impl Resolver {
         if !self.config.disable_cache {
             let now = Instant::now();
             let mut cache = self.cache.lock().unwrap();
-            if let Some(entry) = cache.entries.get(&key) {
+            if let Some((stored, entry)) = cache.entries.get_key_value(&key) {
                 let fresh = entry.expires > now;
-                let stale = now.saturating_duration_since(entry.expires) < self.config.stale_window;
-                if fresh || stale {
-                    let expires = entry.expires;
-                    let mut reply = entry.reply.clone();
-                    // Track in-flight work independently of cache eviction.
-                    if !fresh
-                        && cache.refreshing.len() < 64
-                        && !cache.refreshing.contains(&key)
-                        && dial.refresh(key.clone())
-                    {
-                        cache.refreshing.insert(key);
-                    }
-                    drop(cache);
-                    reply.set_id(request.id());
-                    retime(
-                        &mut reply,
-                        if fresh {
-                            expires.saturating_duration_since(now).as_secs() as u32
-                        } else {
-                            1
-                        },
-                    );
-                    return Ok(reply);
+                if fresh || now.saturating_duration_since(entry.expires) < self.config.stale_window
+                {
+                    let reply = entry.reply.clone();
+                    let remaining = if fresh {
+                        entry.expires.duration_since(now).as_secs() as u32
+                    } else {
+                        if cache.refreshing.len() < 64 && !cache.refreshing.contains(stored) {
+                            let tracked = stored.clone();
+                            if dial.refresh(Refresh {
+                                tracked: tracked.clone(),
+                                request: key,
+                                question: question.clone(),
+                            }) {
+                                cache.refreshing.insert(tracked);
+                            }
+                        }
+                        1
+                    };
+                    return Ok(Answer::Shared(reply, Some(remaining)));
                 }
             }
         }
-        let mut reply = self.fetch_wire(key, question, dial).await?;
-        reply.set_id(request.id());
-        Ok(reply)
+        // Preserve any preloaded response, but never populate the cache
+        // from the OS. Use the original question instead of decoding it again.
+        if self.config.servers[server].kind == "local" {
+            return tokio::time::timeout(
+                super::transport::EXCHANGE_TIMEOUT,
+                self.local_query(request, dial, key.query),
+            )
+            .await?
+            .map(Answer::Uncached);
+        }
+        self.fetch_wire(key, question, dial).await
     }
 
-    pub(crate) async fn refresh_wire(&self, key: RequestKey, dial: &impl DnsDial) {
-        if let Ok(request) = Message::from_vec(&key.query)
-            && let Some(question) = request.query()
-        {
-            let _ = self.fetch_wire(key.clone(), question, dial).await;
-        }
-        self.cache.lock().unwrap().refreshing.remove(&key);
+    pub(crate) async fn refresh_wire(&self, refresh: Refresh, dial: &impl DnsDial) {
+        let _ = self
+            .fetch_wire(refresh.request, &refresh.question, dial)
+            .await;
+        self.cache
+            .lock()
+            .unwrap()
+            .refreshing
+            .remove(&refresh.tracked);
     }
 
     async fn fetch_wire(
@@ -164,9 +241,9 @@ impl Resolver {
         mut key: RequestKey,
         q: &Query,
         dial: &impl DnsDial,
-    ) -> io::Result<Message> {
+    ) -> io::Result<Answer> {
         let server = &self.config.servers[key.server];
-        let cacheable = !self.config.disable_cache && server.kind != "local";
+        let cacheable = !self.config.disable_cache;
         let sequence = if cacheable {
             let mut c = self.cache.lock().unwrap();
             c.sequence += 1;
@@ -174,28 +251,9 @@ impl Resolver {
         } else {
             0
         };
-        let id = getrandom::u32().map_err(|_| io::Error::other("DNS query ID unavailable"))? as u16;
-        key.query[..2].copy_from_slice(&id.to_be_bytes());
-        #[cfg(windows)]
-        let physical_transports = Some(&self.physical_transports);
-        #[cfg(not(windows))]
-        let physical_transports = None;
-        let reply = tokio::time::timeout(Duration::from_secs(8), async {
-            let mut r = server
-                .exchange(dial, &key.query, false, physical_transports)
-                .await?;
-            check_envelope(&r, id, q)?;
-            if r.truncated() && server.kind == "udp" {
-                r = server
-                    .exchange(dial, &key.query, true, physical_transports)
-                    .await?;
-                check_envelope(&r, id, q)?;
-            }
-            Ok::<_, io::Error>(r)
-        })
-        .await??;
+        let reply = server.exchange(dial, &mut key.query, q).await?;
         if !cacheable || !reply.signature().is_empty() {
-            return Ok(reply);
+            return Ok(Answer::Uncached(reply));
         }
         key.query[..2].fill(0);
         let lifetime = ttl(&reply);
@@ -211,7 +269,7 @@ impl Resolver {
         };
         let mut c = self.cache.lock().unwrap();
         if c.entries.get(&key).is_some_and(|e| e.sequence > sequence) {
-            return Ok(reply);
+            return Ok(Answer::Uncached(reply));
         }
         c.remove(&key);
         if lifetime > 0 {
@@ -222,6 +280,7 @@ impl Resolver {
                 let old = c.entries.remove(&key).unwrap();
                 c.bytes -= old.bytes;
             }
+            let reply = Arc::new(reply);
             c.insert(
                 key,
                 Cached {
@@ -231,8 +290,9 @@ impl Resolver {
                     sequence,
                 },
             );
+            return Ok(Answer::Shared(reply, None));
         }
-        Ok(reply)
+        Ok(Answer::Uncached(reply))
     }
 }
 
@@ -289,7 +349,7 @@ impl Resolver {
                 cache.insert(
                     key,
                     Cached {
-                        reply: query,
+                        reply: Arc::new(query),
                         expires: Instant::now() + Duration::from_secs(300),
                         sequence,
                         bytes,

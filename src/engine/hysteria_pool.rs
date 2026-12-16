@@ -152,8 +152,8 @@ impl Pool {
         let ips = ctx.endpoint_ips(out).await?;
         let egress = ctx.snapshot.egress;
         let peers = ips
-            .into_iter()
-            .map(|ip| SocketAddr::new(ip, out.server_port))
+            .iter()
+            .map(|&ip| SocketAddr::new(ip, out.server_port))
             .collect();
         let routes = egress.udp_paths(peers).await?;
         let flight = {

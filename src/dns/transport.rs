@@ -96,57 +96,73 @@ impl DnsTls {
         Ok(TlsConnector::from(Arc::new(client)))
     }
 }
+pub(super) const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn set_query_id(packet: &mut [u8]) -> io::Result<u16> {
+    let id = getrandom::u32().map_err(|_| io::Error::other("DNS query ID unavailable"))? as u16;
+    packet[..2].copy_from_slice(&id.to_be_bytes());
+    Ok(id)
+}
+
+impl super::Resolver {
+    pub(super) async fn local_query(
+        &self,
+        request: &Message,
+        dial: &impl DnsDial,
+        packet: Vec<u8>,
+    ) -> io::Result<Message> {
+        let q = request
+            .query()
+            .ok_or_else(|| invalid("missing local DNS question"))?;
+        let raw = !matches!(
+            q.query_type(),
+            hickory_proto::rr::RecordType::A | hickory_proto::rr::RecordType::AAAA
+        );
+        let Some(servers) = dial.physical_servers(&q.name().to_ascii(), raw).await? else {
+            return local_addresses(request).await;
+        };
+        #[cfg(windows)]
+        let transports = Some(&self.physical_transports);
+        #[cfg(not(windows))]
+        let transports = None;
+        physical_query(request, packet, &servers, transports).await
+    }
+}
+
 impl Server {
     pub(super) async fn exchange(
         &self,
         dial: &impl DnsDial,
-        packet: &[u8],
-        tcp_fallback: bool,
-        physical_transports: Option<&PhysicalTransports>,
+        packet: &mut [u8],
+        question: &hickory_proto::op::Query,
     ) -> io::Result<Message> {
-        if self.kind == "local" {
-            let request =
-                Message::from_vec(packet).map_err(|_| invalid("invalid local DNS question"))?;
-            let q = request
-                .query()
-                .ok_or_else(|| invalid("missing local DNS question"))?;
-            let raw = !matches!(
-                q.query_type(),
-                hickory_proto::rr::RecordType::A | hickory_proto::rr::RecordType::AAAA
-            );
-            return match dial.physical_servers(&q.name().to_ascii(), raw).await? {
-                Some(servers) => {
-                    physical_query(&request, packet, &servers, physical_transports).await
-                }
-                None => local_addresses(&request).await,
-            };
-        }
-        let addresses = match self.server.parse::<std::net::IpAddr>() {
-            Ok(ip) => vec![ip],
-            Err(_) => {
-                let reference = self
-                    .domain_resolver
-                    .as_ref()
-                    .ok_or_else(|| invalid("no DNS bootstrap resolver"))?;
-                dial.bootstrap(&self.server, reference).await?
-            }
+        let deadline = Instant::now() + EXCHANGE_TIMEOUT;
+        let id = set_query_id(packet)?;
+        let packet = &*packet;
+        let resolved;
+        let addresses = if let Some(ip) = &self.ip {
+            std::slice::from_ref(ip)
+        } else {
+            let reference = self
+                .domain_resolver
+                .as_ref()
+                .ok_or_else(|| invalid("no DNS bootstrap resolver"))?;
+            resolved = timeout_at(deadline, dial.bootstrap(&self.server, reference)).await??;
+            &resolved
         };
-        let mut last = invalid("no reachable DNS endpoint");
-        for ip in addresses {
-            match self
-                .exchange_at(
-                    dial,
-                    packet,
-                    tcp_fallback,
-                    SocketAddr::new(ip, self.server_port),
-                )
-                .await
-            {
-                Ok(msg) => return Ok(msg),
-                Err(e) => last = e,
+        crate::platform::try_addresses(addresses.iter().copied(), deadline, |ip| async move {
+            let dest = SocketAddr::new(ip, self.server_port);
+            let mut reply = self.exchange_at(dial, packet, false, dest).await?;
+            super::check_envelope(&reply, id, question)?;
+            if reply.truncated() && self.kind == "udp" {
+                // Retry the exact responder and detour. A second bootstrap
+                // could reorder the addresses or return a different set.
+                reply = self.exchange_at(dial, packet, true, dest).await?;
+                super::check_envelope(&reply, id, question)?;
             }
-        }
-        Err(last)
+            Ok(reply)
+        })
+        .await
     }
     async fn exchange_at(
         &self,
@@ -257,14 +273,13 @@ async fn framed(mut stream: Stream, packet: &[u8]) -> io::Result<Vec<u8>> {
 
 async fn physical_query(
     request: &Message,
-    packet: &[u8],
+    mut packet: Vec<u8>,
     servers: &[crate::platform::NameServer],
     transports: Option<&PhysicalTransports>,
 ) -> io::Result<Message> {
     let question = request
         .query()
         .ok_or_else(|| invalid("missing DNS question"))?;
-    let id = request.id();
     let hosts = if cfg!(windows) {
         std::env::var_os("SystemRoot")
             .map(std::path::PathBuf::from)
@@ -295,12 +310,14 @@ async fn physical_query(
             return local_response(request, addresses);
         }
     }
+    let id = set_query_id(&mut packet)?;
+    let packet = packet.as_slice();
     let mut last = invalid("no physical DNS server");
     for server in servers {
         let peer = server.address;
         let tcp_stream = || async {
             Ok::<Stream, io::Error>(Box::new(
-                server.egress.tcp(&[peer], Default::default()).await?,
+                server.egress.tcp([peer], Default::default()).await?,
             ))
         };
         let exchange = |tcp| async move {
@@ -340,6 +357,7 @@ async fn physical_query(
             Ok(Ok(mut response)) => {
                 // Local system answers follow network changes and never seed another link's cache.
                 super::cache::retime(&mut response, 0);
+                response.set_id(request.id());
                 return Ok(response);
             }
             Ok(Err(err)) => last = err,
@@ -458,11 +476,12 @@ mod tests {
 
         // UDP is readable at the server but sends no answer. TCP must still
         // finish within the original physical resolver time budget.
-        let first = physical_query(&request, &packet, &servers, Some(&preferences)).await?;
+        let first = physical_query(&request, packet.clone(), &servers, Some(&preferences)).await?;
+        assert_eq!(first.id(), request.id());
         assert_eq!(first.answer_count(), 1);
         assert_eq!(udp.try_recv_from(&mut received)?.0, packet.len());
         assert!(preferences.prefers_tcp(address, Instant::now()));
-        let second = physical_query(&request, &packet, &servers, Some(&preferences)).await?;
+        let second = physical_query(&request, packet.clone(), &servers, Some(&preferences)).await?;
         assert_eq!(second.answers(), first.answers());
         assert_eq!(
             udp.try_recv_from(&mut received).unwrap_err().kind(),
@@ -475,7 +494,8 @@ mod tests {
             udp.send_to(&answer(&received[..len])?, from).await?;
             Ok::<_, io::Error>(())
         }));
-        let restored = physical_query(&request, &packet, &servers, Some(&preferences)).await?;
+        let restored =
+            physical_query(&request, packet.clone(), &servers, Some(&preferences)).await?;
         assert_eq!(restored.answers(), first.answers());
         assert!(!preferences.prefers_tcp(address, Instant::now()));
         serve_udp.await.map_err(io::Error::other)??;

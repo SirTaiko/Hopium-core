@@ -4,6 +4,49 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[cfg(feature = "vless-inbound")]
 #[tokio::test]
+async fn plain_udp_drains_relayed_frames_before_closing_on_remote_eof() -> io::Result<()> {
+    use mvpn_core::{Config, Engine};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{Duration, timeout};
+
+    let remote = TcpListener::bind("127.0.0.1:0").await?;
+    let user = "01010101-0101-0101-0101-010101010101";
+    let cfg = serde_json::json!({
+        "inbounds":[{"type":"vless","users":[{"uuid":user}]}],
+        "outbounds":[{"type":"vless","server":"127.0.0.1","server_port":remote.local_addr()?.port(),
+                      "packet_encoding":"","uuid":user}]
+    });
+    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    timeout(Duration::from_secs(5), async {
+        let tcp = TcpStream::connect(engine.listeners()[0].1).await?;
+        let mut client = vless::client(tcp, &[1; 16], Command::Udp, "192.0.2.1", 53).await?;
+        vless::write_packet(&mut client, b"start").await?;
+        let (mut peer, _) = remote.accept().await?;
+        vless::accept(&mut peer, &[[1; 16]]).await?;
+        assert_eq!(vless::read_packet(&mut peer).await?, b"start");
+        let mut batch = Vec::new();
+        vless::respond(&mut batch).await?;
+        for id in 0..7 {
+            vless::write_packet(&mut batch, &[id; 160]).await?;
+        }
+        peer.write_all(&batch).await?;
+        peer.shutdown().await?;
+        for id in 0..7 {
+            let reply = vless::read_packet(&mut client)
+                .await
+                .unwrap_or_else(|e| panic!("only {id}/7 complete frames arrived: {e}"));
+            assert_eq!(reply, [id; 160]);
+        }
+        assert_eq!(client.read(&mut [0]).await?, 0);
+        Ok::<_, io::Error>(())
+    })
+    .await??;
+    engine.shutdown().await;
+    Ok(())
+}
+
+#[cfg(feature = "vless-inbound")]
+#[tokio::test]
 async fn plain_udp_forwards_bursts_in_both_directions() -> io::Result<()> {
     use mvpn_core::{Config, Engine};
     use std::time::Duration;

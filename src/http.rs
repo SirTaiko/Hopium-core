@@ -1,11 +1,13 @@
+mod endpoint;
 use crate::{
     config::Inbound,
-    engine::{DEADLINE, Shared},
+    engine::{DEADLINE, Slot},
     wire::Target,
 };
+pub(crate) use endpoint::Endpoint;
 use http_body_util::{BodyExt, Empty, combinators::UnsyncBoxBody};
 use hyper::{
-    Method, Request, Response, StatusCode,
+    Method, Request, Response, StatusCode, Uri,
     body::{Bytes, Incoming},
     header,
     service::service_fn,
@@ -15,23 +17,30 @@ use std::{convert::Infallible, io, sync::Arc};
 use tokio::{net::TcpStream, time::timeout};
 
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
+
+fn origin_form(uri: &Uri) -> Uri {
+    // A query can follow the authority directly. Its PathAndQuery retains
+    // the implicit slash, while parsing "?x" as a standalone URI fails.
+    uri.path_and_query()
+        .cloned()
+        .map(Uri::from)
+        .unwrap_or_default()
+}
+
 fn response(status: StatusCode) -> Response<Body> {
     let mut r = Response::new(Empty::<Bytes>::new().map_err(|e| match e {}).boxed_unsync());
     *r.status_mut() = status;
     r
 }
-pub(crate) async fn serve(
-    shared: Arc<Shared>,
-    inbound: Arc<Inbound>,
-    tcp: TcpStream,
-) -> io::Result<()> {
+pub(crate) async fn serve(slot: Slot, inbound: Arc<Inbound>, tcp: TcpStream) -> io::Result<()> {
     let peer = crate::process::Peer::tcp(tcp.peer_addr()?, tcp.local_addr()?);
+    let slot = Arc::new(slot);
     let service = service_fn(move |req| {
-        let shared = shared.clone();
+        let slot = slot.clone();
         let inbound = inbound.clone();
         async move {
             Ok::<_, Infallible>(
-                handle(shared, inbound, peer, req)
+                handle(slot, inbound, peer, req)
                     .await
                     .unwrap_or_else(response),
             )
@@ -72,11 +81,12 @@ fn strip_hop_headers(headers: &mut header::HeaderMap) {
     }
 }
 async fn handle(
-    shared: Arc<Shared>,
+    slot: Arc<Slot>,
     inbound: Arc<Inbound>,
     peer: crate::process::Peer,
     mut req: Request<Incoming>,
 ) -> Result<Response<Body>, StatusCode> {
+    let shared = slot.shared();
     if !crate::proxy::basic_auth(
         &inbound.users,
         req.headers().get(header::PROXY_AUTHORIZATION),
@@ -92,13 +102,9 @@ async fn handle(
     if !tunnel && req.uri().scheme_str() != Some("http") {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let authority = req
-        .uri()
-        .authority()
-        .ok_or(StatusCode::BAD_REQUEST)?
-        .clone();
+    let authority = req.uri().authority().ok_or(StatusCode::BAD_REQUEST)?;
     let dst = if tunnel {
-        Target::from_authority(&authority)
+        Target::from_authority(authority)
     } else {
         Target::from_http_uri(req.uri())
     }
@@ -106,8 +112,11 @@ async fn handle(
     if tunnel {
         let upgrade = hyper::upgrade::on(&mut req);
         let (ready, opened) = tokio::sync::oneshot::channel();
-        let owner = shared.clone();
+        // Hyper returns from serve_connection on upgrade. Keep this same
+        // admission alive until the CONNECT relay also finishes.
+        let relay_slot = slot.clone();
         shared.tasks.spawn(async move {
+            let owner = relay_slot.shared();
             let mut ready = Some(ready);
             let mut source = crate::sniff::TcpSource::new(async {
                 let _ = ready.take().unwrap().send(StatusCode::OK);
@@ -141,6 +150,8 @@ async fn handle(
         });
         return Ok(response(opened.await.map_err(|_| StatusCode::BAD_GATEWAY)?));
     }
+    let host =
+        header::HeaderValue::from_str(authority.as_str()).map_err(|_| StatusCode::BAD_REQUEST)?;
     let mut source = crate::sniff::Found {
         protocol: "http",
         // A forward request already uses its absolute URI as the target.
@@ -151,18 +162,9 @@ async fn handle(
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
     let stream = flow.open_tcp().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let uri = req
-        .uri()
-        .path_and_query()
-        .map_or("/", |s| s.as_str())
-        .parse()
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    *req.uri_mut() = uri;
+    *req.uri_mut() = origin_form(req.uri());
     strip_hop_headers(req.headers_mut());
-    req.headers_mut().insert(
-        header::HOST,
-        header::HeaderValue::from_str(authority.as_str()).map_err(|_| StatusCode::BAD_REQUEST)?,
-    );
+    req.headers_mut().insert(header::HOST, host);
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;

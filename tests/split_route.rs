@@ -91,6 +91,80 @@ fn invalid_explicit_ports_are_not_replaced_by_url_defaults() {
 }
 
 #[tokio::test]
+async fn http_proxy_preserves_query_without_an_explicit_path() -> io::Result<()> {
+    let origin = TcpListener::bind("127.0.0.1:0").await?;
+    let engine = Engine::start(Config::parse(r#"{"inbounds":[{"type":"http"}]}"#).unwrap()).await?;
+    let address = origin.local_addr()?;
+    timeout(Duration::from_secs(3), async {
+        let mut client = TcpStream::connect(engine.listeners()[0].1).await?;
+        let request = format!(
+            "GET http://{address}?a=%2F&b= HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        );
+        client.write_all(request.as_bytes()).await?;
+        let (mut peer, _) = origin.accept().await?;
+        expect_get(&mut peer, "/?a=%2F&b=").await;
+        send_body(peer, b"success").await;
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await?;
+        assert!(response.starts_with(b"HTTP/1.1 200 "));
+        assert!(response.ends_with(b"\r\n\r\nsuccess"));
+        Ok::<_, io::Error>(())
+    })
+    .await??;
+    engine.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn urltest_preserves_query_without_an_explicit_path() -> io::Result<()> {
+    let origin = TcpListener::bind("127.0.0.1:0").await?;
+    let cfg = json!({"outbounds":[
+        {"type":"urltest","tag":"auto","outbounds":["leaf"],"url":format!("http://{}?test=1",origin.local_addr()?)},
+        {"type":"direct","tag":"leaf"}
+    ]});
+    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    timeout(Duration::from_secs(3), async {
+        let (mut peer, _) = origin.accept().await?;
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            assert!(header.len() < 2048);
+            header.push(peer.read_u8().await?);
+        }
+        assert!(header.starts_with(b"HEAD /?test=1 HTTP/1.1\r\n"));
+        peer.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await?;
+        while !engine.probe_delays("auto").unwrap().contains_key("leaf") {
+            tokio::task::yield_now().await;
+        }
+        Ok::<_, io::Error>(())
+    })
+    .await??;
+    engine.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_srs_preserves_query_without_an_explicit_path() -> io::Result<()> {
+    let origin = TcpListener::bind("127.0.0.1:0").await?;
+    let cfg = json!({"route":{"rule_set":[
+        {"type":"remote","format":"binary","url":format!("http://{}?geo=1",origin.local_addr()?),"tag":"geo"}
+    ]}});
+    let worker = async {
+        let (mut peer, _) = origin.accept().await?;
+        expect_get(&mut peer, "/?geo=1").await;
+        send_body(peer, include_bytes!("fixtures/geoip-test.srs")).await;
+        Ok::<_, io::Error>(())
+    };
+    let run = Engine::start(Config::parse(&cfg.to_string()).unwrap());
+    let (engine, ()) = timeout(Duration::from_secs(3), async {
+        tokio::try_join!(run, worker)
+    })
+    .await??;
+    engine.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn http_proxy_rejects_bad_ports_before_routing() -> io::Result<()> {
     let cfg =
         Config::parse(r#"{"inbounds":[{"type":"http"}],"outbounds":[{"type":"block"}]}"#).unwrap();
@@ -282,6 +356,54 @@ async fn new_rule_set_cannot_use_an_old_selector_member() {
         let accepted = engine.apply_revision(Config::parse(&next.to_string()).unwrap(), Some(1)).await.unwrap();
         assert_eq!(accepted, mvpn_core::Apply::Applied(2));
         http.await.unwrap();
+        engine.shutdown().await;
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn reload_keeps_an_update_that_finished_during_another_set_download() {
+    timeout(Duration::from_secs(8), async {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::fs::write(dir.path().join("seed.srs"), include_bytes!("fixtures/geoip-test.srs")).unwrap();
+        let mut cfg = json!({
+            "inbounds":inbound(),
+            "outbounds":[{"type":"block","tag":"deny"},{"type":"direct","tag":"allow"}],
+            "route":{"rule_set":[
+                {"tag":"shared","type":"remote","format":"binary","url":format!("{base}/shared"),"initial_path":"seed.srs"}
+            ],"rules":[{"rule_set":"shared","outbound":"allow"}],"final":"deny"}
+        });
+        let parse = |value: &Value| Config::parse_at(&value.to_string(), dir.path()).unwrap();
+        let engine = Engine::start(parse(&cfg)).await.unwrap();
+        let proxy = engine.listeners()[0].1;
+        let target = echo().await;
+        let (mut current, _) = listener.accept().await.unwrap();
+        expect_get(&mut current, "/shared").await;
+        assert!(connect(proxy, target).await.is_err());
+
+        cfg["route"]["rule_set"].as_array_mut().unwrap().push(json!({
+            "tag":"extra","type":"remote","format":"binary","url":format!("{base}/extra")
+        }));
+        let apply = engine.apply_revision(parse(&cfg), Some(1));
+        let downloads = async {
+            let (mut extra, _) = listener.accept().await.unwrap();
+            expect_get(&mut extra, "/extra").await;
+            // The new snapshot is waiting for /extra. Refresh the old one.
+            send_body(current, include_bytes!("fixtures/geoip-refresh.srs")).await;
+            loop {
+                if let Ok(client) = connect(proxy, target).await {
+                    exchange(client, b"current").await.unwrap();
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            send_body(extra, include_bytes!("fixtures/geoip-test.srs")).await;
+        };
+        let (result, ()) = tokio::join!(apply, downloads);
+        assert_eq!(result.unwrap(), mvpn_core::Apply::Applied(2));
+        let client = connect(proxy, target).await.expect("reload rolled back the live rule set");
+        exchange(client, b"retained").await.unwrap();
         engine.shutdown().await;
     }).await.unwrap();
 }

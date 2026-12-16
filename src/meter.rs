@@ -66,8 +66,10 @@ impl AsyncRead for Meter {
         let before = buf.filled().len();
         let r = Pin::new(&mut self.stream).poll_read(cx, buf);
         let bytes = buf.filled().len() - before;
-        self.totals.received(bytes);
-        self.session.received(bytes);
+        if bytes != 0 {
+            self.totals.received(bytes);
+            self.session.received(bytes);
+        }
         r
     }
 }
@@ -84,12 +86,10 @@ impl AsyncWrite for Meter {
         }
         r
     }
-    #[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
     fn is_write_vectored(&self) -> bool {
         self.stream.is_write_vectored()
     }
 
-    #[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
     fn poll_write_vectored(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

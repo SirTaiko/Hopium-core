@@ -84,6 +84,52 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn cloned_configs_start_independent_hysteria_clients_and_listeners() -> io::Result<()> {
+    let (cert, key, password) = credentials();
+    let parse = |value: serde_json::Value| Config::parse(&value.to_string()).unwrap();
+    let servers = parse(json!({"inbounds":[{
+        "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
+        "users":[{"password":password}],
+        "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()}
+    }]}));
+    timeout(Duration::from_secs(10), async {
+        let (one, two) = tokio::try_join!(Engine::start(servers.clone()), Engine::start(servers))?;
+        assert_ne!(one.listeners()[0].1, two.listeners()[0].1);
+        let outbound = |engine: &Engine, tag: &str| {
+            json!({
+                "type":"hysteria2", "tag":tag, "server":"127.0.0.1",
+                "server_port":engine.listeners()[0].1.port(), "password":password,
+                "tls":{"enabled":true,"server_name":"localhost","certificate":cert}
+            })
+        };
+        let clients = parse(json!({"outbounds":[outbound(&one, "a"),outbound(&two, "b")]}));
+        let (first, second) =
+            tokio::try_join!(Engine::start(clients.clone()), Engine::start(clients))?;
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = origin.local_addr()?.port();
+        let check = async |client: &Engine, tag: &str| {
+            let echo = async {
+                let (mut socket, _) = origin.accept().await?;
+                let value = socket.read_u8().await?;
+                socket.write_u8(value).await
+            };
+            let data = tag.as_bytes();
+            tokio::try_join!(client.probe(tag, "127.0.0.1", port, data, data), echo)?;
+            Ok::<_, io::Error>(())
+        };
+        check(&first, "a").await?;
+        check(&second, "b").await?;
+        first.shutdown().await;
+        one.shutdown().await;
+        check(&second, "b").await?;
+        second.shutdown().await;
+        two.shutdown().await;
+        Ok::<_, io::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn socks_waits_for_confirmation_unless_explicitly_enabled() {
     timeout(Duration::from_secs(10), async {
         let fixture = Fixture::new();

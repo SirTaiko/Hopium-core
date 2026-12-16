@@ -1,14 +1,9 @@
 //! Configured local SRS and downloaded SRS. Each update is parsed before the
 //! previous snapshot can be replaced. The user's initial file remains read-only.
 mod srs;
-use crate::{
-    config::ConfigError,
-    engine::Stream,
-    resolve::Context,
-    wire::{Target, invalid},
-};
-use http_body_util::{BodyExt, Empty, Limited};
-use hyper::{Request, Uri, body::Bytes, header::HOST};
+use crate::{config::ConfigError, http::Endpoint, resolve::Context, wire::invalid};
+use http_body_util::{BodyExt, Limited};
+use hyper::{Method, body::Bytes};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use srs::{GeoSet, MAX_FILE};
@@ -19,10 +14,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
     time::{Duration, SystemTime},
-};
-use tokio_rustls::{
-    TlsConnector,
-    rustls::{self, RootCertStore, pki_types::ServerName},
 };
 use tokio_util::task::AbortOnDropHandle;
 
@@ -35,6 +26,8 @@ pub(crate) struct Spec {
     path: Option<PathBuf>,
     initial_path: Option<PathBuf>,
     url: String,
+    #[serde(skip)]
+    endpoint: Option<Arc<Endpoint>>,
     update_interval: String,
     http_client: HttpClient,
     #[serde(skip)]
@@ -62,11 +55,9 @@ impl Spec {
             message,
         };
         if self.kind == "remote" {
-            let uri: Uri = self
-                .url
-                .parse()
-                .map_err(|_| error("url", "invalid rule-set URL"))?;
-            Target::from_http_uri(&uri).map_err(|_| error("url", "invalid rule-set URL"))?;
+            self.endpoint = Some(Arc::new(
+                Endpoint::new(&self.url).map_err(|_| error("url", "invalid rule-set URL"))?,
+            ));
             if !self.http_client.detour.is_empty()
                 && !outbounds.contains_key(&self.http_client.detour)
             {
@@ -158,7 +149,7 @@ pub(crate) struct PendingSet {
 }
 impl Table {
     pub fn new(specs: &[Spec]) -> Self {
-        let table = Self::default();
+        let mut data = HashMap::with_capacity(specs.len());
         for spec in specs {
             let cached = spec.cache.as_deref().and_then(|path| {
                 Some((
@@ -169,16 +160,21 @@ impl Table {
             if let Some((set, updated)) =
                 cached.or_else(|| spec.seed.clone().map(|seed| (seed, None)))
             {
-                Arc::make_mut(&mut table.data.write().unwrap())
-                    .insert(spec.tag.clone(), Loaded { set, updated });
+                data.insert(spec.tag.clone(), Loaded { set, updated });
             }
         }
-        table
+        Self {
+            data: RwLock::new(Arc::new(data)),
+        }
     }
     pub fn view(&self) -> View {
         View(self.data.read().unwrap().clone())
     }
-    pub fn inherit(&self, old: &crate::engine::Snapshot, specs: &[Spec]) {
+    pub fn unchanged_since(&self, previous: &View) -> bool {
+        Arc::ptr_eq(&self.data.read().unwrap(), &previous.0)
+    }
+
+    pub fn inherit(&self, old: &crate::engine::Snapshot, specs: &[Spec]) -> View {
         let old_data = old.sets.view();
         let mut data = self.data.write().unwrap();
         for spec in specs.iter().filter(|s| s.kind == "remote") {
@@ -195,6 +191,7 @@ impl Table {
                 Arc::make_mut(&mut data).insert(spec.tag.clone(), previous.clone());
             }
         }
+        old_data
     }
     pub fn missing(&self, specs: &[Spec]) -> bool {
         let current = self.data.read().unwrap();
@@ -277,42 +274,18 @@ impl Table {
     }
 }
 async fn download(ctx: &Context, spec: &Spec) -> io::Result<Bytes> {
-    let uri: Uri = spec
-        .url
-        .parse()
-        .map_err(|_| invalid("invalid rule-set URL"))?;
-    let authority = uri
-        .authority()
-        .ok_or_else(|| invalid("missing rule-set host"))?;
-    let https = uri.scheme_str() == Some("https");
-    let target = Target::from_http_uri(&uri)?;
+    let endpoint = spec
+        .endpoint
+        .as_ref()
+        .ok_or_else(|| invalid("missing rule-set URL"))?;
     let detour = (!spec.http_client.detour.is_empty()).then_some(spec.http_client.detour.as_str());
-    let mut stream: Stream = ctx.dial_tag(&target, detour).await?;
-    if https {
-        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let client = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        let name =
-            ServerName::try_from(target.host).map_err(|_| invalid("invalid rule-set TLS name"))?;
-        stream = Box::new(
-            TlsConnector::from(Arc::new(client))
-                .connect(name, stream)
-                .await?,
-        );
-    }
+    let stream = ctx.dial_tag(&endpoint.target, detour).await?;
+    let stream = endpoint.wrap(stream).await?;
     let (mut client, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(io::Error::other)?;
     let _driver = AbortOnDropHandle::new(tokio::spawn(conn));
-    let req = Request::get(uri.path_and_query().map_or("/", |p| p.as_str()))
-        .header(HOST, authority.as_str())
-        .body(Empty::<Bytes>::new())
-        .map_err(io::Error::other)?;
+    let req = endpoint.request(Method::GET);
     let response = client.send_request(req).await.map_err(io::Error::other)?;
     if response.status() != hyper::StatusCode::OK {
         return Err(invalid("rule-set server did not return HTTP 200"));

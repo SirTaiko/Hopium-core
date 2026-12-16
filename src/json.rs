@@ -51,11 +51,11 @@ impl<'de> Visitor<'de> for UniqueVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut out = serde_json::Map::new();
         while let Some(k) = map.next_key::<String>()? {
-            if out.contains_key(&k) {
+            let serde_json::map::Entry::Vacant(slot) = out.entry(k) else {
                 return Err(serde::de::Error::custom("duplicate member"));
-            }
+            };
             let Unique(v) = map.next_value()?;
-            out.insert(k, v);
+            slot.insert(v);
         }
         Ok(Value::Object(out))
     }

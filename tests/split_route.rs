@@ -68,6 +68,86 @@ async fn sniff_at_matching_action_replays_all_http_bytes_and_respects_rule_order
  }).await.unwrap();
 }
 #[test]
+fn invalid_explicit_ports_are_not_replaced_by_url_defaults() {
+    for port in ["0", "65536", "abc", ""] {
+        let url = format!("http://127.0.0.1:{port}/probe");
+        let group = json!({"outbounds":[
+            {"type":"urltest","tag":"auto","outbounds":["leaf"],"url":url},
+            {"type":"direct","tag":"leaf"}
+        ]});
+        let remote = json!({"route":{"rule_set":[
+            {"type":"remote","format":"binary","url":url,"tag":"test"}
+        ]}});
+        for (cfg, path) in [
+            (group, "$/outbounds/0/url"),
+            (remote, "$/route/rule_set/0/url"),
+        ] {
+            let err = Config::parse(&cfg.to_string())
+                .err()
+                .unwrap_or_else(|| panic!("accepted {url} at {path}"));
+            assert_eq!(err.path, path);
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_proxy_rejects_bad_ports_before_routing() -> io::Result<()> {
+    let cfg =
+        Config::parse(r#"{"inbounds":[{"type":"http"}],"outbounds":[{"type":"block"}]}"#).unwrap();
+    let engine = Engine::start(cfg).await?;
+    for (authority, status) in [
+        ("example.test:65536", 400),
+        ("example.test:abc", 400),
+        ("[::1]:0", 400),
+        ("example.test", 403),
+        ("[::1]", 403),
+        ("[::1]:8080", 403),
+    ] {
+        let mut client = TcpStream::connect(engine.listeners()[0].1).await?;
+        let req = format!(
+            "GET http://{authority}/ HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+        );
+        client.write_all(req.as_bytes()).await?;
+        let mut reply = [0; 12];
+        timeout(Duration::from_secs(2), client.read_exact(&mut reply)).await??;
+        assert_eq!(
+            &reply,
+            format!("HTTP/1.1 {status}").as_bytes(),
+            "{authority}"
+        );
+    }
+    engine.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn route_matches_absolute_domain_names_and_label_boundaries() -> io::Result<()> {
+    let target = echo().await;
+    let cfg = rule_config(json!([
+        {"action":"sniff","sniffer":"http"},
+        {"domain":"EXACT.test.","domain_suffix":["Zone.test.", ".sub.test."],"outbound":"allow"}
+    ]));
+    let engine = Engine::start(cfg).await?;
+    let proxy = engine.listeners()[0].1;
+    for (name, allow) in [
+        ("exact.Test", true),
+        ("EXACT.test.", true),
+        ("zone.test", true),
+        ("www.zone.test.", true),
+        ("nozone.test", false),
+        ("sub.test", false),
+        ("www.sub.test", true),
+    ] {
+        let request = format!("GET / HTTP/1.1\r\nHost: {name}\r\n\r\n");
+        let client = connect(proxy, target).await?;
+        let result = timeout(Duration::from_secs(2), exchange(client, request.as_bytes())).await?;
+        assert_eq!(result.is_ok(), allow, "{name}");
+    }
+    engine.shutdown().await;
+    Ok(())
+}
+
+#[test]
 fn invalid_srs_and_references_are_rejected_offline() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("seed.srs");

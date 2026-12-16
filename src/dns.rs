@@ -7,7 +7,6 @@ mod transport;
 #[cfg(feature = "fakeip")]
 use hickory_proto::rr::{Record, rdata::A};
 use ipnet::Ipv4Net;
-#[cfg(feature = "fakeip")]
 use std::sync::Arc;
 
 use std::collections::{HashMap, HashSet};
@@ -112,13 +111,24 @@ fn default_path() -> String {
     "/dns-query".to_owned()
 }
 
-#[derive(Clone, PartialEq, Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 struct DnsTls {
     server_name: String,
     #[serde(deserialize_with = "strings")]
     certificate: Vec<String>,
     certificate_path: Option<PathBuf>,
+    #[serde(skip)]
+    prepared: Option<(ServerName<'static>, tokio_rustls::TlsConnector)>,
+}
+
+impl PartialEq for DnsTls {
+    fn eq(&self, other: &Self) -> bool {
+        // The connector is derived from these values and the server kind.
+        self.server_name == other.server_name
+            && self.certificate == other.certificate
+            && self.certificate_path == other.certificate_path
+    }
 }
 #[derive(Clone, PartialEq, Deserialize, Default)]
 #[serde(default)]
@@ -203,7 +213,13 @@ impl DnsConfig {
                 "unknown Direct mode DNS server",
             ));
         }
-        for direct in [false, true] {
+        // The two graphs are identical without a Direct-mode override.
+        let modes: &[bool] = if self.direct_mode_server.is_empty() {
+            &[false]
+        } else {
+            &[false, true]
+        };
+        for &direct in modes {
             let mut edges = vec![Vec::<usize>::new(); n + self.servers.len()];
             let resolve =
                 |r: &crate::config::ResolverRef, p: String| -> Result<usize, ConfigError> {
@@ -211,7 +227,7 @@ impl DnsConfig {
                         .get(r.tag())
                         .copied()
                         .ok_or_else(|| config_error(p, "unknown bootstrap DNS server"))?;
-                    Ok(if direct && !self.direct_mode_server.is_empty() {
+                    Ok(if direct {
                         server_index[self.direct_mode_server.as_str()]
                     } else {
                         specified
@@ -235,9 +251,6 @@ impl DnsConfig {
                 if !s.detour.is_empty() {
                     edges[i + n].push(cfg.indices[&s.detour]);
                 }
-                if let Some(r) = s.domain_resolver.as_ref() {
-                    resolve(r, format!("$/dns/servers/{i}/domain_resolver"))?;
-                }
                 if !s.server.is_empty() && s.server.parse::<IpAddr>().is_err() {
                     let r = s
                         .domain_resolver
@@ -250,6 +263,8 @@ impl DnsConfig {
                             )
                         })?;
                     edges[i + n].push(resolve(r, format!("$/dns/servers/{i}/domain_resolver"))?);
+                } else if let Some(r) = s.domain_resolver.as_ref() {
+                    resolve(r, format!("$/dns/servers/{i}/domain_resolver"))?;
                 }
             }
             // Iterative DFS also covers every selectable alternative in a detour.
@@ -391,7 +406,7 @@ impl DnsConfig {
                 if s.tls.server_name.is_empty() {
                     s.tls.server_name = s.server.to_string();
                 }
-                ServerName::try_from(s.tls.server_name.as_str()).map_err(|_| {
+                let name = ServerName::try_from(s.tls.server_name.clone()).map_err(|_| {
                     config_error(format!("{p}/tls/server_name"), "invalid TLS server name")
                 })?;
                 if let Some(path) = s.tls.certificate_path.take() {
@@ -409,9 +424,10 @@ impl DnsConfig {
                     })?;
                     s.tls.certificate.push(pem);
                 }
-                s.tls.client(s.kind == "https").map_err(|_| {
+                let client = s.tls.client(s.kind == "https").map_err(|_| {
                     config_error(format!("{p}/tls/certificate"), "invalid DNS trust anchors")
                 })?;
+                s.tls.prepared = Some((name, client));
             }
             if s.kind == "https"
                 && (!s.path.starts_with('/')
@@ -484,19 +500,20 @@ impl DnsRule {
         ] {
             for (j, v) in values.iter_mut().enumerate() {
                 v.make_ascii_lowercase();
-                let canonical = v.strip_suffix('.').unwrap_or(v);
                 let hostname = if field == "domain_suffix" {
-                    canonical.strip_prefix('.').unwrap_or(canonical)
+                    v.strip_prefix('.').unwrap_or(v)
                 } else {
-                    canonical
+                    v.as_str()
                 };
-                if hostname.is_empty() || !crate::wire::valid_host(hostname) {
+                if !crate::wire::valid_host(hostname) {
                     return Err(config_error(
                         format!("{p}/{field}/{j}"),
                         "invalid DNS rule name",
                     ));
                 }
-                v.truncate(canonical.len());
+                if v.ends_with('.') {
+                    v.pop();
+                }
             }
         }
         if self.clash_mode.is_empty()
@@ -532,19 +549,12 @@ impl DnsRule {
         let matched = (self.clash_mode.is_empty() || self.clash_mode.eq_ignore_ascii_case(mode))
             && domain_match
             && (self.query_type.is_empty()
-                || self.query_type.iter().any(|kind| kind == &ty.to_string()));
+                || self.query_type.iter().any(|kind| kind == <&str>::from(ty)));
         matched != self.invert
     }
 }
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct CacheKey {
-    name: Name,
-    ty: RecordType,
-    server: usize,
-    epoch: u64,
-}
 pub(crate) struct Resolver {
-    config: DnsConfig,
+    config: Arc<DnsConfig>,
     max_entries: usize,
     #[cfg(feature = "fakeip")]
     fake: Option<Arc<fakeip::FakeIp>>,
@@ -553,7 +563,11 @@ pub(crate) struct Resolver {
     physical_transports: transport::PhysicalTransports,
 }
 impl Resolver {
-    pub(crate) fn new(config: DnsConfig, profile: crate::config::Optimisation) -> io::Result<Self> {
+    pub(crate) fn new(
+        config: impl Into<Arc<DnsConfig>>,
+        profile: crate::config::Optimisation,
+    ) -> io::Result<Self> {
+        let config = config.into();
         #[cfg(feature = "fakeip")]
         let fake = config
             .fake_identity()
@@ -659,10 +673,10 @@ impl Resolver {
         if let Ok(ip) = name.parse() {
             return Ok(vec![ip]);
         }
-        let normalized = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
-        if !crate::wire::valid_host(&normalized) {
+        if !crate::wire::valid_name(name) {
             return Err(invalid("invalid DNS name"));
         }
+        let normalized = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
         let mut name = Name::from_ascii(&normalized).map_err(|_| invalid("invalid DNS name"))?;
         name.set_fqdn(true);
         let cfg = &self.config;
@@ -670,16 +684,7 @@ impl Resolver {
             let Some(server) = self.select(&normalized, ty, explicit_server, mode, false)? else {
                 return Ok(Vec::new());
             };
-            self.family(
-                CacheKey {
-                    name: name.clone(),
-                    ty,
-                    server,
-                    epoch: context_epoch,
-                },
-                dial,
-            )
-            .await
+            self.family(&name, ty, server, context_epoch, dial).await
         };
         let strategy = strategy.filter(|s| !s.is_empty()).unwrap_or(&cfg.strategy);
         let values = match strategy {
@@ -746,32 +751,41 @@ impl Resolver {
         {
             return Err(invalid("unsupported DNS question"));
         }
-        let q = q.clone();
         let name = q
             .name()
             .to_ascii()
             .trim_end_matches('.')
             .to_ascii_lowercase();
         let ty = q.query_type();
-        let mut reply = Message::new();
-        reply
-            .set_id(request.id())
-            .set_message_type(MessageType::Response)
-            .set_recursion_desired(request.recursion_desired())
-            .set_recursion_available(true)
-            .add_query(q.clone());
         let filtered = (self.config.strategy == "ipv4_only" && ty == RecordType::AAAA)
             || (self.config.strategy == "ipv6_only" && ty == RecordType::A);
-        if !filtered && let Some(server) = self.select(&name, ty, None, mode, true)? {
-            if self.config.servers[server].kind == "fakeip" {
-                #[cfg(feature = "fakeip")]
+        let selected = if filtered {
+            None
+        } else {
+            self.select(&name, ty, None, mode, true)?
+        };
+        let mut reply = if let Some(server) = selected
+            && self.config.servers[server].kind != "fakeip"
+        {
+            self.cached_query(&request, server, dial.epoch(), dial)
+                .await?
+        } else {
+            let mut reply = Message::new();
+            reply
+                .set_id(request.id())
+                .set_message_type(MessageType::Response)
+                .set_recursion_desired(request.recursion_desired())
+                .set_recursion_available(true)
+                .add_query(q.clone());
+            #[cfg(feature = "fakeip")]
+            if selected.is_some() {
                 if ty == RecordType::A {
                     if !crate::wire::valid_host(&name) {
                         return Err(invalid("invalid FakeIP domain"));
                     }
                     let store = self
                         .fake
-                        .clone()
+                        .as_ref()
                         .ok_or_else(|| invalid("FakeIP cache unavailable"))?;
                     let address = store.on_worker(move |store| store.allocate(&name)).await?;
                     reply.add_answer(Record::from_rdata(
@@ -782,12 +796,9 @@ impl Resolver {
                 } else if ty != RecordType::AAAA {
                     return Err(invalid("FakeIP supports address queries only"));
                 }
-            } else {
-                reply = self
-                    .cached_query(&request, server, dial.epoch(), dial)
-                    .await?;
             }
-        }
+            reply
+        };
         if ty == RecordType::HTTPS {
             use hickory_proto::rr::rdata::{SVCB, svcb::SvcParamKey};
             let excluded = match self.config.strategy.as_str() {
@@ -814,98 +825,124 @@ impl Resolver {
                 }
             }
         }
-        let wire = reply
-            .to_vec()
-            .map_err(|_| invalid("cannot encode DNS response"))?;
-        if udp && wire.len() > usize::from(request.max_payload()) {
-            return reply
-                .truncate()
-                .to_vec()
-                .map_err(|_| invalid("cannot truncate DNS response"));
-        }
-        Ok(wire)
+        encode_reply(reply, udp.then(|| usize::from(request.max_payload())))
     }
-    async fn family(&self, key: CacheKey, dial: &impl DnsDial) -> io::Result<Vec<IpAddr>> {
-        let (addresses, _) = query(self, &key, dial).await?;
-        Ok(addresses)
-    }
-}
-async fn query(
-    resolver: &Resolver,
-    key: &CacheKey,
-    dial: &impl DnsDial,
-) -> io::Result<(Vec<IpAddr>, u32)> {
-    let start = &key.name;
-    let ty = key.ty;
-    let mut name = start.clone();
-    let mut seen = HashSet::new();
-    let mut ttl = u32::MAX;
-    loop {
-        let q = Query::query(name.clone(), ty);
-        let mut request = Message::new();
-        request.set_recursion_desired(true).add_query(q);
-        let response = resolver
-            .cached_query(&request, key.server, key.epoch, dial)
-            .await?;
-        if response.truncated() {
-            return Err(invalid("truncated DNS response"));
-        }
-        match response.response_code() {
-            ResponseCode::NoError => {}
-            ResponseCode::NXDomain => {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "DNS name does not exist",
-                ));
-            }
-            _ => return Err(io::Error::other("DNS server returned failure")),
-        };
-        let queried = name.clone();
+
+    async fn family(
+        &self,
+        name: &Name,
+        ty: RecordType,
+        server: usize,
+        epoch: u64,
+        dial: &impl DnsDial,
+    ) -> io::Result<Vec<IpAddr>> {
+        let mut name = name.clone();
+        let mut seen = HashSet::new();
         loop {
-            let records = || {
-                response
-                    .answers()
-                    .iter()
-                    .filter(|r| r.name() == &name && r.dns_class() == DNSClass::IN)
+            let q = Query::query(name.clone(), ty);
+            let mut request = Message::new();
+            request.set_recursion_desired(true).add_query(q);
+            let response = self.cached_query(&request, server, epoch, dial).await?;
+            if response.truncated() {
+                return Err(invalid("truncated DNS response"));
+            }
+            match response.response_code() {
+                ResponseCode::NoError => {}
+                ResponseCode::NXDomain => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "DNS name does not exist",
+                    ));
+                }
+                _ => return Err(io::Error::other("DNS server returned failure")),
             };
-            let mut addresses = Vec::new();
-            for r in records().filter(|r| r.record_type() == ty) {
-                let ip = match r.data() {
-                    RData::A(v) => IpAddr::V4(v.0),
-                    RData::AAAA(v) => IpAddr::V6(v.0),
-                    _ => continue,
+            let mut followed_alias = false;
+            loop {
+                let records = || {
+                    response
+                        .answers()
+                        .iter()
+                        .filter(|r| r.name() == &name && r.dns_class() == DNSClass::IN)
                 };
-                ttl = ttl.min(r.ttl());
-                if !addresses.contains(&ip) {
-                    addresses.push(ip);
+                let mut addresses = Vec::new();
+                for r in records().filter(|r| r.record_type() == ty) {
+                    let ip = match r.data() {
+                        RData::A(v) => IpAddr::V4(v.0),
+                        RData::AAAA(v) => IpAddr::V6(v.0),
+                        _ => continue,
+                    };
+                    if !addresses.contains(&ip) {
+                        addresses.push(ip);
+                    }
+                    if addresses.len() >= 256 {
+                        break;
+                    }
                 }
-                if addresses.len() >= 256 {
+                if !addresses.is_empty() {
+                    return Ok(addresses);
+                }
+                let Some(alias) = records().find_map(|r| {
+                    if let RData::CNAME(c) = r.data() {
+                        Some(&c.0)
+                    } else {
+                        None
+                    }
+                }) else {
+                    if !followed_alias {
+                        return Ok(Vec::new());
+                    }
                     break;
+                };
+                if !seen.insert(name) || seen.len() > 8 {
+                    return Err(invalid("DNS alias cycle or depth limit"));
                 }
+                name = alias.clone();
+                followed_alias = true;
             }
-            if !addresses.is_empty() {
-                return Ok((addresses, ttl));
-            }
-            let Some(alias) = records().find_map(|r| {
-                if let RData::CNAME(c) = r.data() {
-                    Some((c.0.clone(), r.ttl()))
-                } else {
-                    None
-                }
-            }) else {
-                if name == queried {
-                    return Ok((Vec::new(), 0));
-                }
-                break;
-            };
-            if !seen.insert(name.clone()) || seen.len() > 8 {
-                return Err(invalid("DNS alias cycle or depth limit"));
-            }
-            name = alias.0;
-            ttl = ttl.min(alias.1);
         }
     }
 }
+
+fn encode_reply(mut reply: Message, udp_limit: Option<usize>) -> io::Result<Vec<u8>> {
+    use hickory_proto::rr::rdata::opt::EdnsCode;
+
+    let encode = |m: &Message| {
+        m.to_vec()
+            .map_err(|_| invalid("cannot encode DNS response"))
+    };
+    let wire = encode(&reply)?;
+    let Some(limit) = udp_limit.filter(|&limit| wire.len() > limit) else {
+        return Ok(wire);
+    };
+    // Omit optional padding before discarding answers. Work only on this
+    // caller's response, leaving the full answer available to TCP clients.
+    if reply.signature().is_empty()
+        && let Some(edns) = reply.extensions_mut()
+        && edns.options().get(EdnsCode::Padding).is_some()
+    {
+        edns.options_mut().remove(EdnsCode::Padding);
+        let compact = encode(&reply)?;
+        if compact.len() <= limit {
+            return Ok(compact);
+        }
+    }
+    let mut truncated = reply.truncate();
+    let wire = encode(&truncated)?;
+    if wire.len() <= limit {
+        return Ok(wire);
+    }
+    // Message::truncate keeps the OPT record, including potentially large
+    // options. Keep its header (flags and extended RCODE) and the question.
+    if let Some(edns) = truncated.extensions_mut() {
+        *edns.options_mut() = Default::default();
+    }
+    let minimal = encode(&truncated)?;
+    if minimal.len() > limit {
+        return Err(invalid("DNS question exceeds UDP payload size"));
+    }
+    Ok(minimal)
+}
+
 fn check_envelope(resp: &Message, id: u16, q: &Query) -> io::Result<()> {
     if resp.message_type() != MessageType::Response
         || resp.op_code() != OpCode::Query

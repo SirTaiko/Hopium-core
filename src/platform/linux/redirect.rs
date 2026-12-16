@@ -128,7 +128,7 @@ impl Redirect {
             else {
                 continue;
             };
-            let Ok(target) = Target::new(&dest.ip().to_string(), dest.port()) else {
+            let Ok(target) = Target::from_socket(dest) else {
                 continue;
             };
             let Some(permit) = owner.try_slot() else {

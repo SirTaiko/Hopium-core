@@ -15,7 +15,7 @@ use tokio::{
 
 use crate::{
     config::Inbound,
-    datagram::{Replies, dispatch},
+    datagram::{Destinations, Replies},
     engine::{DEADLINE, Shared, UDP_IDLE},
     wire::Target,
 };
@@ -56,7 +56,7 @@ pub(crate) async fn serve(
         let destination = match tls.read_u8().await? {
             1 => {
                 let (host, port) = super::read_target(&mut tls).await?;
-                Some(Target::new(&host, port)?)
+                Some(Target::new(host, port)?)
             }
             super::MUX => None,
             _ => return Err(super::invalid("unsupported VLESS Vision command")),
@@ -90,35 +90,24 @@ pub(crate) async fn serve(
     let first = timeout(UDP_IDLE, read_frame(&mut r, None)).await??;
     let (session_id, mut dst, initial) =
         first.ok_or_else(|| super::invalid("missing initial XUDP datagram"))?;
-    let (send, recv) = mpsc::channel(4);
-    send.send((dst.clone(), initial.into()))
-        .await
-        .map_err(|_| io::ErrorKind::BrokenPipe)?;
     let (back, result) = mpsc::channel(4);
+    let mut destinations =
+        Destinations::new(shared, &inbound.tag, peer, Replies::Xudp(session_id, back));
+    destinations.route(&dst, initial.into());
     let idle = crate::datagram::AssociationIdle::new();
     let up = async {
         while let Some((_, target, data)) = read_frame(&mut r, Some((session_id, &dst))).await? {
             idle.record_packet();
             dst = target;
-            send.send((dst.clone(), data.into()))
-                .await
-                .map_err(|_| io::ErrorKind::BrokenPipe)?;
+            destinations.route(&dst, data.into());
         }
         Ok(())
     };
     let down = write_responses(&mut w, session_id, result, &idle);
-    let run = dispatch(
-        shared,
-        &inbound.tag,
-        peer,
-        recv,
-        Replies::Xudp(session_id, back),
-    );
     tokio::select! {
         r = up => r,
         r = down => r,
         _ = idle.expired() => Ok(()),
-        _ = run => Ok(()),
     }
 }
 
@@ -191,7 +180,7 @@ async fn read_frame<S: AsyncRead + Unpin>(
             if !meta.is_empty() && !(command == 1 && meta.len() == 8) {
                 return Err(super::invalid("unexpected XUDP metadata"));
             }
-            Target::new(&host, port)?
+            Target::new(host, port)?
         } else {
             session
                 .map(|(_, d)| d.clone())

@@ -21,7 +21,7 @@ pub(crate) type Packet = (Target, Bytes);
 #[derive(Clone)]
 pub(crate) enum Replies {
     Backpressure(mpsc::Sender<Packet>),
-    #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+    #[cfg(any(test, feature = "tun"))]
     DropWhenFull(mpsc::Sender<Packet>),
     #[cfg(feature = "hysteria2-inbound")]
     Hysteria(mpsc::Sender<HyReply>, usize),
@@ -50,7 +50,7 @@ impl Replies {
         packet: Packet,
     ) -> Option<impl Future<Output = io::Result<()>> + '_> {
         match self {
-            #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+            #[cfg(any(test, feature = "tun"))]
             Self::DropWhenFull(tx) => {
                 let len = packet.1.len();
                 UdpQueueDrops::enqueue(_drops, tx, packet, len);
@@ -92,7 +92,6 @@ async fn flush_reply<F: Future<Output = io::Result<()>>>(
 
 // A 16 Mbit/s sender can deliver ~195 packets of 160 bytes in one 15.6 ms
 // scheduling interval. Only small payloads may use the extra slots.
-#[cfg(any(test, feature = "tun", feature = "hysteria2-inbound"))]
 pub(crate) const UDP_BURST_QUEUE: usize = 256;
 pub(crate) const BURST_PAYLOAD: usize = 256;
 pub(crate) const UDP_FLOW_QUEUE: usize = 16;
@@ -141,11 +140,12 @@ impl UdpQueueDrops {
         }
     }
 
-    #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+    #[cfg(any(test, feature = "tun"))]
     pub fn enqueue<T>(counter: &AtomicU64, sender: &mpsc::Sender<T>, packet: T, len: usize) {
         Self::enqueue_flow(counter, sender, packet, len, UDP_FLOW_QUEUE);
     }
 
+    #[cfg(any(test, feature = "tun", feature = "hysteria2-inbound"))]
     pub fn enqueue_flow<T>(
         counter: &AtomicU64,
         sender: &mpsc::Sender<T>,
@@ -153,14 +153,23 @@ impl UdpQueueDrops {
         len: usize,
         normal: usize,
     ) {
+        if let Some(permit) = Self::reserve_flow(counter, sender, len, normal) {
+            permit.send(packet);
+        }
+    }
+
+    fn reserve_flow<'a, T>(
+        counter: &AtomicU64,
+        sender: &'a mpsc::Sender<T>,
+        len: usize,
+        normal: usize,
+    ) -> Option<mpsc::Permit<'a, T>> {
         let limit = if len > UDP_SMALL_PAYLOAD {
             UDP_LARGE_QUEUE
         } else {
             normal
         };
-        if let Some(permit) = Self::reserve(counter, sender, len, limit) {
-            permit.send(packet);
-        }
+        Self::reserve(counter, sender, len, limit)
     }
 
     /// One scheduling opportunity per full burst. Never wait for capacity
@@ -223,80 +232,67 @@ impl AssociationIdle {
     }
 }
 
-/// One bounded worker per destination. Every new mapping is routed independently.
-pub(crate) async fn dispatch(
-    shared: &Arc<Shared>,
-    inbound: &str,
-    peer: Option<crate::process::Peer>,
-    mut packets: mpsc::Receiver<Packet>,
-    responses: Replies,
-) {
-    let mut destinations =
-        Destinations::new(shared, inbound, peer, responses, packets.max_capacity());
-    loop {
-        tokio::select! {
-            _ = destinations.workers.join_next(), if !destinations.workers.is_empty() => {
-                destinations.reap();
-            }
-            packet = packets.recv() => {
-                let Some((dst, data)) = packet else { break };
-                destinations.route(dst, data, UDP_FLOW_QUEUE);
-            }
-        }
-    }
-}
-
-struct Destinations<'a> {
+/// Dispatch straight from each inbound reader. A second queue drained by the
+/// same task can fill before the dispatcher gets a chance to poll even once.
+pub(crate) struct Destinations<'a> {
     shared: &'a Arc<Shared>,
     inbound: &'a str,
     peer: Option<crate::process::Peer>,
     responses: Replies,
-    capacity: usize,
+    normal_limit: usize,
     flows: HashMap<Target, mpsc::Sender<Bytes>>,
     workers: JoinSet<()>,
 }
 
 impl<'a> Destinations<'a> {
-    fn new(
+    pub fn new(
         shared: &'a Arc<Shared>,
         inbound: &'a str,
         peer: Option<crate::process::Peer>,
         responses: Replies,
-        capacity: usize,
     ) -> Self {
+        let normal_limit = match &responses {
+            #[cfg(feature = "hysteria2-inbound")]
+            Replies::Hysteria(_, limit) => *limit,
+            _ => UDP_FLOW_QUEUE,
+        };
         Self {
             shared,
             inbound,
             peer,
             responses,
-            capacity,
+            normal_limit,
             flows: HashMap::new(),
             workers: JoinSet::new(),
         }
     }
 
-    fn reap(&mut self) {
-        self.flows.retain(|_, sender| !sender.is_closed());
+    #[cfg(any(feature = "vless-inbound", feature = "hysteria2-inbound"))]
+    pub fn route(&mut self, dst: &Target, data: Bytes) {
+        self.route_with(dst, data.len(), || data);
     }
 
-    fn route(&mut self, dst: Target, data: Bytes, normal_limit: usize) {
-        if let Some(active) = self.flows.get(&dst).filter(|sender| !sender.is_closed()) {
-            let len = data.len();
-            UdpQueueDrops::enqueue_flow(
-                &self.shared.udp_queue_drops.destination,
-                active,
-                data,
-                len,
-                normal_limit,
-            );
+    /// The SOCKS reader lends us its buffer. Only copy an admitted datagram.
+    pub fn route_with(&mut self, dst: &Target, len: usize, data: impl FnOnce() -> Bytes) {
+        let drops = &self.shared.udp_queue_drops.destination;
+        if let Some(active) = self.flows.get(dst).filter(|sender| !sender.is_closed()) {
+            if let Some(slot) = UdpQueueDrops::reserve_flow(drops, active, len, self.normal_limit) {
+                slot.send(data());
+            }
             return;
         }
-        self.reap();
+        // Reap at admission, keeping the hot path independent of table size.
+        while self.workers.try_join_next().is_some() {}
         if self.flows.len() >= 32 {
-            return;
+            self.flows.retain(|_, sender| !sender.is_closed());
+            if self.flows.len() >= 32 {
+                drops.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
         }
-        let (send, recv) = mpsc::channel(self.capacity);
-        let _ = send.try_send(data);
+        let (send, recv) = mpsc::channel(UDP_BURST_QUEUE);
+        let _ = send.try_send(data());
+        let dst = dst.clone();
         self.flows.insert(dst.clone(), send);
         let responses = self.responses.clone();
         let owner = self.shared.clone();
@@ -328,22 +324,14 @@ pub(crate) async fn dispatch_hysteria(
 ) -> io::Result<()> {
     let normal_limit = session.normal_queue_limit();
     let (back, mut replies) = mpsc::channel::<HyReply>(UDP_BURST_QUEUE);
-    let mut destinations = Destinations::new(
-        shared,
-        inbound,
-        None,
-        Replies::Hysteria(back, normal_limit),
-        UDP_BURST_QUEUE,
-    );
+    let mut destinations =
+        Destinations::new(shared, inbound, None, Replies::Hysteria(back, normal_limit));
     loop {
         tokio::select! {
             _ = tokio::time::sleep(UDP_IDLE) => return Ok(()),
-            _ = destinations.workers.join_next(), if !destinations.workers.is_empty() => {
-                destinations.reap();
-            }
             packet = session.recv_authority() => {
                 let (address, data) = packet?;
-                destinations.route(Target::from_authority(&address)?, data, normal_limit);
+                destinations.route(&Target::from_authority(&address)?, data);
             }
             response = replies.recv() => {
                 let Some(reply) = response else { return Ok(()) };
@@ -436,8 +424,10 @@ pub(crate) async fn forward(
         return Ok(());
     };
     let concrete;
-    let dst = if let Some(ip) = flow.addresses.first() {
-        concrete = Target::new(&ip.to_string(), flow.target.port)?;
+    let dst = if out.kind != "direct"
+        && let Some(ip) = flow.addresses.first()
+    {
+        concrete = Target::from_socket(std::net::SocketAddr::new(*ip, flow.target.port))?;
         &concrete
     } else {
         &flow.target
@@ -445,13 +435,9 @@ pub(crate) async fn forward(
     match out.kind.as_str() {
         "direct" => {
             let socket = timeout(DEADLINE, async {
-                let addresses = if flow.addresses.is_empty() {
-                    flow.context.direct_ips(Some(out), &dst.host).await?
-                } else {
-                    flow.addresses.clone()
-                };
+                let addresses = flow.direct_ips(out).await?;
                 let mut last = invalid("no reachable UDP destination address");
-                for ip in addresses {
+                for &ip in addresses.iter() {
                     let peer = std::net::SocketAddr::new(ip, dst.port);
                     let socket = match flow.snapshot.egress.udp(peer).and_then(UdpSocket::from_std)
                     {
@@ -482,8 +468,7 @@ pub(crate) async fn forward(
                         let _ = sock.set_recv_buffer_size(BUFFER);
                     }
                 }
-                let address =
-                    Target::new(&source.ip().to_string(), source.port())?.parsed_authority()?;
+                let address = Target::from_socket(source)?.parsed_authority()?;
                 let mut buffer = bytes::BytesMut::new();
                 let mut spare = bytes::BytesMut::new();
                 let mut stalled = false;
@@ -536,35 +521,34 @@ pub(crate) async fn forward(
             let v6 = source.is_ipv6();
             #[cfg(feature = "tun")]
             let mut fragmentation = None;
-            let source = Target::new(&source.ip().to_string(), source.port())?;
+            let source = Target::from_socket(source)?;
             let mut buffer = Vec::with_capacity(u16::MAX as usize);
             let mut pending = pin!(None);
             loop {
                 tokio::select! {
                     _=tokio::time::sleep(UDP_IDLE)=>break,
                     dat=recv.recv_record()=>{
-                        let Some((d,quote))=dat else{break};
-                        #[cfg(not(feature = "tun"))]
-                        let _ = quote;
+                        let Some(packet) = dat else { break };
                         #[cfg(feature = "tun")]
-                        if let Some(ref q)=quote && fragmentation!=Some(q.can_fragment){
-                            crate::tun::direct_mtu::fragmentation(&socket,v6,q.can_fragment)?;
-                            fragmentation=Some(q.can_fragment);
+                        if packet.offset != 0 && fragmentation != Some(packet.can_fragment) {
+                            crate::tun::direct_mtu::fragmentation(&socket, v6, packet.can_fragment)?;
+                            fragmentation = Some(packet.can_fragment);
                         }
-                        let sent = socket.send(&d).await;
+                        let payload = packet.payload();
+                        let sent = socket.send(payload).await;
                         #[cfg(feature = "tun")]
                         if let Err(error) = &sent && let Some(report) = ptb.as_ref()
                             && crate::tun::direct_mtu::too_large(error)
                         {
-                            if let Some(q) = quote
-                                && let Some(mtu) = crate::tun::direct_mtu::inner_limit(&socket, v6, &q, d.len())
+                            if let Some(quote) = packet.quote()
+                                && let Some(mtu) = crate::tun::direct_mtu::inner_limit(&socket, v6, quote, payload.len())
                             {
-                                let _ = report.try_send((q.bytes.to_vec(), mtu));
+                                let _ = report.try_send((quote.to_vec(), mtu));
                             }
                             continue;
                         }
                         sent?;
-                        flow.sent(d.len());
+                        flow.sent(payload.len());
                     }
                     done=flush_reply(pending.as_mut()), if pending.is_some()=>{
                         done?;
@@ -646,7 +630,7 @@ pub(crate) async fn forward(
                     };
                     idle.record_packet();
                     let source = match source {
-                        Some((host, port)) => Target::new(&host, port)?,
+                        Some((host, port)) => Target::new(host, port)?,
                         None => dst.clone(),
                     };
                     flow.received(bytes.len());

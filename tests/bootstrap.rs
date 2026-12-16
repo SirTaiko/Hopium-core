@@ -13,9 +13,75 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, UdpSocket},
     time::timeout,
 };
+
+#[tokio::test]
+async fn urltest_tries_the_next_address_from_its_selected_resolver() {
+    let socks = Engine::start(Config::parse(r#"{"inbounds":[{"type":"socks"}]}"#).unwrap())
+        .await
+        .unwrap();
+    for leaf in [
+        json!({"type":"direct","tag":"leaf"}),
+        json!({"type":"socks","tag":"leaf","server":"127.0.0.1",
+            "server_port":socks.listeners()[0].1.port(),"network":"tcp"}),
+    ] {
+        let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = web.local_addr().unwrap().port();
+        let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let cfg = json!({
+            "dns":{"servers":[{"type":"udp","tag":"test","server":"127.0.0.1",
+                                 "server_port":dns.local_addr().unwrap().port()}]},
+            "outbounds":[
+                {"type":"urltest","tag":"auto","outbounds":["leaf"],
+                 "url":format!("http://multi.test:{port}/health"),
+                 "probe_domain_resolvers":{"leaf":{"server":"test","strategy":"ipv4_only"}}},
+                leaf
+            ]
+        });
+        let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap())
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(8), async {
+            let mut buf = [0; 1024];
+            let (n, src) = dns.recv_from(&mut buf).await.unwrap();
+            let mut answer = Message::from_vec(&buf[..n]).unwrap();
+            let name = answer.query().unwrap().name().clone();
+            assert_eq!(name.to_ascii(), "multi.test.");
+            answer.set_message_type(MessageType::Response);
+            for last in [2, 1] {
+                answer.add_answer(Record::from_rdata(
+                    name.clone(),
+                    60,
+                    RData::A(A(Ipv4Addr::new(127, 0, 0, last))),
+                ));
+            }
+            dns.send_to(&answer.to_vec().unwrap(), src).await.unwrap();
+            let (mut client, _) = web.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 2048);
+                request.push(client.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("head /health "));
+            assert!(request.contains(&format!("host: multi.test:{port}\r\n")));
+            client
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            while !engine.probe_delays("auto").unwrap().contains_key("leaf") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("second DNS address never received a successful probe");
+        engine.shutdown().await;
+    }
+    socks.shutdown().await;
+}
 
 #[tokio::test]
 async fn named_peer_and_dns_use_the_selected_bootstrap_and_refresh_expired_answers() {

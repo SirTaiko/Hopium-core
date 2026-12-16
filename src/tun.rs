@@ -104,6 +104,8 @@ struct Received {
     len: usize,
     #[cfg(target_os = "linux")]
     gso: Option<gro::TcpGso>,
+    #[cfg(target_os = "linux")]
+    parsed: Option<ip::Ip>,
 }
 
 #[cfg(not(windows))]
@@ -113,6 +115,8 @@ impl Received {
             len,
             #[cfg(target_os = "linux")]
             gso: None,
+            #[cfg(target_os = "linux")]
+            parsed: None,
         }
     }
 }
@@ -518,6 +522,10 @@ impl Prepared {
         let mut buf = vec![0; buffer_size];
         let upload = async {
             let mut reply = tcp::Output::default();
+            #[cfg(target_os = "linux")]
+            if self.control.offload.is_some() {
+                reply.writer = Some(&self.control.device);
+            }
             #[cfg(windows)]
             {
                 reply.writer = self
@@ -589,7 +597,11 @@ impl Prepared {
                     #[cfg(not(target_os = "linux"))]
                     let (aggregate, partial) = (false, false);
                     let mut assembled = Vec::new();
-                    let Some(mut meta) = ip::Ip::parse(packet, false) else {
+                    #[cfg(target_os = "linux")]
+                    let parsed = received.parsed;
+                    #[cfg(not(target_os = "linux"))]
+                    let parsed = None;
+                    let Some(mut meta) = parsed.or_else(|| ip::Ip::parse(packet, false)) else {
                         continue;
                     };
                     // In particular, never reflect a NetBIOS broadcast from
@@ -699,16 +711,16 @@ impl Prepared {
             }
         };
         let download = async {
+            // One packet at a time is in flight on this writer. Neither the
+            // device nor the PMTU table borrows it past send_with_id.
+            let mut b = Vec::new();
             while let Some((data, source, destination)) = udp_replies.recv().await {
-                let Some(b) = ip::udp_packet(source, destination, &data) else {
-                    continue;
-                };
-                let Some(meta) = ip::Ip::parse(&b, false) else {
+                let Some(()) = ip::write_udp_packet(&mut b, source, destination, &data) else {
                     continue;
                 };
                 let identification = id.fetch_add(1, Ordering::Relaxed);
                 let mtu = paths.lock().unwrap().sending(
-                    meta,
+                    (source, destination),
                     &b,
                     self.control.mtu(),
                     identification,
@@ -759,7 +771,7 @@ fn spawn_tcp(
     source: SocketAddr,
     dest: SocketAddr,
 ) {
-    let Ok(target) = Target::new(&dest.ip().to_string(), dest.port()) else {
+    let Ok(target) = Target::from_socket(dest) else {
         return;
     };
     let Some(slot) = owner.try_slot() else {
@@ -834,7 +846,7 @@ async fn udp_flows(
         if flows.len() >= 256 {
             continue;
         }
-        let Ok(dst) = Target::new(&dest.ip().to_string(), dest.port()) else {
+        let Ok(dst) = Target::from_socket(dest) else {
             continue;
         };
         // A live flow retains the profile under which it was opened.
@@ -869,9 +881,23 @@ async fn udp_flows(
             else {
                 return;
             };
-            let (send, mut replies) = mpsc::channel::<Packet>(UDP_BURST_QUEUE);
+            // A VLESS stream can stop reading at a frame boundary while its
+            // writer catches up. Don't drop replies just because forward and
+            // respond share one task. Other transports must stay nonblocking.
+            let stream = flow.out().is_some_and(|out| out.kind == "vless");
+            let (send, mut replies) =
+                mpsc::channel::<Packet>(if stream { 4 } else { UDP_BURST_QUEUE });
+            let sink = if stream {
+                crate::datagram::Replies::Backpressure(send)
+            } else {
+                crate::datagram::Replies::DropWhenFull(send)
+            };
             let respond = async {
+                let mut stalled = false;
                 while let Some((_, data)) = replies.recv().await {
+                    if stream {
+                        UdpQueueDrops::yield_on_burst(&back, data.len(), 32, &mut stalled).await;
+                    }
                     if let Some(permit) =
                         UdpQueueDrops::reserve(&ctx.udp_queue_drops.output, &back, data.len(), 32)
                     {
@@ -881,7 +907,7 @@ async fn udp_flows(
             };
             tokio::select! {
                 _ = flow.cancel.cancelled() => {}
-                _ = forward(&flow, &dst, packets, crate::datagram::Replies::DropWhenFull(send), Some(ptb)) => {}
+                _ = forward(&flow, &dst, packets, sink, Some(ptb)) => {}
                 _ = respond => {}
             }
         });

@@ -1,7 +1,6 @@
 //! Connected Direct UDP has a measurable physical IP path. Only a synchronous
 //! EMSGSIZE that agrees with that path and the exact submitted payload is eligible.
 use super::ip::{Ip, u16be};
-use crate::sniff::IpQuote;
 use std::io;
 use tokio::net::UdpSocket;
 
@@ -123,14 +122,9 @@ mod os {
 }
 pub(crate) use os::{fragmentation, too_large};
 
-pub(crate) fn inner_limit(
-    s: &UdpSocket,
-    v6: bool,
-    quote: &IpQuote,
-    payload: usize,
-) -> Option<usize> {
-    let inner = Ip::parse(&quote.bytes, true)?;
-    let hdr = quote.bytes.get(inner.header..inner.header + 8)?;
+pub(crate) fn inner_limit(s: &UdpSocket, v6: bool, quote: &[u8], payload: usize) -> Option<usize> {
+    let inner = Ip::parse(quote, true)?;
+    let hdr = quote.get(inner.header..inner.header + 8)?;
     if inner.protocol != 17 || usize::from(u16be(&hdr[4..])) != payload + 8 {
         return None;
     }

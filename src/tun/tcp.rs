@@ -25,7 +25,7 @@ pub(super) use stream::Stream;
 use stream::{Budget, Buffers, Shared, Wake};
 use tokio::sync::mpsc;
 pub(super) use wire::Output;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) use wire::SegmentWriter;
 #[cfg(target_os = "linux")]
 pub(super) use wire::seed;
@@ -220,7 +220,9 @@ impl Connection {
                 out.begin(k, p.seq, self.recv.next, p.flags, win);
                 let (a, z) = b.tx.slices(p.offset, p.n);
                 out.data(k, a, z, (p.n > mss).then_some(mss as u16));
-                if p.n > 0 || p.flags & FIN != 0 {
+                // Retransmissions and unanswered persist probes cannot
+                // keep a silent peer alive. An actual ACK refreshes last.
+                if p.progress {
                     self.last = now;
                 }
             } else {

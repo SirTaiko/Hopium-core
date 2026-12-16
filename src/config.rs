@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "vless-inbound")]
 use std::sync::Arc;
 
 use ipnet::IpNet;
@@ -237,9 +236,16 @@ impl Default for TcpOptions {
     }
 }
 
+pub(crate) struct VlessClient {
+    pub user: [u8; 16],
+    pub reality: Option<crate::vless::reality::Reality>,
+}
+
 #[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct Outbound {
+    #[serde(skip)]
+    pub vless: Option<Arc<VlessClient>>,
     pub connect_timeout: String,
     pub tcp_keep_alive: String,
     pub tcp_keep_alive_interval: String,
@@ -341,9 +347,27 @@ impl Optimisation {
     }
 }
 
+#[derive(Deserialize)]
+struct ApiListener {
+    listen: IpAddr,
+    // JSON Schema permits integral numbers written as 8000.0 or 8e3.
+    // Every integer in the port range is exactly representable by f64.
+    listen_port: f64,
+}
+
+impl ApiListener {
+    fn address(self) -> Result<SocketAddr, ConfigError> {
+        if self.listen_port.fract() != 0.0 || !(1.0..=65535.0).contains(&self.listen_port) {
+            return Err(error("$/services/0/listen_port", "invalid API port"));
+        }
+        Ok(SocketAddr::new(self.listen, self.listen_port as u16))
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Input {
+    services: Vec<ApiListener>,
     experimental: Experimental,
     optimisation: Optimisation,
     log: Log,
@@ -355,9 +379,10 @@ struct Input {
 
 #[derive(Clone)]
 pub struct Config {
+    api_listener: Option<SocketAddr>,
     pub(crate) optimisation: Optimisation,
     pub(crate) log: Log,
-    pub(crate) dns: Option<crate::dns::DnsConfig>,
+    pub(crate) dns: Option<Arc<crate::dns::DnsConfig>>,
     pub(crate) inbounds: Vec<Inbound>,
     pub(crate) outbounds: Vec<Outbound>,
     pub(crate) route: Route,
@@ -371,6 +396,17 @@ impl Config {
 
     /// Relative PEM paths use this directory. Validation never opens a socket.
     pub fn parse_at(json: &str, base: &Path) -> Result<Self, ConfigError> {
+        Self::decode(Self::validated_json(json)?, base)
+    }
+
+    /// Validate once and retain the original fields for the CLI and its local API.
+    /// The returned document can contain credentials. Do not log it.
+    pub fn parse_document(json: &str) -> Result<(Self, Value), ConfigError> {
+        let value = Self::validated_json(json)?;
+        Ok((Self::decode(&value, Path::new("."))?, value))
+    }
+
+    fn validated_json(json: &str) -> Result<Value, ConfigError> {
         if json.len() > MAX_CONFIG_BYTES {
             return Err(error("$", "configuration exceeds size limit"));
         }
@@ -411,6 +447,10 @@ impl Config {
             };
             return Err(error(path, message));
         }
+        Ok(value)
+    }
+
+    fn decode<'de>(value: impl Deserializer<'de>, base: &Path) -> Result<Self, ConfigError> {
         let mut input: Input = serde_path_to_error::deserialize(value)
             .map_err(|e| error(format!("$.{}", e.path()), "invalid typed field"))?;
         let cache = input.experimental.cache_file;
@@ -429,8 +469,14 @@ impl Config {
             dns.configure_cache(path);
         }
         let mut cfg = Config {
+            api_listener: input
+                .services
+                .into_iter()
+                .next()
+                .map(ApiListener::address)
+                .transpose()?,
             optimisation: input.optimisation,
-            dns: input.dns,
+            dns: input.dns.map(Arc::new),
             log: input.log,
             inbounds: input.inbounds,
             outbounds: input.outbounds,
@@ -439,6 +485,12 @@ impl Config {
         };
         cfg.validate(base)?;
         Ok(cfg)
+    }
+
+    /// Address reserved by the CLI control service, if configured. An
+    /// embedded Engine leaves this listener to the host application.
+    pub fn api_listener(&self) -> Option<SocketAddr> {
+        self.api_listener
     }
 
     pub fn log_timestamp(&self) -> bool {
@@ -459,6 +511,9 @@ impl Config {
         let mut tun_names = HashSet::new();
         let mut managed = false;
         let mut sockets = Vec::new();
+        if let Some(address) = self.api_listener {
+            sockets.push((false, address));
+        }
         for (i, listener) in self.inbounds.iter_mut().enumerate() {
             let p = format!("$/inbounds/{i}");
             if listener.kind == "vless" && !cfg!(feature = "vless-inbound") {
@@ -741,9 +796,9 @@ impl Config {
                 return Err(error(format!("{p}/server"), "expected IP or hostname"));
             }
             if out.kind == "vless" {
-                if crate::vless::parse_uuid(&out.uuid).is_err() {
-                    return Err(error(format!("{p}/uuid"), "invalid UUID"));
-                }
+                let user = crate::vless::parse_uuid(&out.uuid)
+                    .map_err(|_| error(format!("{p}/uuid"), "invalid UUID"))?;
+                let mut reality = None;
                 if out.tls.reality.is_some() {
                     if out.flow != "xtls-rprx-vision" {
                         return Err(error(format!("{p}/flow"), "expected Vision flow"));
@@ -754,9 +809,9 @@ impl Config {
                             "Vision UDP requires XUDP",
                         ));
                     }
-                    out.reality().map_err(|_| {
+                    reality = Some(out.reality().map_err(|_| {
                         error(format!("{p}/tls/reality"), "invalid REALITY settings")
-                    })?;
+                    })?);
                 } else if !out.flow.is_empty() || out.packet_encoding.as_deref() == Some("xudp") {
                     return Err(error(
                         format!("{p}/tls"),
@@ -768,6 +823,7 @@ impl Config {
                         "default XUDP unavailable; explicit legacy encoding or TCP-only required",
                     ));
                 }
+                out.vless = Some(Arc::new(VlessClient { user, reality }));
             }
             if out.kind == "hysteria2" {
                 out.tls.load(base, &format!("{p}/tls"), false)?;
@@ -784,6 +840,7 @@ impl Config {
             }
         }
         if let Some(dns) = &mut self.dns {
+            let dns = Arc::make_mut(dns);
             dns.inherit_bootstrap(self.route.default_domain_resolver.as_ref());
             dns.validate(&self.indices, base)?;
         }
@@ -938,6 +995,71 @@ impl Config {
 mod schema_tests {
     use super::{ConfigSchema, SCHEMA};
     use serde_json::{Value, json};
+
+    #[test]
+    fn management_listener_accepts_integer_notations_without_truncating_ports() {
+        for port in [
+            "8000", "8000.0", "8e3", "0", "-1", "0.5", "8000.01", "65536",
+        ] {
+            let text = format!(
+                r#"{{"services":[{{"type":"api","listen":"::1","listen_port":{port},"secret":"test"}}]}}"#
+            );
+            let result = super::Config::parse_document(&text);
+            if matches!(port, "8000" | "8000.0" | "8e3") {
+                assert_eq!(result.unwrap().0.api_listener().unwrap().port(), 8000);
+            } else {
+                assert!(result.is_err(), "{port}");
+            }
+        }
+    }
+
+    #[test]
+    fn management_listener_conflicts_with_tcp_but_not_dynamic_ports() {
+        for (listen, port, clash) in [
+            ("127.0.0.1", 8000, true),
+            ("0.0.0.0", 8000, true),
+            ("127.0.0.1", 0, false),
+            ("127.0.0.2", 8000, false),
+            ("::1", 8000, false),
+        ] {
+            let config = json!({
+                "inbounds":[{"type":"mixed","listen":listen,"listen_port":port}],
+                "services":[{"type":"api","listen":"127.0.0.1","listen_port":8000.0,"secret":"test"}]
+            });
+            let result = super::Config::parse(&config.to_string());
+            if clash {
+                assert_eq!(
+                    result.err().expect("expected conflict").path,
+                    "$/inbounds/0/listen_port"
+                );
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn dns_transport_names_allow_one_root_label_only() {
+        for (host, valid) in [
+            ("dns.test", true),
+            ("dns.test.", true),
+            ("dns..test", false),
+            ("dns.test..", false),
+            ("dns.test...", false),
+        ] {
+            let text = json!({"dns":{"servers":[
+                {"type":"udp","server":host,"domain_resolver":"boot"},
+                {"type":"local","tag":"boot"}
+            ]}})
+            .to_string();
+            assert_eq!(super::Config::parse(&text).is_ok(), valid, "{host}");
+            assert_eq!(
+                super::Config::parse_document(&text).is_ok(),
+                valid,
+                "{host}"
+            );
+        }
+    }
 
     #[test]
     fn no_tcp_stack_selector_in_native_configuration() {

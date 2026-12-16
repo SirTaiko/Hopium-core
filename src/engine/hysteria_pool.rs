@@ -156,10 +156,6 @@ impl Pool {
             .map(|ip| SocketAddr::new(ip, out.server_port))
             .collect();
         let routes = egress.udp_paths(peers).await?;
-        let mut key = routes.clone();
-        key.sort_unstable();
-        key.dedup();
-
         let flight = {
             let mut state = self.state.lock().unwrap();
             if self.stop.is_cancelled() {
@@ -167,12 +163,17 @@ impl Pool {
             }
             if let Some(entry) = &state.current
                 && !entry.client.is_closed()
-                && key.binary_search(&entry.route).is_ok()
+                && routes.contains(&entry.route)
             {
                 let client = entry.clone();
                 state.generation = state.generation.max(generation);
                 return Ok(client);
             }
+            // The common case reuses the authenticated route without
+            // allocating or sorting a second list of candidates.
+            let mut key = routes.clone();
+            key.sort_unstable();
+            key.dedup();
             let flight = state
                 .opening
                 .upgrade()

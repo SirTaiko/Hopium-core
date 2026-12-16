@@ -2,7 +2,7 @@
 use crate::vless;
 use crate::{
     config::{Inbound, Optimisation, User},
-    datagram::{Packet, Replies, dispatch},
+    datagram::{Destinations, Packet, Replies},
     engine::{DEADLINE, Shared, UDP_IDLE},
     wire::{Target, encode_addr, invalid, read_addr},
 };
@@ -63,7 +63,7 @@ pub(crate) async fn serve(
                     ));
                     let req =
                         timeout(DEADLINE, vless::accept(&mut tcp, &inbound.vless_users)).await??;
-                    let dst = Target::new(&req.host, req.port)?;
+                    let dst = Target::new(req.host, req.port)?;
                     match req.command {
                         vless::Command::Tcp => {
                             let mut payload = crate::sniff::TcpSource::new(async {
@@ -78,17 +78,34 @@ pub(crate) async fn serve(
                         }
                         vless::Command::Udp => {
                             vless::respond(&mut tcp).await?;
+                            // Plain VLESS has exactly one destination per TCP
+                            // stream. Wait for the first frame before dialing,
+                            // then let a busy UDP worker slow this reader only.
+                            let first = timeout(UDP_IDLE, vless::read_packet(&mut tcp)).await??;
                             let (mut r, mut w) = tcp.into_split();
                             let (tx, rx) = mpsc::channel(4);
+                            let _ = tx.try_send(first.into());
                             let (back, mut result) = mpsc::channel::<Packet>(4);
                             let idle = crate::datagram::AssociationIdle::new();
+                            let relay = async {
+                                let mut packets = crate::sniff::UdpPackets::new(rx);
+                                let flow = shared
+                                    .flow_with(&inbound.tag, &dst, "udp", None, peer, &mut packets)
+                                    .await?;
+                                tokio::select! {
+                                    _ = flow.cancel.cancelled() => Ok(()),
+                                    r = crate::datagram::forward(
+                                        &flow, &dst, packets, Replies::Backpressure(back), None
+                                    ) => r,
+                                }
+                            };
                             let up = async {
                                 loop {
                                     let d = vless::read_packet(&mut r).await?;
                                     idle.record_packet();
-                                    tx.send((dst.clone(), d.into()))
+                                    tx.send(d.into())
                                         .await
-                                        .map_err(|_| invalid("UDP handler closed"))?;
+                                        .map_err(|_| io::ErrorKind::BrokenPipe)?;
                                 }
                             };
                             let down = async {
@@ -98,7 +115,12 @@ pub(crate) async fn serve(
                                 }
                                 Ok(())
                             };
-                            tokio::select! {r=up=>r,r=down=>r,_=idle.expired()=>Ok(()),_=dispatch(shared,&inbound.tag,peer,rx,Replies::DropWhenFull(back))=>Ok(())}
+                            tokio::select! {
+                                r = up => r,
+                                r = down => r,
+                                r = relay => r,
+                                _ = idle.expired() => Ok(()),
+                            }
                         }
                     }
                 }
@@ -198,7 +220,7 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
     ));
     match cmd {
         1 => {
-            let dst = Target::new(&host, port)?;
+            let dst = Target::new(host, port)?;
             let mut acknowledged = false;
             let mut payload = crate::sniff::TcpSource::new(async {
                 acknowledged = true;
@@ -274,31 +296,44 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
             let socket = UdpSocket::bind((tcp.local_addr()?.ip(), 0)).await?;
             reply(&mut tcp, 0, socket.local_addr()?).await?;
             let mut client = (port != 0).then(|| SocketAddr::new(peer, port));
-            let (tx, rx) = mpsc::channel(4);
             let (back, mut result) = mpsc::channel::<Packet>(4);
+            let mut destinations = Destinations::new(
+                shared,
+                &inbound.tag,
+                owner_peer,
+                Replies::Backpressure(back),
+            );
             let mut buf = vec![0; 65535];
+            let mut reply = Vec::new();
             let mut control = [0; 1];
-            let io = async {
-                loop {
-                    tokio::select! {
-                        _=tokio::time::sleep(UDP_IDLE)=>return Ok(()),
-                        _=tcp.read(&mut control)=>return Ok(()),
-                        dat=socket.recv_from(&mut buf)=>{
-                            let (n,from)=dat?;
-                            if from.ip()!=peer || client.is_some_and(|c|c!=from) || !buf[..n].starts_with(&[0,0,0]) {continue;}
-                            let mut data=&buf[3..n];let Ok((host,port))=read_addr(&mut data).await else {continue};
-                            let Ok(dst)=Target::new(&host,port) else {continue};
-                            client=Some(from);let _=tx.try_send((dst,Bytes::copy_from_slice(data)));
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(UDP_IDLE) => return Ok(()),
+                    _ = tcp.read(&mut control) => return Ok(()),
+                    dat = socket.recv_from(&mut buf) => {
+                        let (n, from) = dat?;
+                        if from.ip() != peer || client.is_some_and(|c| c != from) || !buf[..n].starts_with(&[0, 0, 0]) {
+                            continue;
                         }
-                        packet=result.recv()=>{
-                            let Some((src,data))=packet else{return Ok(())};let Some(peer)=client else{continue};
-                            let mut reply=vec![0,0,0];encode_addr(&src.host,src.port,&mut reply)?;reply.extend_from_slice(&data);
-                            if reply.len()<=65_507 {socket.send_to(&reply,peer).await?;}
+                        let mut data = &buf[3..n];
+                        let Ok((host, port)) = read_addr(&mut data).await else { continue };
+                        let Ok(dst) = Target::new(host, port) else { continue };
+                        client = Some(from);
+                        destinations.route_with(&dst, data.len(), || Bytes::copy_from_slice(data));
+                    }
+                    packet = result.recv() => {
+                        let Some((src, data)) = packet else { return Ok(()) };
+                        let Some(peer) = client else { continue };
+                        reply.clear();
+                        reply.extend_from_slice(&[0, 0, 0]);
+                        encode_addr(&src.host, src.port, &mut reply)?;
+                        if reply.len() + data.len() <= 65_507 {
+                            reply.extend_from_slice(&data);
+                            socket.send_to(&reply, peer).await?;
                         }
                     }
                 }
-            };
-            tokio::select! {r=io=>r,_=dispatch(shared,&inbound.tag,owner_peer,rx,Replies::Backpressure(back))=>Ok(())}
+            }
         }
         _ => {
             reply(&mut tcp, 7, zero).await?;

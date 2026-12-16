@@ -58,8 +58,14 @@ impl Queue {
             self.budget.fetch_add(charge, Ordering::Relaxed);
             return Err(exhausted());
         }
-        self.linearize();
+        let old_capacity = self.data.len();
         self.data.resize(capacity, 0);
+        // Capacity at least doubles, so the wrapped prefix fits entirely
+        // in the new tail. The rest of the queue stays at its old offset.
+        let wrapped = (self.start + self.used).saturating_sub(old_capacity);
+        if wrapped != 0 {
+            self.data.copy_within(..wrapped, old_capacity);
+        }
         Ok(())
     }
     pub fn release(&mut self) {
@@ -68,21 +74,6 @@ impl Queue {
         self.used = 0;
         self.start = 0;
         self.budget.fetch_add(size, Ordering::Relaxed);
-    }
-    fn linearize(&mut self) {
-        if self.start != 0 {
-            self.data.rotate_left(self.start);
-            self.start = 0;
-        }
-    }
-    pub fn prefix_with_gaps(&mut self, len: usize) -> io::Result<&mut [u8]> {
-        self.reserve(len)?;
-        self.linearize();
-        if self.used < len {
-            self.data[self.used..len].fill(0);
-            self.used = len;
-        }
-        Ok(&mut self.data[..self.used])
     }
     pub fn truncate(&mut self, n: usize) {
         self.used = self.used.min(n);
@@ -106,12 +97,19 @@ impl Queue {
         (&self.data[first..first + count], &self.data[..len - count])
     }
     pub fn append(&mut self, bytes: &[u8]) {
-        debug_assert!(self.used + bytes.len() <= self.data.len());
-        let start = (self.start + self.used) & (self.data.len() - 1);
+        self.write_at(self.used, bytes);
+    }
+
+    /// Offsets are relative to the queue front. Receive tracks which gaps
+    /// have been filled and only publishes the contiguous prefix to readers.
+    pub fn write_at(&mut self, offset: usize, bytes: &[u8]) {
+        debug_assert!(offset + bytes.len() <= self.data.len());
+        debug_assert!(!bytes.is_empty());
+        let start = (self.start + offset) & (self.data.len() - 1);
         let n = bytes.len().min(self.data.len() - start);
         self.data[start..start + n].copy_from_slice(&bytes[..n]);
         self.data[..bytes.len() - n].copy_from_slice(&bytes[n..]);
-        self.used += bytes.len();
+        self.used = self.used.max(offset + bytes.len());
     }
     fn spare(&mut self, limit: usize) -> io::Result<&mut [u8]> {
         let min = 8192.min(limit - self.used);

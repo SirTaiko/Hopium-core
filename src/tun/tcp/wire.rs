@@ -117,12 +117,16 @@ impl<'a> Segment<'a> {
 }
 
 pub(in crate::tun) fn seed(bytes: &[u8], start: usize) -> u16 {
+    seed_for_len(bytes, bytes.len() - start)
+}
+
+fn seed_for_len(bytes: &[u8], tcp_len: usize) -> u16 {
     let addresses = if bytes[0] >> 4 == 4 {
         &bytes[12..20]
     } else {
         &bytes[8..40]
     };
-    let mut sum = (bytes.len() - start) as u32 + 6;
+    let mut sum = tcp_len as u32 + 6;
     for word in addresses.chunks_exact(2) {
         sum += u32::from(u16be(word));
     }
@@ -134,6 +138,9 @@ pub(in crate::tun) fn seed(bytes: &[u8], start: usize) -> u16 {
 /// copy and retries after releasing the queue lock.
 pub(in crate::tun) trait SegmentWriter: Sync {
     fn try_write(&self, header: &[u8], left: &[u8], right: &[u8]) -> std::io::Result<()>;
+    fn try_write_gso(&self, _: &[u8], _: &[u8], _: &[u8], _: u16) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// A single reusable transmit buffer per interface. Only the data portion of an
@@ -207,7 +214,6 @@ impl Output<'_> {
     }
     pub(super) fn data(&mut self, k: Key, left: &[u8], right: &[u8], gso: Option<u16>) {
         if let Some(writer) = self.writer
-            && gso.is_none()
             && !left.is_empty()
         {
             let h = k.ip_len();
@@ -218,17 +224,25 @@ impl Output<'_> {
             } else {
                 self.bytes[4..6].copy_from_slice(&((total - h) as u16).to_be_bytes());
             }
-            let checksum =
-                ip::transport_parts(k.target.ip(), k.app.ip(), 6, &self.bytes[h..], left, right);
+            let checksum = if gso.is_some() {
+                seed_for_len(&self.bytes, total - h)
+            } else {
+                ip::transport_parts(k.target.ip(), k.app.ip(), 6, &self.bytes[h..], left, right)
+            };
             self.bytes[h + 16..h + 18].copy_from_slice(&checksum.to_be_bytes());
             // A successful submission is final. Any failure before reservation
             // falls through to the ordinary device path, which handles retries
             // or propagates a persistent error.
-            if writer.try_write(&self.bytes, left, right).is_ok() {
+            let sent = match gso {
+                Some(mss) => writer.try_write_gso(&self.bytes, left, right, mss),
+                None => writer.try_write(&self.bytes, left, right),
+            };
+            if sent.is_ok() {
                 self.bytes.clear();
             } else {
                 self.bytes.extend_from_slice(left);
                 self.bytes.extend_from_slice(right);
+                self.gso = gso;
             }
             return;
         }

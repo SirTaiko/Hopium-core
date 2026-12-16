@@ -121,8 +121,7 @@ impl Receive {
             return Ok(0); // Keep the gap open. The peer must retransmit.
         }
         let prefix = b.ring_prefix();
-        let required = prefix + span.end;
-        let bytes = &mut b.rx.prefix_with_gaps(required)?[prefix..];
+        b.rx.reserve(prefix + span.end)?;
         let mut merged = span.clone();
         let mut cursor = span.start;
         // First arrival wins, even for partially overlapping retransmissions.
@@ -130,13 +129,15 @@ impl Receive {
             merged.start = merged.start.min(prev.start);
             merged.end = merged.end.max(prev.end);
             if cursor < prev.start {
-                bytes[cursor..prev.start]
-                    .copy_from_slice(&data[cursor - span.start..prev.start - span.start]);
+                b.rx.write_at(
+                    prefix + cursor,
+                    &data[cursor - span.start..prev.start - span.start],
+                );
             }
             cursor = cursor.max(prev.end);
         }
         if cursor < span.end {
-            bytes[cursor..span.end].copy_from_slice(&data[cursor - span.start..]);
+            b.rx.write_at(prefix + cursor, &data[cursor - span.start..]);
         }
         if merged.start != 0 {
             self.ranges.splice(first..last, [merged]);

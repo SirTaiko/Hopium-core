@@ -22,7 +22,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     io,
-    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, RwLock},
@@ -54,20 +53,23 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
-    pub async fn bind(json: &Value, source: Option<&Path>) -> io::Result<Option<Self>> {
+    pub async fn bind(
+        config: &Config,
+        json: &Value,
+        source: Option<&Path>,
+    ) -> io::Result<Option<Self>> {
         let Some(settings) = settings(json) else {
             return Ok(None);
         };
-        // The configuration schema has already checked each field.
-        let ip: IpAddr = settings["listen"].as_str().unwrap().parse().unwrap();
-        let port = settings["listen_port"].as_u64().unwrap() as u16;
-        if !ip.is_loopback() {
-            return Err(io::Error::other(
-                "management service requires a loopback listener",
-            ));
-        }
-        let socket = TcpListener::bind(SocketAddr::new(ip, port)).await?;
-        let authorization = format!("Bearer {}", settings["secret"].as_str().unwrap());
+        let address = config
+            .api_listener()
+            .filter(|address| address.ip().is_loopback())
+            .ok_or_else(|| io::Error::other("management service requires a loopback listener"))?;
+        let secret = settings["secret"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("missing management service secret"))?;
+        let socket = TcpListener::bind(address).await?;
+        let authorization = format!("Bearer {secret}");
         let pending_file = source.map(|path| {
             let mut name = path.as_os_str().to_owned();
             name.push(".pending");
@@ -377,9 +379,7 @@ impl runtime::runtime_config_server::RuntimeConfig for Api {
         }
         let text = std::str::from_utf8(&pending)
             .map_err(|_| Status::invalid_argument("invalid configuration encoding"))?;
-        let config = Config::parse(text)
-            .map_err(|_| Status::invalid_argument("invalid staged configuration"))?;
-        let json = crate::json::parse(text)
+        let (config, json) = Config::parse_document(text)
             .map_err(|_| Status::invalid_argument("invalid staged configuration"))?;
         match self
             .0

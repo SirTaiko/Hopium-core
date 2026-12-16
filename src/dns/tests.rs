@@ -62,6 +62,22 @@ impl DnsDial for Egress {
         if destination.port() == 5303 {
             return Err(io::Error::other("egress unavailable"));
         }
+        if matches!(destination.port(), 5304 | 5305) {
+            use hickory_proto::rr::rdata::opt::EdnsOption;
+            let mut response = Message::from_vec(&answer(request, Ipv4Addr::LOCALHOST)).unwrap();
+            let option = if destination.port() == 5304 {
+                12
+            } else {
+                65001
+            };
+            response
+                .extensions_mut()
+                .as_mut()
+                .unwrap()
+                .options_mut()
+                .insert(EdnsOption::Unknown(option, vec![0; 900]));
+            return response.to_vec().map_err(io::Error::other);
+        }
         Ok(answer(
             request,
             if detour.is_some() {
@@ -83,6 +99,61 @@ impl DnsDial for Egress {
         Ok(Box::new(TcpStream::connect(destination).await?))
     }
 }
+#[tokio::test]
+async fn oversized_edns_options_respect_udp_limit_and_keep_cached_tcp_reply_intact() {
+    use hickory_proto::op::Edns;
+    for port in [5304, 5305] {
+        let r =
+            resolver(json!({"servers":[{"type":"udp","server":"127.0.0.1","server_port":port}]}));
+        let dial = Egress::default();
+        let mut query = Message::new();
+        let mut edns = Edns::new();
+        edns.set_max_payload(512);
+        query.set_edns(edns).set_id(15).add_query(Query::query(
+            Name::from_ascii("edns.test.").unwrap(),
+            RecordType::A,
+        ));
+        let udp = r
+            .exchange_udp(&query.to_vec().unwrap(), "Rule", &dial)
+            .await
+            .unwrap();
+        assert!(
+            udp.len() <= 512,
+            "truncated UDP response still has {} bytes",
+            udp.len()
+        );
+        let response = Message::from_vec(&udp).unwrap();
+        assert_eq!(response.id(), 15);
+        assert_eq!(response.queries(), query.queries());
+        assert_eq!(response.truncated(), port == 5305);
+        assert_eq!(response.answers().is_empty(), port == 5305);
+        query.set_id(901);
+        let tcp = r
+            .exchange(&query.to_vec().unwrap(), "Rule", &dial)
+            .await
+            .unwrap();
+        assert!(tcp.len() > 900);
+        let full = Message::from_vec(&tcp).unwrap();
+        assert_eq!(full.id(), 901);
+        assert!(!full.truncated());
+        assert_eq!(full.answers().len(), 3);
+        assert_eq!(dial.calls.lock().unwrap().len(), 1);
+    }
+}
+#[tokio::test]
+async fn dns_rules_and_lookups_reject_more_than_one_trailing_dot() {
+    let r =
+        resolver(json!({"servers":[{"type":"udp","server":"127.0.0.1"}],"strategy":"ipv4_only"}));
+    let d = Egress::default();
+    assert!(r.lookup("extra.test..", None, "Rule", 0, &d).await.is_err());
+    assert!(d.calls.lock().unwrap().is_empty());
+    for (field, name) in [("domain", "bad.test.."), ("domain_suffix", ".bad.test..")] {
+        let cfg = json!({"dns":{"servers":[{"type":"local","tag":"sys"}],
+            "rules":[{(field):name,"server":"sys"}]}});
+        assert!(crate::Config::parse(&cfg.to_string()).is_err());
+    }
+}
+
 #[tokio::test]
 async fn domain_roles_cache_context_and_failed_detour() {
     let r = resolver(
@@ -129,48 +200,51 @@ async fn dot_and_both_doh_versions_verify_tls_and_send_payloads() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let handshake = TlsAcceptor::from(Arc::new(tls)).accept(socket).await;
-            if protocol == "wrong-name" {
-                assert!(handshake.is_err());
-                return;
-            }
-            let mut socket = handshake.unwrap();
-            if https {
-                assert_eq!(
-                    socket.get_ref().1.alpn_protocol(),
-                    Some(protocol.as_bytes())
-                );
-                let svc = hyper::service::service_fn(
-                    |req: hyper::Request<hyper::body::Incoming>| async {
-                        assert_eq!(req.method(), "POST");
-                        assert_eq!(req.uri().path(), "/lookup");
-                        let packet = req.into_body().collect().await?.to_bytes();
-                        let data = answer(&packet, Ipv4Addr::new(192, 0, 2, 9));
-                        Ok::<_, hyper::Error>(
-                            hyper::Response::builder()
-                                .header("content-type", "application/dns-message")
-                                .body(Full::new(Bytes::from(data)))
-                                .unwrap(),
-                        )
-                    },
-                );
-                if protocol == "h2" {
-                    let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                        .serve_connection(TokioIo::new(socket), svc)
-                        .await;
-                } else {
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(socket), svc)
-                        .await;
+            let acceptor = TlsAcceptor::from(Arc::new(tls));
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let handshake = acceptor.accept(socket).await;
+                if protocol == "wrong-name" {
+                    assert!(handshake.is_err());
+                    return;
                 }
-            } else {
-                let mut packet = vec![0; socket.read_u16().await.unwrap().into()];
-                socket.read_exact(&mut packet).await.unwrap();
-                let reply = answer(&packet, Ipv4Addr::new(192, 0, 2, 9));
-                socket.write_u16(reply.len() as u16).await.unwrap();
-                socket.write_all(&reply).await.unwrap();
-                socket.shutdown().await.unwrap();
+                let mut socket = handshake.unwrap();
+                if https {
+                    assert_eq!(
+                        socket.get_ref().1.alpn_protocol(),
+                        Some(protocol.as_bytes())
+                    );
+                    let svc = hyper::service::service_fn(
+                        |req: hyper::Request<hyper::body::Incoming>| async {
+                            assert_eq!(req.method(), "POST");
+                            assert_eq!(req.uri().path(), "/lookup");
+                            let packet = req.into_body().collect().await?.to_bytes();
+                            let data = answer(&packet, Ipv4Addr::new(192, 0, 2, 9));
+                            Ok::<_, hyper::Error>(
+                                hyper::Response::builder()
+                                    .header("content-type", "application/dns-message")
+                                    .body(Full::new(Bytes::from(data)))
+                                    .unwrap(),
+                            )
+                        },
+                    );
+                    if protocol == "h2" {
+                        let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                            .serve_connection(TokioIo::new(socket), svc)
+                            .await;
+                    } else {
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(socket), svc)
+                            .await;
+                    }
+                } else {
+                    let mut packet = vec![0; socket.read_u16().await.unwrap().into()];
+                    socket.read_exact(&mut packet).await.unwrap();
+                    let reply = answer(&packet, Ipv4Addr::new(192, 0, 2, 9));
+                    socket.write_u16(reply.len() as u16).await.unwrap();
+                    socket.write_all(&reply).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                }
             }
         });
         let mut cfg = json!({"type":if https{"https"}else{"tls"},"server":"127.0.0.1","server_port":port,"detour":"vpn","tls":{"enabled":true,"server_name":if protocol=="wrong-name"{"other.test"}else{"resolver.test"},"certificate":pair.cert.pem()}});
@@ -179,16 +253,19 @@ async fn dot_and_both_doh_versions_verify_tls_and_send_payloads() {
         }
         let resolver = resolver(json!({"servers":[cfg],"strategy":"ipv4_only"}));
         let d = Egress::default();
-        let result = resolver.lookup("hello.test", None, "Rule", 0, &d).await;
-        if protocol == "wrong-name" {
-            assert!(result.is_err());
-        } else {
+        for name in ["hello.test", "again.test"] {
+            let result = resolver.lookup(name, None, "Rule", 0, &d).await;
+            if protocol == "wrong-name" {
+                assert!(result.is_err());
+                break;
+            }
             assert_eq!(
                 result.unwrap(),
                 vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9))]
             );
         }
-        assert_eq!(d.calls.lock().unwrap().len(), 1);
+        let expected = if protocol == "wrong-name" { 1 } else { 2 };
+        assert_eq!(d.calls.lock().unwrap().len(), expected);
         assert_eq!(d.calls.lock().unwrap()[0].1.as_deref(), Some("vpn"));
         tokio::time::timeout(Duration::from_secs(2), server)
             .await

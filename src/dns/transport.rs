@@ -20,7 +20,7 @@ use tokio_rustls::{
     TlsConnector,
     rustls::{
         self, RootCertStore,
-        pki_types::{CertificateDer, ServerName, pem::PemObject},
+        pki_types::{CertificateDer, pem::PemObject},
     },
 };
 use tokio_util::task::AbortOnDropHandle;
@@ -87,6 +87,9 @@ impl DnsTls {
             .map_err(|_| invalid("TLS protocols unavailable"))?
             .with_root_certificates(roots)
             .with_no_client_auth();
+        // Share validated trust anchors, never session state between DNS
+        // exchanges or between two engines using the same configuration.
+        client.resumption = rustls::client::Resumption::disabled();
         if https {
             client.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         }
@@ -112,8 +115,10 @@ impl Server {
                 hickory_proto::rr::RecordType::A | hickory_proto::rr::RecordType::AAAA
             );
             return match dial.physical_servers(&q.name().to_ascii(), raw).await? {
-                Some(servers) => physical_query(packet, &servers, physical_transports).await,
-                None => local_addresses(packet).await,
+                Some(servers) => {
+                    physical_query(&request, packet, &servers, physical_transports).await
+                }
+                None => local_addresses(&request).await,
             };
         }
         let addresses = match self.server.parse::<std::net::IpAddr>() {
@@ -159,12 +164,15 @@ impl Server {
                 "udp" | "tcp" => framed(stream, packet).await?,
                 "tls" | "https" => {
                     let https = self.kind == "https";
-                    let name = ServerName::try_from(self.tls.server_name.clone())
-                        .map_err(|_| invalid("invalid DNS TLS server name"))?;
-                    let stream = self.tls.client(https)?.connect(name, stream).await?;
+                    let (name, client) = self
+                        .tls
+                        .prepared
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing DNS TLS configuration"))?;
+                    let stream = client.connect(name.clone(), stream).await?;
                     if https {
                         let http2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
-                        self.https(Box::new(stream), packet, http2).await?
+                        return self.https(Box::new(stream), packet, http2).await;
                     } else {
                         framed(Box::new(stream), packet).await?
                     }
@@ -177,7 +185,7 @@ impl Server {
         }
         Message::from_vec(&bytes).map_err(|_| invalid("malformed DNS response"))
     }
-    async fn https(&self, stream: Stream, packet: &[u8], http2: bool) -> io::Result<Vec<u8>> {
+    async fn https(&self, stream: Stream, packet: &[u8], http2: bool) -> io::Result<Message> {
         let name = &self.tls.server_name;
         let mut authority = if name.contains(':') {
             format!("[{name}]")
@@ -233,7 +241,7 @@ impl Server {
             .collect()
             .await
             .map_err(|_| invalid("invalid or oversize DoH response"))?;
-        Ok(data.to_bytes().to_vec())
+        Message::from_vec(&data.to_bytes()).map_err(|_| invalid("malformed DNS response"))
     }
 }
 async fn framed(mut stream: Stream, packet: &[u8]) -> io::Result<Vec<u8>> {
@@ -248,11 +256,11 @@ async fn framed(mut stream: Stream, packet: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 async fn physical_query(
+    request: &Message,
     packet: &[u8],
     servers: &[crate::platform::NameServer],
     transports: Option<&PhysicalTransports>,
 ) -> io::Result<Message> {
-    let request = Message::from_vec(packet).map_err(|_| invalid("invalid DNS question"))?;
     let question = request
         .query()
         .ok_or_else(|| invalid("missing DNS question"))?;
@@ -284,7 +292,7 @@ async fn physical_query(
             }
         }
         if !addresses.is_empty() {
-            return local_response(&request, addresses);
+            return local_response(request, addresses);
         }
     }
     let mut last = invalid("no physical DNS server");
@@ -340,12 +348,10 @@ async fn physical_query(
     }
     Err(last)
 }
-async fn local_addresses(packet: &[u8]) -> io::Result<Message> {
+async fn local_addresses(reply: &Message) -> io::Result<Message> {
     use hickory_proto::rr::RecordType;
-    let reply = Message::from_vec(packet).map_err(|_| invalid("invalid local DNS request"))?;
     let q = reply
         .query()
-        .cloned()
         .ok_or_else(|| invalid("missing local DNS question"))?;
     if !matches!(q.query_type(), RecordType::A | RecordType::AAAA) {
         return Err(io::Error::new(
@@ -353,12 +359,15 @@ async fn local_addresses(packet: &[u8]) -> io::Result<Message> {
             "system DNS supports address lookups only",
         ));
     }
-    let hostname = q.name().to_ascii();
-    if !crate::wire::valid_host(hostname.trim_end_matches('.')) {
+    // Wire questions are absolute. Give getaddrinfo the host spelling
+    // used by the OS hosts database, including on a machine without DNS.
+    let absolute = q.name().to_ascii();
+    let hostname = absolute.strip_suffix('.').unwrap_or(&absolute);
+    if !crate::wire::valid_host(hostname) {
         return Err(invalid("invalid local DNS name"));
     }
     let mut addresses = Vec::new();
-    for address in tokio::net::lookup_host((hostname.as_str(), 0)).await? {
+    for address in tokio::net::lookup_host((hostname, 0)).await? {
         let ip = address.ip();
         if !addresses.contains(&ip) {
             addresses.push(ip);
@@ -367,7 +376,7 @@ async fn local_addresses(packet: &[u8]) -> io::Result<Message> {
             break;
         }
     }
-    local_response(&reply, addresses)
+    local_response(reply, addresses)
 }
 fn local_response(reply: &Message, addresses: Vec<std::net::IpAddr>) -> io::Result<Message> {
     use hickory_proto::{
@@ -443,16 +452,17 @@ mod tests {
             ))
             .to_vec()
             .unwrap();
+        let request = Message::from_vec(&packet).unwrap();
         let preferences = PhysicalTransports::default();
         let mut received = [0; 512];
 
         // UDP is readable at the server but sends no answer. TCP must still
         // finish within the original physical resolver time budget.
-        let first = physical_query(&packet, &servers, Some(&preferences)).await?;
+        let first = physical_query(&request, &packet, &servers, Some(&preferences)).await?;
         assert_eq!(first.answer_count(), 1);
         assert_eq!(udp.try_recv_from(&mut received)?.0, packet.len());
         assert!(preferences.prefers_tcp(address, Instant::now()));
-        let second = physical_query(&packet, &servers, Some(&preferences)).await?;
+        let second = physical_query(&request, &packet, &servers, Some(&preferences)).await?;
         assert_eq!(second.answers(), first.answers());
         assert_eq!(
             udp.try_recv_from(&mut received).unwrap_err().kind(),
@@ -465,7 +475,7 @@ mod tests {
             udp.send_to(&answer(&received[..len])?, from).await?;
             Ok::<_, io::Error>(())
         }));
-        let restored = physical_query(&packet, &servers, Some(&preferences)).await?;
+        let restored = physical_query(&request, &packet, &servers, Some(&preferences)).await?;
         assert_eq!(restored.answers(), first.answers());
         assert!(!preferences.prefers_tcp(address, Instant::now()));
         serve_udp.await.map_err(io::Error::other)??;

@@ -66,13 +66,7 @@ impl Spec {
                 .url
                 .parse()
                 .map_err(|_| error("url", "invalid rule-set URL"))?;
-            if !matches!(uri.scheme_str(), Some("http" | "https"))
-                || !uri
-                    .authority()
-                    .is_some_and(|a| !a.as_str().contains('@') && !a.host().is_empty())
-            {
-                return Err(error("url", "expected HTTP or HTTPS URL without userinfo"));
-            }
+            Target::from_http_uri(&uri).map_err(|_| error("url", "invalid rule-set URL"))?;
             if !self.http_client.detour.is_empty()
                 && !outbounds.contains_key(&self.http_client.detour)
             {
@@ -282,7 +276,7 @@ impl Table {
         spec.interval.min(Duration::from_secs(60))
     }
 }
-async fn download(ctx: &Context, spec: &Spec) -> io::Result<Vec<u8>> {
+async fn download(ctx: &Context, spec: &Spec) -> io::Result<Bytes> {
     let uri: Uri = spec
         .url
         .parse()
@@ -290,12 +284,8 @@ async fn download(ctx: &Context, spec: &Spec) -> io::Result<Vec<u8>> {
     let authority = uri
         .authority()
         .ok_or_else(|| invalid("missing rule-set host"))?;
-    let host = authority.host().trim_matches(['[', ']']);
     let https = uri.scheme_str() == Some("https");
-    let target = Target::new(
-        host,
-        authority.port_u16().unwrap_or(if https { 443 } else { 80 }),
-    )?;
+    let target = Target::from_http_uri(&uri)?;
     let detour = (!spec.http_client.detour.is_empty()).then_some(spec.http_client.detour.as_str());
     let mut stream: Stream = ctx.dial_tag(&target, detour).await?;
     if https {
@@ -307,8 +297,8 @@ async fn download(ctx: &Context, spec: &Spec) -> io::Result<Vec<u8>> {
         .map_err(io::Error::other)?
         .with_root_certificates(roots)
         .with_no_client_auth();
-        let name = ServerName::try_from(host.to_owned())
-            .map_err(|_| invalid("invalid rule-set TLS name"))?;
+        let name =
+            ServerName::try_from(target.host).map_err(|_| invalid("invalid rule-set TLS name"))?;
         stream = Box::new(
             TlsConnector::from(Arc::new(client))
                 .connect(name, stream)
@@ -332,5 +322,5 @@ async fn download(ctx: &Context, spec: &Spec) -> io::Result<Vec<u8>> {
         .await
         .map_err(|_| invalid("invalid or oversized rule-set response"))?
         .to_bytes();
-    Ok(data.to_vec())
+    Ok(data)
 }

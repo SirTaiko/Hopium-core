@@ -91,7 +91,11 @@ impl Snapshot {
             resolver: cfg
                 .dns
                 .clone()
-                .or_else(|| egress.managed().then(crate::dns::DnsConfig::system))
+                .or_else(|| {
+                    egress
+                        .managed()
+                        .then(|| Arc::new(crate::dns::DnsConfig::system()))
+                })
                 .map(|config| crate::dns::Resolver::new(config, cfg.optimisation))
                 .transpose()?,
             cfg,
@@ -150,9 +154,12 @@ impl Outbound {
     ) -> io::Result<Stream> {
         #[cfg(windows)]
         let started = std::time::Instant::now();
+        let client = self
+            .vless
+            .as_ref()
+            .ok_or_else(|| invalid("missing VLESS client settings"))?;
         let stream = ctx.endpoint_tcp(self).await?;
-        let user = vless::parse_uuid(&self.uuid)?;
-        if self.tls.reality.is_some() {
+        if let Some(reality) = &client.reality {
             #[cfg(windows)]
             if ctx.snapshot.cfg.optimisation == Optimisation::Client {
                 vless::reality::tune_send_buffer(
@@ -164,8 +171,8 @@ impl Outbound {
             Ok(Box::new(
                 vless::reality::connect(
                     stream,
-                    &self.reality()?,
-                    &user,
+                    reality,
+                    &client.user,
                     command,
                     &dst.host,
                     dst.port,
@@ -174,7 +181,7 @@ impl Outbound {
             ))
         } else {
             Ok(Box::new(
-                vless::client(stream, &user, command, &dst.host, dst.port).await?,
+                vless::client(stream, &client.user, command, &dst.host, dst.port).await?,
             ))
         }
     }
@@ -325,6 +332,7 @@ pub struct ConnectionInfo {
 }
 struct Active {
     info: ConnectionInfo,
+    hijacked_dns: bool,
     bytes: Arc<Counters>,
     selectors: Vec<String>,
     cancel: CancellationToken,
@@ -373,7 +381,7 @@ impl Live {
         let dns_context_changed = reload || mode != self.mode || *self.choices != choices;
         for flow in self.connections.values() {
             if close_all
-                || (dns_context_changed && flow.info.outbound == "hijack-dns")
+                || (dns_context_changed && flow.hijacked_dns)
                 || interrupted.iter().any(|tag| flow.selectors.contains(tag))
             {
                 flow.cancel.cancel();
@@ -586,28 +594,38 @@ impl Shared {
                 let outbound = &snap.cfg.outbounds[snap.cfg.indices[&tag]];
                 let worker = async {
                     loop {
-                        let ctx = owner.live.lock().unwrap().context();
+                        let (ctx, changed) = {
+                            let live = owner.live.lock().unwrap();
+                            (live.context(), live.network_changed.clone())
+                        };
                         if !Arc::ptr_eq(&ctx.snapshot, &snap) {
                             break;
                         }
-                        let result = group.measure(&ctx, outbound).await;
+                        // A mode or selector change can invalidate even the very
+                        // first measurement. Retry before entering the idle wait.
+                        let result = tokio::select! {
+                            biased;
+                            _ = changed.cancelled() => continue,
+                            result = group.measure(&ctx, outbound) => result,
+                        };
                         {
                             let mut live = owner.live.lock().unwrap();
                             if !Arc::ptr_eq(&live.snapshot, &snap) {
                                 break;
                             }
-                            if ctx.epoch == live.epoch {
-                                let (tcp, udp) = group.update(&snap, outbound, result);
-                                if tcp || udp {
-                                    live.advance_network();
-                                    if outbound.interrupt_exist_connections {
-                                        for active in live.connections.values().filter(|a| {
-                                            a.selectors.contains(&tag)
-                                                && ((tcp && a.info.network == "tcp")
-                                                    || (udp && a.info.network == "udp"))
-                                        }) {
-                                            active.cancel.cancel();
-                                        }
+                            if changed.is_cancelled() {
+                                continue;
+                            }
+                            let (tcp, udp) = group.update(&snap, outbound, result);
+                            if tcp || udp {
+                                live.advance_network();
+                                if outbound.interrupt_exist_connections {
+                                    for active in live.connections.values().filter(|a| {
+                                        a.selectors.contains(&tag)
+                                            && ((tcp && a.info.network == "tcp")
+                                                || (udp && a.info.network == "udp"))
+                                    }) {
+                                        active.cancel.cancel();
                                     }
                                 }
                             }
@@ -657,49 +675,76 @@ impl Shared {
         source: &mut dyn crate::sniff::Source,
     ) -> io::Result<Flow> {
         let mut process = None;
+        let dst_ip = dst.host.parse::<std::net::IpAddr>().ok();
         loop {
             let ctx = self.live.lock().unwrap().context();
-            let mut target = dst.clone();
-            if let (Ok(ip), Some(resolver)) = (dst.host.parse(), &ctx.snapshot.resolver)
+            let (target, target_ip) = if let (Some(ip), Some(resolver)) =
+                (dst_ip, &ctx.snapshot.resolver)
                 && let Some(host) = resolver.reverse(ip).await?
             {
-                target.host = host;
-            }
+                let ip = host.parse().ok();
+                (
+                    Target {
+                        host,
+                        port: dst.port,
+                    },
+                    ip,
+                )
+            } else {
+                (dst.clone(), dst_ip)
+            };
             let cfg = &ctx.snapshot.cfg;
             let mut tag = Some(forced.unwrap_or(&cfg.route.default));
             let mut addresses = vec![];
-            let mut found = crate::sniff::Found::default();
-            let set_view = ctx.snapshot.sets.view();
             let hijack = forced.is_none()
                 && dst.port == 53
                 && cfg.inbounds.iter().any(|e| {
                     e.tag == inbound
                         && e.dns_mode == "hijack"
                         && (e.hijack_by_port
-                            || dst.host.parse().is_ok_and(|ip| e.dns_address.contains(&ip)))
+                            || dst_ip.is_some_and(|ip| e.dns_address.contains(&ip)))
                 });
             if hijack {
                 tag = None;
-            } else if forced.is_none() {
-                for rule in &cfg.route.rules {
-                    if rule.predicate.needs_process() && process.is_none() {
-                        process = Some(match peer {
-                            Some(peer) => ctx.snapshot.owners.name(peer).await,
-                            None => None,
-                        });
+            } else if forced.is_none() && !cfg.route.rules.is_empty() {
+                let set_view = ctx.snapshot.sets.view();
+                let mut found = crate::sniff::Found::default();
+                let domain = target_ip.is_none().then(|| {
+                    let host = target.host.trim_end_matches('.');
+                    if host.bytes().any(|c| c.is_ascii_uppercase()) {
+                        std::borrow::Cow::Owned(host.to_ascii_lowercase())
+                    } else {
+                        std::borrow::Cow::Borrowed(host)
                     }
+                });
+                for rule in &cfg.route.rules {
                     let facts = crate::route::Facts {
                         inbound,
-                        host: &target.host,
+                        domain: found.domain.as_deref().or(domain.as_deref()),
                         port: target.port,
                         network,
                         mode: ctx.mode,
-                        resolved: &addresses,
-                        found: &found,
-                        process: process.as_ref().and_then(|v| v.as_deref()),
+                        addresses: if target_ip.is_some() {
+                            target_ip.as_slice()
+                        } else {
+                            &addresses
+                        },
+                        protocol: found.protocol,
                         sets: &set_view,
                     };
-                    if !rule.predicate.matches(&facts) {
+                    let matched = match rule.predicate.matches(&facts, process.as_ref()) {
+                        Some(result) => result,
+                        None => {
+                            process = Some(match peer {
+                                Some(peer) => ctx.snapshot.owners.name(peer).await,
+                                None => None,
+                            });
+                            rule.predicate
+                                .matches(&facts, process.as_ref())
+                                .expect("owner lookup completed")
+                        }
+                    };
+                    if !matched {
                         continue;
                     }
                     match rule.action.as_str() {
@@ -718,7 +763,7 @@ impl Shared {
                                 "route rejected",
                             ));
                         }
-                        "resolve" if target.host.parse::<std::net::IpAddr>().is_err() => {
+                        "resolve" if target_ip.is_none() => {
                             let server = (!rule.server.is_empty()).then_some(rule.server.as_str());
                             let strategy =
                                 (!rule.strategy.is_empty()).then_some(rule.strategy.as_str());
@@ -779,6 +824,7 @@ impl Shared {
                 id,
                 Active {
                     info,
+                    hijacked_dns: index.is_none(),
                     bytes: bytes.clone(),
                     selectors,
                     cancel: cancel.clone(),
@@ -829,6 +875,21 @@ impl Flow {
         self.traffic().received(n);
         self.bytes.received(n);
     }
+    pub async fn direct_ips(
+        &self,
+        out: &Outbound,
+    ) -> io::Result<std::borrow::Cow<'_, [std::net::IpAddr]>> {
+        if self.addresses.is_empty() {
+            Ok(std::borrow::Cow::Owned(
+                self.context
+                    .direct_ips(Some(out), &self.target.host)
+                    .await?,
+            ))
+        } else {
+            Ok(std::borrow::Cow::Borrowed(&self.addresses))
+        }
+    }
+
     pub async fn open_tcp(&self) -> io::Result<Stream> {
         self.open_tcp_with_direct_setup(|_| Ok(())).await
     }
@@ -837,9 +898,7 @@ impl Flow {
         &self,
         setup: impl FnOnce(&TcpStream) -> io::Result<()>,
     ) -> io::Result<Stream> {
-        // A later rejection cannot be used to retry an address after the
-        // application has started sending data. Keep failover synchronous.
-        self.dial_tcp(self.addresses.len() <= 1, setup).await
+        self.dial_tcp(true, setup).await
     }
 
     async fn dial_tcp(
@@ -859,34 +918,23 @@ impl Flow {
         };
         let dial = async {
             if out.kind == "direct" {
-                let peers = if self.addresses.is_empty() {
-                    self.context.direct_ips(Some(out), &dst.host).await?
-                } else {
-                    self.addresses.clone()
-                };
+                let peers = self.direct_ips(out).await?;
                 let addrs: Vec<_> = peers
-                    .into_iter()
-                    .map(|ip| SocketAddr::new(ip, dst.port))
+                    .iter()
+                    .map(|&ip| SocketAddr::new(ip, dst.port))
                     .collect();
                 let tcp = self.snapshot.egress.tcp(&addrs, out.tcp_options).await?;
                 setup(&tcp)?;
                 return Ok(Box::new(tcp) as Stream);
             }
-            let proxy = async |target: &Target| {
-                crate::resolve::dial_proxy_with(&self.context, out, target, allow_fast_open).await
-            };
-            if self.addresses.is_empty() {
-                return proxy(dst).await;
-            }
-            let mut last = invalid("no reachable destination address");
-            for ip in &self.addresses {
-                let concrete = Target::new(&ip.to_string(), dst.port)?;
-                match proxy(&concrete).await {
-                    Ok(stream) => return Ok(stream),
-                    Err(e) => last = e,
-                }
-            }
-            Err(last)
+            crate::resolve::dial_proxy_resolved(
+                &self.context,
+                out,
+                dst,
+                &self.addresses,
+                allow_fast_open,
+            )
+            .await
         };
         tokio::select! { _=self.cancel.cancelled()=>Err(io::Error::other("connection cancelled")), r=timeout(DEADLINE.max(out.tcp_options.connect),dial)=>Ok(Box::new(Meter{stream:r??,totals:self.traffic().clone(),session:self.bytes.clone()}) as Stream) }
     }

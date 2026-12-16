@@ -66,40 +66,36 @@ fn read_plan(
         return Err("no JSON configuration files".into());
     }
     paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
-    let mut remaining = MAX_CONFIG_BYTES;
-    let mut value = Value::Object(serde_json::Map::new());
-    #[cfg(feature = "cli-api")]
-    let single = paths.len() == 1;
-    #[cfg(feature = "cli-api")]
-    let mut digest = None;
-    for path in paths {
-        let contents = String::from_utf8(input::read_regular_file(&path, remaining)?)?;
-        remaining -= contents.len();
-        #[cfg(feature = "cli-api")]
-        if single {
-            digest = Some(Sha256::digest(contents.as_bytes()).into());
+    let text = if let [path] = paths.as_slice() {
+        String::from_utf8(input::read_regular_file(path, MAX_CONFIG_BYTES)?)?
+    } else {
+        let mut remaining = MAX_CONFIG_BYTES;
+        let mut value = Value::Object(serde_json::Map::new());
+        for path in paths {
+            let contents = String::from_utf8(input::read_regular_file(&path, remaining)?)?;
+            remaining -= contents.len();
+            let next = json::parse(&contents).map_err(|e| {
+                format!(
+                    "invalid JSON or duplicate member in {} at line {}, column {}",
+                    path.display(),
+                    e.line(),
+                    e.column()
+                )
+            })?;
+            merge(&mut value, next)?;
         }
-        let next = json::parse(&contents).map_err(|e| {
-            format!(
-                "invalid JSON or duplicate member in {} at line {}, column {}",
-                path.display(),
-                e.line(),
-                e.column()
-            )
-        })?;
-        merge(&mut value, next)?;
-    }
-    let encoded = serde_json::to_string(&value)?;
-    let config = Config::parse(&encoded)?;
+        serde_json::to_string(&value)?
+    };
+    let (config, value) = Config::parse_document(&text)?;
     #[cfg(not(feature = "cli-api"))]
-    if value["services"].get(0).is_some() {
+    if config.api_listener().is_some() {
         return Err("this executable was built without the cli-api feature".into());
     }
     Ok(Document {
         config,
         json: value,
         #[cfg(feature = "cli-api")]
-        digest: digest.unwrap_or_else(|| Sha256::digest(encoded.as_bytes()).into()),
+        digest: Sha256::digest(text.as_bytes()).into(),
     })
 }
 
@@ -220,7 +216,7 @@ async fn run(
     #[cfg(feature = "cli-api")]
     let (engine, api) = {
         let source = (files.len() == 1 && directories.is_empty()).then(|| files[0].as_path());
-        let api = control_api::Prepared::bind(&document.json, source).await?;
+        let api = control_api::Prepared::bind(&cfg, &document.json, source).await?;
         let control = control_api::initial_control(&document.json);
         let engine = Arc::new(Engine::start_controlled(cfg, control).await?);
         let api = api.map(|api| api.start(engine.clone(), document.digest));
@@ -228,6 +224,7 @@ async fn run(
     };
     #[cfg(not(feature = "cli-api"))]
     let engine = Engine::start(cfg).await?;
+    drop(document.json);
     tracing::info!(listeners = engine.listeners().len(), "proxy ready");
     #[cfg(unix)]
     {
@@ -245,7 +242,7 @@ async fn run(
                         #[cfg(feature = "cli-api")]
                         let result = if let Some(api) = &api {
                             api.reload(next).await
-                        } else if next.json["services"].get(0).is_some() {
+                        } else if next.config.api_listener().is_some() {
                             Ok(mvpn_core::Apply::RestartRequired)
                         } else {
                             engine.apply(next.config).await
@@ -280,4 +277,35 @@ async fn run(
         api.stop().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_keeps_raw_single_file_digest_and_merges_directories_in_name_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.json");
+        let raw = "  { \"inbounds\": [{\"type\":\"socks\", \"tag\":\"b\"}] }\n";
+        std::fs::write(&path, raw).unwrap();
+        let single = read_plan(std::slice::from_ref(&path), &[]).unwrap();
+        assert_eq!(single.json["inbounds"][0]["tag"], "b");
+        #[cfg(feature = "cli-api")]
+        assert_eq!(single.digest[..], Sha256::digest(raw.as_bytes())[..]);
+        let another = dir.path().join("a.json");
+        std::fs::write(&another, r#"{"inbounds":[{"type":"http","tag":"a"}]}"#).unwrap();
+        let directory = &[dir.path().to_owned()];
+        let merged = read_plan(&[], directory).unwrap();
+        assert_eq!(merged.json["inbounds"][0]["tag"], "a");
+        assert_eq!(merged.json["inbounds"][1]["tag"], "b");
+        #[cfg(feature = "cli-api")]
+        assert_eq!(
+            merged.digest[..],
+            Sha256::digest(serde_json::to_vec(&merged.json).unwrap())[..]
+        );
+        std::fs::write(&path, r#"{"route":{"rules":[],"\u0072ules":[]}}"#).unwrap();
+        assert!(read_plan(&[path], &[]).is_err());
+        assert!(read_plan(&[], directory).is_err());
+    }
 }

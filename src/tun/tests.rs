@@ -23,6 +23,31 @@ fn endpoints(v6: bool) -> (SocketAddr, SocketAddr) {
     }
 }
 
+fn udp_packet(src: SocketAddr, dst: SocketAddr, data: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    ip::write_udp_packet(&mut bytes, src, dst, data)?;
+    Some(bytes)
+}
+
+#[test]
+fn reused_udp_output_has_no_trailing_data_or_headers_from_previous_packets() {
+    let mut buf = Vec::new();
+    for (v6, len) in [(true, 65527), (false, 0), (true, 160), (false, 1152)] {
+        let (s, d) = endpoints(v6);
+        let payload = vec![len as u8; len];
+        let before = buf.as_ptr();
+        ip::write_udp_packet(&mut buf, s, d, &payload).unwrap();
+        if len < 65527 {
+            assert_eq!(buf.as_ptr(), before);
+        }
+        let ip = Ip::parse(&buf, false).unwrap();
+        assert_eq!(ip.ports(&buf), Some((s, d)));
+        assert_eq!(ip.header, if v6 { 40 } else { 20 });
+        assert!(ip.udp_valid(&buf));
+        assert_eq!(&buf[ip.header + 8..], payload);
+    }
+}
+
 fn ingest(r: &mut Reassembly, wire: &[u8], now: Instant) -> Option<Vec<u8>> {
     r.push(wire, Ip::parse(wire, false)?, now)
 }
@@ -33,10 +58,10 @@ fn reverse_order_reassembly_at_ip_limits_and_empty_udp() {
         let (s, d) = endpoints(v6);
         for size in [0, 30_123, if v6 { 65527 } else { 65507 }] {
             let payload = vec![42; size];
-            let packet = ip::udp_packet(s, d, &payload).unwrap();
+            let packet = udp_packet(s, d, &payload).unwrap();
             let meta = Ip::parse(&packet, false).unwrap();
             assert!(meta.udp_valid(&packet));
-            assert!(ip::udp_packet(s, d, &vec![0; if v6 { 65528 } else { 65508 }]).is_none());
+            assert!(udp_packet(s, d, &vec![0; if v6 { 65528 } else { 65508 }]).is_none());
             if size == 0 {
                 continue;
             }
@@ -61,7 +86,7 @@ fn reverse_order_reassembly_at_ip_limits_and_empty_udp() {
 #[test]
 fn overlaps_poison_one_id_atomic_packets_bypass_that_state() {
     let (s, d) = endpoints(true);
-    let whole = ip::udp_packet(s, d, &[9; 5000]).unwrap();
+    let whole = udp_packet(s, d, &[9; 5000]).unwrap();
     let fragments = fragments::split(&whole, 1280, 0x1234).unwrap();
     let now = Instant::now();
     let mut r = Reassembly::default();
@@ -72,7 +97,7 @@ fn overlaps_poison_one_id_atomic_packets_bypass_that_state() {
     for frag in &fragments {
         assert!(ingest(&mut r, frag, now).is_none());
     }
-    let short = ip::udp_packet(s, d, &[2]).unwrap();
+    let short = udp_packet(s, d, &[2]).unwrap();
     let mut atomic = short[..40].to_vec();
     atomic[6] = 44;
     atomic.extend_from_slice(&[17, 0, 0, 0, 0, 0, 0x12, 0x34]);
@@ -93,7 +118,7 @@ fn overlaps_poison_one_id_atomic_packets_bypass_that_state() {
 #[test]
 fn bounded_queues_expire_from_first_fragment_without_refresh() {
     let (s, d) = endpoints(false);
-    let pkt = ip::udp_packet(s, d, &[1; 3000]).unwrap();
+    let pkt = udp_packet(s, d, &[1; 3000]).unwrap();
     let now = Instant::now();
     let mut r = Reassembly::default();
     for id in 0..80 {
@@ -119,7 +144,7 @@ fn bounded_queues_expire_from_first_fragment_without_refresh() {
 fn validates_copied_v4_options_and_v6_extension_chain() {
     for v6 in [false, true] {
         let (s, d) = endpoints(v6);
-        let mut b = ip::udp_packet(s, d, &[3; 4000]).unwrap();
+        let mut b = udp_packet(s, d, &[3; 4000]).unwrap();
         if v6 {
             b.splice(40..40, [17, 0, 1, 4, 0, 0, 0, 0]);
             b[6] = 0;
@@ -165,12 +190,14 @@ fn ptb(src: IpAddr, dst: IpAddr, mtu: u32, quote: &[u8]) -> Vec<u8> {
 #[test]
 fn udp_ptb_admits_only_recent_matching_wire_quote_and_valid_mtu() {
     let (s, d) = endpoints(true);
-    let data = ip::udp_packet(s, d, &[4; 5000]).unwrap();
-    let meta = Ip::parse(&data, false).unwrap();
+    let data = udp_packet(s, d, &[4; 5000]).unwrap();
     let p = Mutex::new(UdpPaths::default());
     let now = Instant::now();
     let mut c = Controls::new(&["fd00::1/126".parse().unwrap()]);
-    assert_eq!(p.lock().unwrap().sending(meta, &data, 1500, 77, now), 1500);
+    assert_eq!(
+        p.lock().unwrap().sending((s, d), &data, 1500, 77, now),
+        1500
+    );
     let frames = fragments::split(&data, 1500, 77).unwrap();
     let notify = |ctl: &mut Controls, q: &[u8], mtu: u32, t: Instant| {
         let b = ptb("fd00::99".parse().unwrap(), s.ip(), mtu, q);
@@ -180,13 +207,19 @@ fn udp_ptb_admits_only_recent_matching_wire_quote_and_valid_mtu() {
     let mut wrong = frames[0][..56].to_vec();
     wrong[47] ^= 0xff;
     notify(&mut c, &wrong, 1280, now);
-    assert_eq!(p.lock().unwrap().sending(meta, &data, 1500, 78, now), 1500);
+    assert_eq!(
+        p.lock().unwrap().sending((s, d), &data, 1500, 78, now),
+        1500
+    );
     notify(&mut c, &frames[0][..56], 1280, now);
-    assert_eq!(p.lock().unwrap().sending(meta, &data, 1500, 79, now), 1280);
+    assert_eq!(
+        p.lock().unwrap().sending((s, d), &data, 1500, 79, now),
+        1280
+    );
     let stale = now + Duration::from_secs(601);
     notify(&mut c, &frames[0][..56], 1280, stale);
     assert_eq!(
-        p.lock().unwrap().sending(meta, &data, 1500, 80, stale),
+        p.lock().unwrap().sending((s, d), &data, 1500, 80, stale),
         1500
     );
 }

@@ -28,12 +28,21 @@ struct Sent {
 impl UdpPaths {
     /// Record what actually went towards the application. Plain transport sockets
     /// and other clients cannot change this path's estimate by sending an ICMP quote.
-    pub fn sending(&mut self, ip: Ip, b: &[u8], link: usize, id: u32, now: Instant) -> usize {
-        let Some(key) = ip.ports(b) else {
-            return link;
-        };
-        if !self.paths.contains_key(&key)
-            && self.paths.len() >= MAX_PATHS
+    pub fn sending(
+        &mut self,
+        key: (SocketAddr, SocketAddr),
+        b: &[u8],
+        link: usize,
+        id: u32,
+        now: Instant,
+    ) -> usize {
+        // Only called for locally constructed UDP packets without IP options.
+        // The builder already knows both endpoints and the exact header size.
+        let v4 = key.0.is_ipv4();
+        let header = if v4 { 20 } else { 40 };
+        let prefix: [u8; 8] = b[header..header + 8].try_into().unwrap();
+        if self.paths.len() >= MAX_PATHS
+            && !self.paths.contains_key(&key)
             && let Some(old) = self
                 .paths
                 .iter()
@@ -55,8 +64,8 @@ impl UdpPaths {
             path.learned = None;
         }
         let mtu = path.learned.map_or(link, |(mtu, _)| mtu.min(link));
-        let h = ip.header + if ip.src.is_ipv6() { 8 } else { 0 };
-        let frag = (b.len() > mtu).then_some(if ip.src.is_ipv4() { id & 0xffff } else { id });
+        let h = header + if v4 { 0 } else { 8 };
+        let frag = (b.len() > mtu).then_some(if v4 { id & 0xffff } else { id });
         let wire_len = if frag.is_some() {
             h + (mtu - h) / 8 * 8
         } else {
@@ -67,7 +76,7 @@ impl UdpPaths {
         }
         path.recent.push_back(Sent {
             when: now,
-            prefix: b[ip.header..ip.header + 8].try_into().unwrap(),
+            prefix,
             wire_len,
             frag,
         });

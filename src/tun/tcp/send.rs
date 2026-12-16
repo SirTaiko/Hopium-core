@@ -75,6 +75,8 @@ pub(super) struct Plan {
     pub offset: usize,
     pub n: usize,
     pub flags: u8,
+    /// Only a new transmission counts as local progress for the idle timer.
+    pub progress: bool,
 }
 impl Send {
     pub fn new(next: u32, ack: &Segment<'_>, scale: u8, mss: usize) -> Self {
@@ -301,6 +303,7 @@ impl Send {
                 offset: 0,
                 n: 0,
                 flags: ACK,
+                progress: false,
             });
         }
         let mut flags = ACK;
@@ -327,6 +330,7 @@ impl Send {
             offset,
             n,
             flags,
+            progress: sending && !probe,
         })
     }
 }

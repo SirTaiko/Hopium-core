@@ -246,7 +246,12 @@ pub(super) fn base_packet(src: IpAddr, dst: IpAddr, proto: u8, body: &[u8]) -> V
     b
 }
 
-pub(super) fn udp_packet(src: SocketAddr, dst: SocketAddr, data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn write_udp_packet(
+    bytes: &mut Vec<u8>,
+    src: SocketAddr,
+    dst: SocketAddr,
+    data: &[u8],
+) -> Option<()> {
     use etherparse::PacketBuilder;
     let builder = match (src, dst) {
         (SocketAddr::V4(s), SocketAddr::V4(d)) if data.len() <= 65_507 => {
@@ -258,9 +263,9 @@ pub(super) fn udp_packet(src: SocketAddr, dst: SocketAddr, data: &[u8]) -> Optio
         _ => return None,
     }
     .udp(src.port(), dst.port());
-    let mut bytes = Vec::with_capacity(builder.size(data.len()));
-    builder.write(&mut bytes, data).ok()?;
-    Some(bytes)
+    bytes.clear();
+    bytes.reserve(builder.size(data.len()));
+    builder.write(bytes, data).ok()
 }
 
 // A source route or mobile home-address option can replace an address in the TCP

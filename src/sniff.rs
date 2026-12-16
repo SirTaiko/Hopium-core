@@ -1,7 +1,7 @@
 //! Bounded, non-destructive inspection. Protocol detection is only requested
 //! when evaluation actually reaches a matching `sniff` action.
 mod quic;
-use crate::wire::valid_host;
+use crate::wire::valid_name;
 use bytes::{Buf, Bytes, BytesMut};
 use hickory_proto::op::{Message, MessageType, OpCode};
 use std::{
@@ -33,8 +33,8 @@ fn found(protocol: &'static str, domain: Option<&str>) -> Check {
     Check::Hit(Found {
         protocol,
         domain: domain
-            .filter(|s| valid_host(s) && s.parse::<std::net::IpAddr>().is_err())
-            .map(str::to_ascii_lowercase),
+            .filter(|s| valid_name(s) && s.parse::<std::net::IpAddr>().is_err())
+            .map(|s| s.trim_end_matches('.').to_ascii_lowercase()),
     })
 }
 pub fn duration(s: &str) -> Option<Duration> {
@@ -222,16 +222,14 @@ where
             if self.prefix.len() >= MAX {
                 return Ok(Found::default());
             }
-            let mut chunk = [0; 4096];
-            let cap = chunk.len().min(MAX - self.prefix.len());
-            match timeout_at(
-                deadline,
-                self.inner.as_mut().unwrap().read(&mut chunk[..cap]),
-            )
-            .await
-            {
+            let cap = 4096.min(MAX - self.prefix.len());
+            if self.prefix.len() == self.prefix.capacity() {
+                self.prefix.reserve(cap);
+            }
+            let reader = self.inner.as_mut().unwrap();
+            match timeout_at(deadline, reader.take(cap as u64).read_buf(&mut self.prefix)).await {
                 Ok(Ok(0)) | Err(_) => return Ok(Found::default()),
-                Ok(Ok(n)) => self.prefix.extend_from_slice(&chunk[..n]),
+                Ok(Ok(_)) => {}
                 Ok(Err(e)) => return Err(e),
             }
         }
@@ -266,8 +264,7 @@ impl Replay<tokio::net::TcpStream> {
         &mut self,
     ) -> (impl AsyncRead + Unpin + '_, tokio::net::tcp::WriteHalf<'_>) {
         let (input, output) = self.inner.split();
-        let prefix = io::Cursor::new(std::mem::take(&mut self.prefix));
-        (AsyncReadExt::chain(prefix, input), output)
+        (Replay::new(input, std::mem::take(&mut self.prefix)), output)
     }
 
     pub fn enable_nodelay(&self) -> io::Result<()> {
@@ -290,6 +287,9 @@ impl<T: AsyncRead + Unpin> AsyncRead for Replay<T> {
         let n = buf.remaining().min(self.prefix.len());
         buf.put_slice(&self.prefix[..n]);
         self.prefix.advance(n);
+        if self.prefix.is_empty() {
+            self.prefix = BytesMut::new();
+        }
         Poll::Ready(Ok(()))
     }
 }
@@ -308,28 +308,26 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Replay<T> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
-/// The capture accompanies the exact datagram through sniff lookahead and replay.
-pub(crate) struct IpQuote {
-    #[cfg(feature = "tun")]
-    pub bytes: Bytes,
-    #[cfg(feature = "tun")]
-    pub can_fragment: bool,
-}
-#[cfg(feature = "tun")]
+/// Keep the original datagram together with its payload offset during
+/// inspection. Proxy packets have no IP header, TUN packets retain theirs.
 pub(crate) struct Captured {
     pub packet: Bytes,
     pub offset: usize,
+    #[cfg(feature = "tun")]
     pub can_fragment: bool,
 }
-#[cfg(feature = "tun")]
 impl Captured {
-    fn record(self) -> (Bytes, Option<IpQuote>) {
+    pub fn payload(&self) -> &[u8] {
+        &self.packet[self.offset..]
+    }
+
+    #[cfg(feature = "tun")]
+    pub fn quote(&self) -> Option<&[u8]> {
+        if self.offset == 0 {
+            return None;
+        }
         let limit = if self.packet[0] >> 4 == 4 { 548 } else { 1232 };
-        let quote = IpQuote {
-            bytes: self.packet.slice(..self.packet.len().min(limit)),
-            can_fragment: self.can_fragment,
-        };
-        (self.packet.slice(self.offset..), Some(quote))
+        Some(&self.packet[..self.packet.len().min(limit)])
     }
 }
 enum UdpInput {
@@ -338,25 +336,28 @@ enum UdpInput {
     Tun(mpsc::Receiver<Captured>),
 }
 impl UdpInput {
-    async fn receive(&mut self) -> Option<(Bytes, Option<IpQuote>)> {
+    async fn receive(&mut self) -> Option<Captured> {
         match self {
-            Self::Proxy(rx) => rx.recv().await.map(|p| (p, None)),
+            Self::Proxy(rx) => rx.recv().await.map(|packet| Captured {
+                packet,
+                offset: 0,
+                #[cfg(feature = "tun")]
+                can_fragment: false,
+            }),
             #[cfg(feature = "tun")]
-            Self::Tun(rx) => rx.recv().await.map(Captured::record),
+            Self::Tun(rx) => rx.recv().await,
         }
     }
 }
 
 pub(crate) struct UdpPackets {
-    prefix: VecDeque<Bytes>,
-    quotes: VecDeque<IpQuote>,
+    prefix: VecDeque<Captured>,
     rx: UdpInput,
 }
 impl UdpPackets {
     pub fn new(rx: mpsc::Receiver<Bytes>) -> Self {
         Self {
             prefix: VecDeque::new(),
-            quotes: VecDeque::new(),
             rx: UdpInput::Proxy(rx),
         }
     }
@@ -364,28 +365,19 @@ impl UdpPackets {
     pub fn tun(rx: mpsc::Receiver<Captured>) -> Self {
         Self {
             prefix: VecDeque::new(),
-            quotes: VecDeque::new(),
             rx: UdpInput::Tun(rx),
         }
     }
-    pub async fn recv_record(&mut self) -> Option<(Bytes, Option<IpQuote>)> {
-        if let Some(p) = self.prefix.pop_front() {
-            Some((p, self.quotes.pop_front()))
+    pub async fn recv_record(&mut self) -> Option<Captured> {
+        if let Some(packet) = self.prefix.pop_front() {
+            Some(packet)
         } else {
             self.rx.receive().await
         }
     }
-    /// The common proxy path does not need a separate ICMP quote.
     pub async fn recv_frame(&mut self) -> Option<(Bytes, usize)> {
-        if let Some(packet) = self.prefix.pop_front() {
-            self.quotes.pop_front();
-            return Some((packet, 0));
-        }
-        match &mut self.rx {
-            UdpInput::Proxy(rx) => rx.recv().await.map(|p| (p, 0)),
-            #[cfg(feature = "tun")]
-            UdpInput::Tun(rx) => rx.recv().await.map(|c| (c.packet, c.offset)),
-        }
+        let captured = self.recv_record().await?;
+        Some((captured.packet, captured.offset))
     }
     pub async fn recv(&mut self) -> Option<Bytes> {
         let (mut packet, offset) = self.recv_frame().await?;
@@ -403,7 +395,7 @@ impl Source for UdpPackets {
         loop {
             if let Some(first) = self.prefix.front() {
                 match choose(names, |n| match n {
-                    "dns" => match dns(first) {
+                    "dns" => match dns(first.payload()) {
                         Check::More => Check::Miss,
                         c => c,
                     },
@@ -415,16 +407,13 @@ impl Source for UdpPackets {
                     Check::More => {}
                 }
             }
-            if self.prefix.len() >= 8 || self.prefix.iter().map(Bytes::len).sum::<usize>() >= MAX {
+            if self.prefix.len() >= 8
+                || self.prefix.iter().map(|p| p.payload().len()).sum::<usize>() >= MAX
+            {
                 break;
             }
             match timeout_at(deadline, self.rx.receive()).await {
-                Ok(Some((packet, quote))) => {
-                    self.prefix.push_back(packet);
-                    if let Some(quote) = quote {
-                        self.quotes.push_back(quote);
-                    }
-                }
+                Ok(Some(packet)) => self.prefix.push_back(packet),
                 _ => break,
             }
         }
@@ -445,6 +434,29 @@ mod capture_tests {
             can_fragment: !v6,
         }
     }
+    #[tokio::test]
+    async fn sniffed_udp_keeps_the_original_prefix_for_in_place_encapsulation() {
+        let (tx, rx) = mpsc::channel(1);
+        let mut packets = UdpPackets::tun(rx);
+        for v6 in [false, true] {
+            let frame = frame(v6, 0x7b, 1152);
+            let ptr = frame.packet.as_ptr();
+            let offset = frame.offset;
+            tx.send(frame).await.unwrap();
+            for name in ["dns", "quic"] {
+                packets
+                    .sniff(&[name.into()], Duration::from_secs(1))
+                    .await
+                    .unwrap();
+            }
+            let (replayed, start) = packets.recv_frame().await.unwrap();
+            assert_eq!(start, offset);
+            assert_eq!(replayed.as_ptr(), ptr);
+            assert!(replayed.is_unique());
+            assert_eq!(&replayed[start..], [0x7b; 1152]);
+        }
+    }
+
     #[tokio::test]
     async fn relay_owns_the_original_frame_without_a_quote_clone() {
         let (tx, rx) = mpsc::channel(1);
@@ -476,12 +488,13 @@ mod capture_tests {
         let data = relay.recv().await.unwrap();
         assert_eq!(&data[..], [0; 3]);
         for (limit, id) in [(1232, 7), (548, 19)] {
-            let (msg, quote) = relay.recv_record().await.unwrap();
-            let quote = quote.unwrap();
-            assert_eq!(quote.bytes.len(), limit);
-            assert_eq!(quote.bytes[1], id);
-            assert_eq!(quote.can_fragment, id == 19);
-            assert_eq!(&msg[..], vec![id; 1500]);
+            let record = relay.recv_record().await.unwrap();
+            let quote = record.quote().unwrap();
+            assert_eq!(quote.len(), limit);
+            assert_eq!(quote[1], id);
+            assert_eq!(record.can_fragment, id == 19);
+            assert_eq!(record.payload(), vec![id; 1500]);
+            assert!(record.packet.is_unique());
         }
     }
 }

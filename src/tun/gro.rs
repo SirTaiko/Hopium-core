@@ -86,6 +86,9 @@ fn prepare(packet: &mut [u8], mut hdr: VirtioNetHdr) -> Option<Received> {
         return Some(frame);
     }
     let ip = ip::Ip::parse(packet, false)?;
+    // Offload completion only modifies the transport checksum. Reuse
+    // this validated IP header until the packet is reassembled or replaced.
+    frame.parsed = Some(ip);
     let start = ip.header;
     if ip
         .fragment
@@ -205,12 +208,9 @@ async fn write_frame(
     Ok(())
 }
 
-// Build an aggregate directly from one contiguous range of the TCP send
-// queue. The receiver segments it using the negotiated MSS and checksum seed.
-pub(super) async fn send_tcp(device: &AsyncDevice, packet: &mut [u8], mss: u16) -> io::Result<()> {
-    let v4 = packet[0] >> 4 == 4;
+fn tcp_gso(v4: bool, mss: u16) -> TcpGso {
     let start = if v4 { 20 } else { 40 };
-    let frame = TcpGso(VirtioNetHdr {
+    TcpGso(VirtioNetHdr {
         flags: VIRTIO_NET_HDR_F_NEEDS_CSUM,
         gso_type: if v4 {
             VIRTIO_NET_HDR_GSO_TCPV4
@@ -221,8 +221,46 @@ pub(super) async fn send_tcp(device: &AsyncDevice, packet: &mut [u8], mss: u16) 
         gso_size: mss,
         csum_start: start,
         csum_offset: 16,
-    });
-    frame.send(device, packet).await
+    })
+}
+
+pub(super) async fn send_tcp(device: &AsyncDevice, packet: &mut [u8], mss: u16) -> io::Result<()> {
+    tcp_gso(packet[0] >> 4 == 4, mss).send(device, packet).await
+}
+
+// Only installed for a TUN with negotiated virtio headers. The ring is
+// borrowed for a single non-blocking writev, never across an await.
+impl super::tcp::SegmentWriter for AsyncDevice {
+    fn try_write(&self, header: &[u8], left: &[u8], right: &[u8]) -> io::Result<()> {
+        try_segment(self, &HEADER, header, left, right)
+    }
+
+    fn try_write_gso(&self, header: &[u8], left: &[u8], right: &[u8], mss: u16) -> io::Result<()> {
+        let mut hdr = HEADER;
+        tcp_gso(header[0] >> 4 == 4, mss).0.encode(&mut hdr)?;
+        try_segment(self, &hdr, header, left, right)
+    }
+}
+
+fn try_segment(
+    device: &AsyncDevice,
+    virtio: &[u8],
+    header: &[u8],
+    left: &[u8],
+    right: &[u8],
+) -> io::Result<()> {
+    let bufs = [
+        IoSlice::new(virtio),
+        IoSlice::new(header),
+        IoSlice::new(left),
+        IoSlice::new(right),
+    ];
+    let count = if right.is_empty() { 3 } else { 4 };
+    let n = device.try_send_vectored(&bufs[..count])?;
+    if n != virtio.len() + header.len() + left.len() + right.len() {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

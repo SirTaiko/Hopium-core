@@ -178,9 +178,8 @@ impl Egress {
         let socket = tokio::net::UdpSocket::from_std(self.udp(destination)?)?;
         socket.connect(destination).await?;
         socket.send(request).await?;
-        let mut reply = vec![0; 65535];
-        let n = socket.recv(&mut reply).await?;
-        reply.truncate(n);
+        let mut reply = Vec::with_capacity(u16::MAX as usize);
+        socket.recv_buf(&mut reply).await?;
         Ok(reply)
     }
     pub async fn physical_dns(

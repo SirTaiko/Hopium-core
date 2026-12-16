@@ -97,16 +97,12 @@ async fn handle(
         .authority()
         .ok_or(StatusCode::BAD_REQUEST)?
         .clone();
-    if authority.as_str().contains('@') {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let port = if tunnel {
-        authority.port_u16().ok_or(StatusCode::BAD_REQUEST)?
+    let dst = if tunnel {
+        Target::from_authority(&authority)
     } else {
-        authority.port_u16().unwrap_or(80)
-    };
-    let dst = Target::new(authority.host().trim_matches(['[', ']']), port)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+        Target::from_http_uri(req.uri())
+    }
+    .map_err(|_| StatusCode::BAD_REQUEST)?;
     if tunnel {
         let upgrade = hyper::upgrade::on(&mut req);
         let (ready, opened) = tokio::sync::oneshot::channel();
@@ -147,11 +143,8 @@ async fn handle(
     }
     let mut source = crate::sniff::Found {
         protocol: "http",
-        domain: dst
-            .host
-            .parse::<std::net::IpAddr>()
-            .is_err()
-            .then(|| dst.host.clone()),
+        // A forward request already uses its absolute URI as the target.
+        domain: None,
     };
     let flow = shared
         .flow_with(&inbound.tag, &dst, "tcp", None, Some(peer), &mut source)

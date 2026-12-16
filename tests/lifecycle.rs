@@ -3,7 +3,7 @@ use serde_json::json;
 use std::{io, net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
     time::timeout,
 };
 
@@ -53,6 +53,71 @@ async fn roundtrip(c: &mut TcpStream) {
     let mut reply = [0; 5];
     c.read_exact(&mut reply).await.unwrap();
     assert_eq!(&reply, b"hello");
+}
+
+#[tokio::test]
+async fn control_preserves_normal_connections_named_like_the_dns_action() {
+    let cfg = Config::parse(
+        r#"{"inbounds":[{"type":"socks"}],"outbounds":[{"type":"direct","tag":"hijack-dns"}]}"#,
+    )
+    .unwrap();
+    timeout(Duration::from_secs(5), async {
+        let engine = Engine::start(cfg.clone()).await.unwrap();
+        let mut client = connect(engine.listeners()[0].1, echo().await)
+            .await
+            .unwrap();
+        roundtrip(&mut client).await;
+        engine.set_mode(Mode::Direct);
+        roundtrip(&mut client).await;
+        assert_eq!(engine.apply(cfg).await.unwrap(), Apply::Applied(2));
+        roundtrip(&mut client).await;
+        engine.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn socks_udp_forwards_a_ready_burst_on_a_single_worker() -> io::Result<()> {
+    let engine = Engine::start(cfg(false, false)).await?;
+    let mut control = TcpStream::connect(engine.listeners()[0].1).await?;
+    control
+        .write_all(&[5, 1, 0, 5, 3, 0, 1, 0, 0, 0, 0, 0, 0])
+        .await?;
+    let mut answer = [0; 12];
+    control.read_exact(&mut answer).await?;
+    assert_eq!(&answer[..10], &[5, 0, 5, 0, 0, 1, 127, 0, 0, 1]);
+    let port = u16::from_be_bytes([answer[10], answer[11]]);
+    let origin = UdpSocket::bind("127.0.0.1:0").await?;
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    socket.connect(("127.0.0.1", port)).await?;
+    let mut header = vec![0, 0, 0, 1, 127, 0, 0, 1];
+    header.extend_from_slice(&origin.local_addr()?.port().to_be_bytes());
+    // Queue the complete burst before giving the relay a turn.
+    let mut buf = [0; 1500];
+    for (count, size) in [(16, 1152), (48, 160), (1, 0)] {
+        for id in 0..count {
+            let mut datagram = header.clone();
+            datagram.resize(header.len() + size, id);
+            socket.send(&datagram).await?;
+        }
+        for id in 0..count {
+            let (n, src) = timeout(Duration::from_secs(2), origin.recv_from(&mut buf))
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("only {id}/{count} datagrams of {size} bytes arrived")
+                })?;
+            assert_eq!(&buf[..n], vec![id; size]);
+            origin.send_to(&buf[..n], src).await?;
+        }
+        for id in 0..count {
+            let n = timeout(Duration::from_secs(2), socket.recv(&mut buf)).await??;
+            assert_eq!(&buf[..header.len()], header);
+            assert_eq!(&buf[header.len()..n], vec![id; size]);
+        }
+    }
+    engine.shutdown().await;
+    Ok(())
 }
 #[tokio::test]
 async fn reload_selector_preserve_interrupt_and_stale_revisions() {
@@ -160,6 +225,41 @@ async fn failed_start_releases_earlier_listeners() {
     assert!(Engine::start(cfg).await.is_err());
     TcpListener::bind(addr).await.unwrap();
 }
+#[tokio::test]
+async fn urltest_retries_a_probe_invalidated_mid_request() -> io::Result<()> {
+    let web = TcpListener::bind("127.0.0.1:0").await?;
+    let cfg = Config::parse(
+        &json!({"outbounds":[
+            {"type":"urltest","tag":"auto","outbounds":["direct"],
+             "url":format!("http://{}/health", web.local_addr()?), "interval":"1m"},
+            {"type":"direct","tag":"direct"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let engine = Engine::start(cfg).await?;
+    let (mut first, _) = timeout(Duration::from_secs(2), web.accept()).await??;
+    let mut buf = [0; 512];
+    assert!(first.read(&mut buf).await? > 0);
+    engine.set_mode(Mode::Direct);
+    drop(first);
+    // The first result belongs to the old network context. Don't let this
+    // group sleep until the next interval with no usable measurements.
+    let (mut retry, _) = timeout(Duration::from_secs(2), web.accept()).await??;
+    assert!(retry.read(&mut buf).await? > 0);
+    retry
+        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        .await?;
+    timeout(Duration::from_secs(2), async {
+        while !engine.probe_delays("auto").unwrap().contains_key("direct") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    engine.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn urltest_uses_measured_member_and_forwards_payload() {
     timeout(Duration::from_secs(8),async{

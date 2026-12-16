@@ -1,3 +1,4 @@
+use hyper::http::{Uri, uri::Authority};
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -8,47 +9,87 @@ pub(crate) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 pub(crate) fn valid_host(host: &str) -> bool {
-    host.parse::<IpAddr>().is_ok()
-        || (!host.is_empty()
-            && host.len() <= 253
-            && host.trim_end_matches('.').split('.').all(|label| {
+    host.parse::<IpAddr>().is_ok() || valid_name(host)
+}
+pub(crate) fn valid_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host
+            .strip_suffix('.')
+            .unwrap_or(host)
+            .split('.')
+            .all(|label| {
                 !label.is_empty()
                     && label.len() <= 63
                     && label
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            }))
+            })
 }
+
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct Target {
     pub host: String,
     pub port: u16,
 }
 impl Target {
-    pub fn new(host: &str, port: u16) -> io::Result<Self> {
-        if port == 0 || !valid_host(host) {
+    pub fn new(host: impl AsRef<str> + Into<String>, port: u16) -> io::Result<Self> {
+        if port == 0 || !valid_host(host.as_ref()) {
             return Err(invalid("invalid destination"));
         }
         Ok(Self {
-            host: host.to_owned(),
+            host: host.into(),
             port,
         })
     }
+    pub fn from_socket(addr: SocketAddr) -> io::Result<Self> {
+        if addr.port() == 0 {
+            return Err(invalid("invalid destination"));
+        }
+        Ok(Self {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+        })
+    }
+
     #[cfg(feature = "hysteria2-inbound")]
     pub fn parse(addr: &str) -> io::Result<Self> {
         let auth: hyper::http::uri::Authority =
             addr.parse().map_err(|_| invalid("invalid authority"))?;
         Self::from_authority(&auth)
     }
-    pub fn from_authority(auth: &hyper::http::uri::Authority) -> io::Result<Self> {
+    pub fn from_http_uri(uri: &Uri) -> io::Result<Self> {
+        let port = match uri.scheme_str() {
+            Some("http") => 80,
+            Some("https") => 443,
+            _ => return Err(invalid("unsupported URL scheme")),
+        };
+        let auth = uri.authority().ok_or_else(|| invalid("missing URL host"))?;
+        Self::with_default_port(auth, Some(port))
+    }
+
+    pub fn from_authority(auth: &Authority) -> io::Result<Self> {
+        Self::with_default_port(auth, None)
+    }
+
+    fn with_default_port(auth: &Authority, default: Option<u16>) -> io::Result<Self> {
         if auth.as_str().contains('@') {
             return Err(invalid("userinfo in destination"));
         }
-        Self::new(
-            auth.host().trim_matches(['[', ']']),
-            auth.port_u16()
-                .ok_or_else(|| invalid("missing destination port"))?,
-        )
+        // Authority::port_u16 returns None for both absent and invalid ports.
+        // host() includes the brackets around an IPv6 literal.
+        let host = auth.host();
+        let suffix = &auth.as_str()[host.len()..];
+        let port = if suffix.is_empty() {
+            default.ok_or_else(|| invalid("missing destination port"))?
+        } else {
+            suffix
+                .strip_prefix(':')
+                .filter(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit))
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| invalid("invalid destination port"))?
+        };
+        Self::new(host.trim_matches(['[', ']']), port)
     }
     pub fn parsed_authority(&self) -> io::Result<hyper::http::uri::Authority> {
         self.authority()
@@ -96,7 +137,7 @@ pub(crate) fn encode_addr(host: &str, port: u16, buf: &mut Vec<u8>) -> io::Resul
             buf.push(4);
             buf.extend(ip.octets());
         }
-        Err(_) if valid_host(host) => {
+        Err(_) if valid_name(host) => {
             buf.extend([3, host.len() as u8]);
             buf.extend(host.as_bytes())
         }

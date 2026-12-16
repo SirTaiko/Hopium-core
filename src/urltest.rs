@@ -2,7 +2,7 @@
 use crate::{
     config::{ConfigError, Outbound},
     engine::{DEADLINE, Snapshot, Stream},
-    resolve::{Context, dial_proxy},
+    resolve::{Context, dial_proxy_resolved},
     wire::{Target, invalid},
 };
 use futures_util::{StreamExt, stream};
@@ -35,6 +35,7 @@ struct Results {
 }
 pub(crate) struct Group {
     url: Uri,
+    target: Target,
     interval: Duration,
     idle: Duration,
     tolerance: Duration,
@@ -73,14 +74,7 @@ impl Group {
         }
         .parse()
         .map_err(|_| err("url"))?;
-        if !matches!(url.scheme_str(), Some("http" | "https"))
-            || url.authority().is_none_or(|a| {
-                a.as_str().contains('@')
-                    || !crate::wire::valid_host(a.host().trim_matches(['[', ']']))
-            })
-        {
-            return Err(err("url"));
-        }
+        let target = Target::from_http_uri(&url).map_err(|_| err("url"))?;
         let interval =
             duration(&out.interval, Duration::from_secs(180)).ok_or_else(|| err("interval"))?;
         let idle = duration(&out.idle_timeout, Duration::from_secs(1800))
@@ -95,6 +89,7 @@ impl Group {
         });
         Ok(Self {
             url,
+            target,
             interval,
             idle,
             tolerance,
@@ -164,21 +159,22 @@ impl Group {
         }
     }
     pub async fn measure(&self, ctx: &Context, out: &Outbound) -> HashMap<String, Duration> {
-        stream::iter(out.outbounds.clone())
-            .map(|name| async move {
+        stream::iter(0..out.outbounds.len())
+            .map(|index| async move {
+                let name = &out.outbounds[index];
                 let result = timeout(
                     DEADLINE,
                     self.probe(
                         ctx,
-                        &ctx.snapshot.cfg.outbounds[ctx.snapshot.cfg.indices[&name]],
-                        out.probe_domain_resolvers.get(&name),
+                        &ctx.snapshot.cfg.outbounds[ctx.snapshot.cfg.indices[name]],
+                        out.probe_domain_resolvers.get(name),
                     ),
                 )
                 .await;
                 result
                     .ok()
                     .and_then(Result::ok)
-                    .map(|duration| (name, duration))
+                    .map(|duration| (name.clone(), duration))
             })
             .buffer_unordered(match ctx.snapshot.cfg.optimisation {
                 crate::config::Optimisation::Client => 8,
@@ -228,11 +224,9 @@ impl Group {
             .authority()
             .ok_or_else(|| invalid("missing probe host"))?;
         let https = self.url.scheme_str() == Some("https");
-        let host = auth.host().trim_matches(['[', ']']);
-        let port = auth.port_u16().unwrap_or(if https { 443 } else { 80 });
+        let host = self.target.host.as_str();
         let start = Instant::now();
-        let mut dst = Target::new(host, port)?;
-        if let Some(probe) = resolver {
+        let resolved = if let Some(probe) = resolver {
             let dns = ctx
                 .snapshot
                 .resolver
@@ -248,20 +242,32 @@ impl Group {
                     ctx,
                 )
                 .await?;
-            dst.host = ips
-                .first()
-                .ok_or_else(|| invalid("empty probe DNS response"))?
-                .to_string();
-        }
+            if ips.is_empty() {
+                return Err(invalid("empty probe DNS response"));
+            }
+            Some(ips)
+        } else {
+            None
+        };
         let mut carrier: Stream = if out.kind == "direct" {
-            let ips = ctx.direct_ips(Some(out), &dst.host).await?;
+            let ips = match resolved {
+                Some(ips) => ips,
+                None => ctx.direct_ips(Some(out), host).await?,
+            };
             let targets: Vec<_> = ips
                 .into_iter()
-                .map(|ip| std::net::SocketAddr::new(ip, dst.port))
+                .map(|ip| std::net::SocketAddr::new(ip, self.target.port))
                 .collect();
             Box::new(ctx.snapshot.egress.tcp(&targets, out.tcp_options).await?)
         } else {
-            dial_proxy(ctx, out, &dst).await?
+            dial_proxy_resolved(
+                ctx,
+                out,
+                &self.target,
+                resolved.as_deref().unwrap_or_default(),
+                false,
+            )
+            .await?
         };
         if https {
             let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

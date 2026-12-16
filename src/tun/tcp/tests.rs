@@ -251,6 +251,58 @@ async fn resend_missing_segment_then_advance_after_partial_ack() {
 }
 
 #[tokio::test]
+async fn unanswered_zero_window_probes_do_not_keep_an_abandoned_stream_alive() {
+    let mut p = Peer::new(false);
+    p.win = 0;
+    p.connect();
+    let mut stream = p.stream.take().unwrap();
+    stream.write_all(b"waiting").await.unwrap();
+    p.idle();
+    let start = p.now;
+    // Let every real stack timer fire. Never acknowledge a probe.
+    while p.now.duration_since(start) <= IDLE + Duration::from_secs(60) {
+        p.now = p.tcp.timers.first().unwrap().0;
+        if !p.next() {
+            continue;
+        }
+        let segment = p.take();
+        if segment[13] & RST != 0 {
+            assert!(p.now.duration_since(start) >= IDLE);
+            assert_eq!(
+                stream.read_u8().await.unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+            assert_eq!(p.tcp.active, 0);
+            return;
+        }
+        assert_eq!(&segment[20..], b"w");
+    }
+    panic!("our own probes kept a silent peer alive beyond the idle timeout");
+}
+
+#[tokio::test]
+async fn zero_window_replies_keep_the_connection_alive_until_it_reopens() {
+    let mut p = Peer::new(true);
+    p.win = 0;
+    p.connect();
+    let mut stream = p.stream.take().unwrap();
+    stream.write_all(b"waiting").await.unwrap();
+    p.idle();
+    let start = p.now;
+    while p.now.duration_since(start) < IDLE + Duration::from_secs(60) {
+        p.now = p.tcp.timers.first().unwrap().0;
+        if p.next() {
+            assert_eq!(&p.take()[20..], b"w");
+            p.send(ACK, &[]);
+        }
+    }
+    p.win = 1;
+    p.send(ACK, &[]);
+    assert_eq!(&p.take()[20..], b"w");
+    assert_eq!(&p.take()[20..], b"aiting");
+}
+
+#[tokio::test]
 async fn zero_window_reopens_and_fin_is_retransmitted() {
     let mut p = Peer::new(false);
     p.win = 0;
@@ -665,6 +717,29 @@ fn ring_preserves_unconfirmed_bytes_on_wrap_growth_and_release() {
     assert_eq!(budget.load(Ordering::Relaxed), 16384);
 }
 
+#[tokio::test]
+async fn late_segment_across_ring_end_survives_growth_and_overlap() {
+    let mut p = Peer::new(false);
+    p.connect();
+    let mut stream = p.stream.take().unwrap();
+    p.send(ACK, &[1; 480]);
+    let start = p.seq.wrapping_add(480);
+    assert_eq!(wire::u32be(&p.take()[8..]), start);
+    stream.read_exact(&mut [0; 450]).await.unwrap();
+
+    // The next out-of-order range spans both ends of a 512-byte ring.
+    p.seq = start.wrapping_add(19);
+    p.send(ACK, &[3; 47]);
+    assert_eq!(wire::u32be(&p.take()[8..]), start);
+    assert_eq!(stream.buffers.lock().unwrap().readable, 30);
+    p.seq = start;
+    p.send(ACK | FIN, &[2; 700]);
+    assert_eq!(wire::u32be(&p.take()[8..]), start.wrapping_add(701));
+    let mut data = Vec::new();
+    stream.read_to_end(&mut data).await.unwrap();
+    assert_eq!(data, [&[1; 30][..], &[2; 19], &[3; 47], &[2; 634]].concat());
+}
+
 #[test]
 fn scatter_output_matches_contiguous_on_wrap_and_ring_pressure() {
     struct Ring {
@@ -729,6 +804,57 @@ fn scatter_output_matches_contiguous_on_wrap_and_ring_pressure() {
             direct.data(k, &payload[..101], &payload[101..], Some(1200));
             assert_eq!(direct.gso, Some(1200));
             assert!(ring.slot.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn scatter_gso_preserves_partial_checksum_across_wrap_and_retry() {
+    struct Writer {
+        would_block: bool,
+        slot: Mutex<Vec<u8>>,
+    }
+    impl wire::SegmentWriter for Writer {
+        fn try_write(&self, _: &[u8], _: &[u8], _: &[u8]) -> io::Result<()> {
+            panic!("aggregate submitted as a plain packet")
+        }
+        fn try_write_gso(&self, h: &[u8], a: &[u8], b: &[u8], mss: u16) -> io::Result<()> {
+            assert_eq!(mss, 1200);
+            if self.would_block {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            *self.slot.lock().unwrap() = [h, a, b].concat();
+            Ok(())
+        }
+    }
+    let payload: Vec<u8> = (0..64001).map(|i| (i % 251) as u8).collect();
+    for v6 in [true, false] {
+        let k = Peer::new(v6).key;
+        let mut standard = Output::default();
+        standard.begin(k, 7, 91, ACK | FIN, 300);
+        standard.data(k, &payload, &[], Some(1200));
+        for would_block in [false, true] {
+            let writer = Writer {
+                would_block,
+                slot: Mutex::default(),
+            };
+            let mut out = Output {
+                writer: Some(&writer),
+                ..Default::default()
+            };
+            for split in [1, 1200, 32767, payload.len()] {
+                let (left, right) = payload.split_at(split);
+                out.begin(k, 7, 91, ACK | FIN, 300);
+                out.data(k, left, right, Some(1200));
+                if would_block {
+                    assert_eq!(out.gso, Some(1200));
+                    assert_eq!(out.bytes, standard.bytes);
+                    assert!(writer.slot.lock().unwrap().is_empty());
+                } else {
+                    assert!(out.gso.is_none() && out.bytes.is_empty());
+                    assert_eq!(*writer.slot.lock().unwrap(), standard.bytes);
+                }
+            }
         }
     }
 }

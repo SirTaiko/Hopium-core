@@ -2,7 +2,6 @@
 use crate::{
     config::{ConfigError, one_many},
     ruleset::View,
-    sniff::Found,
 };
 use ipnet::IpNet;
 use serde::Deserialize;
@@ -60,13 +59,12 @@ pub(crate) struct Predicate {
 }
 pub(crate) struct Facts<'a> {
     pub inbound: &'a str,
-    pub host: &'a str,
+    pub domain: Option<&'a str>,
     pub port: u16,
     pub network: &'static str,
     pub mode: &'a str,
-    pub resolved: &'a [IpAddr],
-    pub found: &'a Found,
-    pub process: Option<&'a str>,
+    pub addresses: &'a [IpAddr],
+    pub protocol: &'static str,
     pub sets: &'a View,
 }
 fn private(ip: IpAddr) -> bool {
@@ -79,64 +77,63 @@ fn private(ip: IpAddr) -> bool {
         }
 }
 impl Predicate {
-    pub fn needs_process(&self) -> bool {
-        !self.process_name.is_empty() || self.rules.iter().any(Self::needs_process)
-    }
-    pub fn matches(&self, f: &Facts<'_>) -> bool {
-        let matched = if self.kind == "logical" {
-            if self.mode == "and" {
-                self.rules.iter().all(|r| r.matches(f))
-            } else {
-                self.rules.iter().any(|r| r.matches(f))
+    /// None means this decision still needs the socket owner. A completed
+    /// lookup with no identifiable owner is represented by Some(&None).
+    pub fn matches(&self, f: &Facts<'_>, process: Option<&Option<String>>) -> Option<bool> {
+        if self.kind == "logical" {
+            let all = self.mode == "and";
+            let mut result = Some(all);
+            for rule in &self.rules {
+                match rule.matches(f, process) {
+                    // A false AND term or a true OR term decides even if
+                    // another term needed a process lookup.
+                    Some(value) if value != all => return Some(value != self.invert),
+                    None => result = None,
+                    _ => {}
+                }
             }
-        } else {
-            let ip = f.host.parse::<IpAddr>().ok();
-            let is_ip = ip.is_some();
-            let addrs = if let Some(ip) = &ip {
-                std::slice::from_ref(ip)
-            } else {
-                f.resolved
-            };
-            let domain = f
-                .found
-                .domain
-                .as_deref()
-                .or_else(|| (!is_ip).then_some(f.host))
-                .map(|d| d.trim_end_matches('.').to_ascii_lowercase());
-            let addr_match = (self.domain.is_empty()
-                && self.domain_suffix.is_empty()
-                && self.patterns.is_none()
-                && self.prefixes.is_empty()
-                && !self.ip_is_private
-                && self.rule_set.is_empty())
-                || domain.is_some_and(|d| {
-                    self.domain.contains(&d)
-                        || self.patterns.as_ref().is_some_and(|r| r.is_match(&d))
-                        || self.domain_suffix.iter().any(|s| {
-                            if s.starts_with('.') {
-                                d.ends_with(s)
-                            } else {
-                                d == *s || d.strip_suffix(s).is_some_and(|p| p.ends_with('.'))
-                            }
-                        })
-                })
-                || addrs.iter().any(|ip| {
-                    (self.ip_is_private && private(*ip))
-                        || self.prefixes.iter().any(|n| n.contains(ip))
-                })
-                || self.rule_set.iter().any(|tag| f.sets.matches(tag, addrs));
-            addr_match
-                && (self.inbound.is_empty() || self.inbound.iter().any(|s| s == f.inbound))
-                && (self.port.is_empty() || self.port.contains(&f.port))
-                && (self.network.is_empty() || self.network.iter().any(|s| s == f.network))
-                && (self.clash_mode.is_empty() || self.clash_mode.eq_ignore_ascii_case(f.mode))
-                && (self.process_name.is_empty()
-                    || f.process
-                        .is_some_and(|s| self.process_name.iter().any(|p| p == s)))
-                && (self.protocol.is_empty() || self.protocol.iter().any(|s| s == f.found.protocol))
-        };
-        matched != self.invert
+            return result.map(|value| value != self.invert);
+        }
+        let matched = (self.inbound.is_empty() || self.inbound.iter().any(|s| s == f.inbound))
+            && (self.port.is_empty() || self.port.contains(&f.port))
+            && (self.network.is_empty() || self.network.iter().any(|s| s == f.network))
+            && (self.clash_mode.is_empty() || self.clash_mode.eq_ignore_ascii_case(f.mode))
+            && (self.protocol.is_empty() || self.protocol.iter().any(|s| s == f.protocol))
+            && self.matches_address(f)
+            && (self.process_name.is_empty()
+                || process?
+                    .as_ref()
+                    .is_some_and(|s| self.process_name.contains(s)));
+        Some(matched != self.invert)
     }
+
+    fn matches_address(&self, f: &Facts<'_>) -> bool {
+        (self.domain.is_empty()
+            && self.domain_suffix.is_empty()
+            && self.patterns.is_none()
+            && self.prefixes.is_empty()
+            && !self.ip_is_private
+            && self.rule_set.is_empty())
+            || f.domain.is_some_and(|d| {
+                self.domain.iter().any(|s| s == d)
+                    || self.patterns.as_ref().is_some_and(|r| r.is_match(d))
+                    || self.domain_suffix.iter().any(|s| {
+                        if s.starts_with('.') {
+                            d.ends_with(s)
+                        } else {
+                            d == s || d.strip_suffix(s).is_some_and(|p| p.ends_with('.'))
+                        }
+                    })
+            })
+            || f.addresses.iter().any(|ip| {
+                (self.ip_is_private && private(*ip)) || self.prefixes.iter().any(|n| n.contains(ip))
+            })
+            || self
+                .rule_set
+                .iter()
+                .any(|tag| f.sets.matches(tag, f.addresses))
+    }
+
     fn compile(
         &mut self,
         p: &str,
@@ -182,6 +179,11 @@ impl Predicate {
         }
         for d in self.domain.iter_mut().chain(self.domain_suffix.iter_mut()) {
             d.make_ascii_lowercase();
+            // The final root label is optional. Preserve a leading dot on
+            // suffixes, which requires at least one subdomain label.
+            if d.len() > 1 && d.ends_with('.') {
+                d.pop();
+            }
         }
         if !self.domain_regex.is_empty() {
             self.patterns = Some(
@@ -218,5 +220,79 @@ impl Rule {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_undecided_predicates_need_the_socket_owner() {
+        let sets = crate::ruleset::Table::default().view();
+        let facts = Facts {
+            inbound: "test",
+            domain: Some("example.test"),
+            port: 443,
+            network: "tcp",
+            mode: "Rule",
+            addresses: &[],
+            protocol: "tls",
+            sets: &sets,
+        };
+        let owner = json!({"process_name":"browser"});
+        let nested = json!({"type":"logical", "mode":"or", "invert":true,
+            "rules":[owner, {"network":"udp"}]});
+        for (value, pending, browser, unknown) in [
+            (
+                json!({"process_name":"browser","port":53}),
+                Some(false),
+                false,
+                false,
+            ),
+            (
+                json!({"process_name":"browser","port":443}),
+                None,
+                true,
+                false,
+            ),
+            (
+                json!({"type":"logical","mode":"and","rules":[owner,{"protocol":"http"}]}),
+                Some(false),
+                false,
+                false,
+            ),
+            (
+                json!({"type":"logical","mode":"or","rules":[owner,{"port":443}]}),
+                Some(true),
+                true,
+                true,
+            ),
+            (
+                json!({"type":"logical","mode":"and","rules":[nested,{"network":"tcp"}]}),
+                None,
+                false,
+                true,
+            ),
+            (
+                json!({"type":"logical","mode":"and","invert":true,"rules":[nested,{"port":80}]}),
+                Some(true),
+                true,
+                true,
+            ),
+        ] {
+            let predicate: Predicate = serde_json::from_value(value).unwrap();
+            assert_eq!(predicate.matches(&facts, None), pending);
+            assert_eq!(
+                predicate.matches(&facts, Some(&Some("browser".into()))),
+                Some(browser)
+            );
+            assert_eq!(predicate.matches(&facts, Some(&None)), Some(unknown));
+            assert_eq!(
+                predicate.matches(&facts, Some(&Some("editor".into()))),
+                Some(unknown)
+            );
+        }
     }
 }

@@ -151,7 +151,7 @@ impl Context {
     ) -> io::Result<Stream> {
         let out = self.selected_egress(detour, "tcp")?;
         if let Some(out) = out.filter(|out| out.kind != "direct") {
-            return dial_proxy(self, out, target).await;
+            return dial_proxy(self, out, target, false).await;
         }
         let peers = self
             .direct_ips(out, &target.host)
@@ -217,15 +217,31 @@ impl Context {
     }
 }
 
-pub(crate) async fn dial_proxy(
+pub(crate) async fn dial_proxy_resolved(
     ctx: &Context,
     out: &Outbound,
     target: &Target,
+    addresses: &[IpAddr],
+    allow_fast_open: bool,
 ) -> io::Result<Stream> {
-    dial_proxy_with(ctx, out, target, false).await
+    if addresses.is_empty() {
+        return dial_proxy(ctx, out, target, allow_fast_open).await;
+    }
+    // Fail over only while establishing the carrier. Once a stream is
+    // returned, a later error must never cause a replay of caller data.
+    let fast_open = allow_fast_open && addresses.len() == 1;
+    let mut last = invalid("no reachable destination address");
+    for &ip in addresses {
+        let concrete = Target::from_socket(SocketAddr::new(ip, target.port))?;
+        match dial_proxy(ctx, out, &concrete, fast_open).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
-pub(crate) async fn dial_proxy_with(
+async fn dial_proxy(
     ctx: &Context,
     out: &Outbound,
     target: &Target,
@@ -299,14 +315,7 @@ impl DnsDial for Context {
     async fn tcp(&self, destination: SocketAddr, detour: Option<&str>) -> io::Result<Stream> {
         match self.egress(detour, "tcp")? {
             None => Ok(Box::new(self.snapshot.tcp(&[destination]).await?)),
-            Some(out) => {
-                dial_proxy(
-                    self,
-                    out,
-                    &Target::new(&destination.ip().to_string(), destination.port())?,
-                )
-                .await
-            }
+            Some(out) => dial_proxy(self, out, &Target::from_socket(destination)?, false).await,
         }
     }
     async fn udp(
@@ -315,7 +324,6 @@ impl DnsDial for Context {
         detour: Option<&str>,
         request: &[u8],
     ) -> io::Result<Vec<u8>> {
-        let dst = Target::new(&destination.ip().to_string(), destination.port())?;
         let Some(out) = self.egress(detour, "udp")? else {
             return self
                 .snapshot
@@ -323,6 +331,7 @@ impl DnsDial for Context {
                 .dns_datagram(destination, request)
                 .await;
         };
+        let dst = Target::from_socket(destination)?;
         match out.kind.as_str() {
             "vless" => {
                 let mut stream = out.dial_vless(self, &dst, vless::Command::Udp).await?;

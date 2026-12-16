@@ -2,6 +2,63 @@ use mvpn_core::vless::{self, Command};
 use std::io;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(feature = "vless-inbound")]
+#[tokio::test]
+async fn plain_udp_forwards_bursts_in_both_directions() -> io::Result<()> {
+    use mvpn_core::{Config, Engine};
+    use std::time::Duration;
+    use tokio::{
+        net::{TcpStream, UdpSocket},
+        time::timeout,
+    };
+    let cfg = Config::parse(
+        r#"{"inbounds":[{"type":"vless","listen":"127.0.0.1",
+            "users":[{"uuid":"01010101-0101-0101-0101-010101010101"}]}]}"#,
+    )
+    .unwrap();
+    let engine = Engine::start(cfg).await?;
+    let origin = UdpSocket::bind("127.0.0.1:0").await?;
+    let tcp = TcpStream::connect(engine.listeners()[0].1).await?;
+    let mut stream = vless::client(
+        tcp,
+        &[1; 16],
+        Command::Udp,
+        "127.0.0.1",
+        origin.local_addr()?.port(),
+    )
+    .await?;
+    vless::write_packet(&mut stream, b"start").await?;
+    let mut buf = [0; 1024];
+    let (n, src) = timeout(Duration::from_secs(2), origin.recv_from(&mut buf)).await??;
+    assert_eq!(&buf[..n], b"start");
+    for id in 0..32 {
+        origin.send_to(&[id; 160], src).await?;
+    }
+    for id in 0..32 {
+        let packet = timeout(Duration::from_secs(2), vless::read_packet(&mut stream))
+            .await
+            .unwrap_or_else(|_| panic!("only {id}/32 replies arrived"))?;
+        assert_eq!(packet, [id; 160]);
+    }
+    for (count, size) in [(32, 160), (9, 3072), (24, 1152)] {
+        let mut frames = Vec::new();
+        for id in 0..count {
+            vless::write_packet(&mut frames, &vec![id; size]).await?;
+        }
+        stream.write_all(&frames).await?;
+        let mut buf = vec![0; size + 1];
+        for id in 0..count {
+            let (n, peer) = timeout(Duration::from_secs(2), origin.recv_from(&mut buf))
+                .await
+                .unwrap_or_else(|_| panic!("only {id}/{count} requests of {size} bytes arrived"))?;
+            assert_eq!(peer, src);
+            assert_eq!(&buf[..n], vec![id; size]);
+        }
+    }
+    engine.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn request_is_authenticated_before_any_destination_is_read() {
     let (mut client, mut server) = tokio::io::duplex(64);

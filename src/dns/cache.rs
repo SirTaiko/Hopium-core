@@ -2,7 +2,7 @@
 use super::{DnsDial, Resolver, check_envelope};
 use crate::wire::invalid;
 use hickory_proto::{
-    op::{Message, ResponseCode},
+    op::{Message, Query, ResponseCode},
     rr::{RData, Record},
 };
 use std::{
@@ -100,17 +100,22 @@ impl Resolver {
         epoch: u64,
         dial: &impl DnsDial,
     ) -> io::Result<Message> {
-        let mut query = request.clone();
-        query.set_id(0);
+        let question = request
+            .query()
+            .ok_or_else(|| invalid("missing DNS question"))?;
+        // Serialize once. Only the two-byte transaction ID differs between
+        // the cache key and the outgoing request (including a TCP retry).
+        let mut query = request
+            .to_vec()
+            .map_err(|_| invalid("invalid DNS question"))?;
+        query[..2].fill(0);
         let key = RequestKey {
-            query: query
-                .to_vec()
-                .map_err(|_| invalid("invalid DNS question"))?,
+            query,
             server,
             epoch,
         };
-        let now = Instant::now();
         if !self.config.disable_cache {
+            let now = Instant::now();
             let mut cache = self.cache.lock().unwrap();
             if let Some(entry) = cache.entries.get(&key) {
                 let fresh = entry.expires > now;
@@ -140,65 +145,75 @@ impl Resolver {
                 }
             }
         }
-        let mut reply = self.fetch_wire(&key, dial).await?;
+        let mut reply = self.fetch_wire(key, question, dial).await?;
         reply.set_id(request.id());
         Ok(reply)
     }
 
     pub(crate) async fn refresh_wire(&self, key: RequestKey, dial: &impl DnsDial) {
-        let _ = self.fetch_wire(&key, dial).await;
+        if let Ok(request) = Message::from_vec(&key.query)
+            && let Some(question) = request.query()
+        {
+            let _ = self.fetch_wire(key.clone(), question, dial).await;
+        }
         self.cache.lock().unwrap().refreshing.remove(&key);
     }
-    async fn fetch_wire(&self, key: &RequestKey, dial: &impl DnsDial) -> io::Result<Message> {
-        let sequence = {
+
+    async fn fetch_wire(
+        &self,
+        mut key: RequestKey,
+        q: &Query,
+        dial: &impl DnsDial,
+    ) -> io::Result<Message> {
+        let server = &self.config.servers[key.server];
+        let cacheable = !self.config.disable_cache && server.kind != "local";
+        let sequence = if cacheable {
             let mut c = self.cache.lock().unwrap();
             c.sequence += 1;
             c.sequence
+        } else {
+            0
         };
-        let mut request =
-            Message::from_vec(&key.query).map_err(|_| invalid("invalid cached DNS question"))?;
         let id = getrandom::u32().map_err(|_| io::Error::other("DNS query ID unavailable"))? as u16;
-        request.set_id(id);
-        let q = request
-            .query()
-            .ok_or_else(|| invalid("missing DNS question"))?;
-        let packet = request
-            .to_vec()
-            .map_err(|_| invalid("invalid DNS question"))?;
-        let server = &self.config.servers[key.server];
+        key.query[..2].copy_from_slice(&id.to_be_bytes());
         #[cfg(windows)]
         let physical_transports = Some(&self.physical_transports);
         #[cfg(not(windows))]
         let physical_transports = None;
         let reply = tokio::time::timeout(Duration::from_secs(8), async {
             let mut r = server
-                .exchange(dial, &packet, false, physical_transports)
+                .exchange(dial, &key.query, false, physical_transports)
                 .await?;
             check_envelope(&r, id, q)?;
             if r.truncated() && server.kind == "udp" {
                 r = server
-                    .exchange(dial, &packet, true, physical_transports)
+                    .exchange(dial, &key.query, true, physical_transports)
                     .await?;
                 check_envelope(&r, id, q)?;
             }
             Ok::<_, io::Error>(r)
         })
         .await??;
-        if self.config.disable_cache || server.kind == "local" || !reply.signature().is_empty() {
+        if !cacheable || !reply.signature().is_empty() {
             return Ok(reply);
         }
+        key.query[..2].fill(0);
         let lifetime = ttl(&reply);
         let now = Instant::now();
-        let size = key.query.len()
-            + reply
-                .to_vec()
-                .map_err(|_| invalid("cannot serialize DNS reply"))?
-                .len();
+        let size = if lifetime > 0 {
+            key.query.len()
+                + reply
+                    .to_vec()
+                    .map_err(|_| invalid("cannot serialize DNS reply"))?
+                    .len()
+        } else {
+            0
+        };
         let mut c = self.cache.lock().unwrap();
-        if c.entries.get(key).is_some_and(|e| e.sequence > sequence) {
+        if c.entries.get(&key).is_some_and(|e| e.sequence > sequence) {
             return Ok(reply);
         }
-        c.remove(key);
+        c.remove(&key);
         if lifetime > 0 {
             while c.entries.len() >= self.max_entries || c.bytes + size > 8 * 1024 * 1024 {
                 let Some((_, key)) = c.expirations.pop_first() else {
@@ -208,7 +223,7 @@ impl Resolver {
                 c.bytes -= old.bytes;
             }
             c.insert(
-                key.clone(),
+                key,
                 Cached {
                     reply: reply.clone(),
                     expires: now + Duration::from_secs(lifetime.into()),

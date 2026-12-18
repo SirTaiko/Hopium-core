@@ -2,6 +2,8 @@ use crate::send_window::Budget;
 use bytes::Bytes;
 use quinn::{Connection, Endpoint, RecvStream, SendStream, crypto::rustls::QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+#[cfg(target_os = "linux")]
+use std::sync::Weak;
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 #[cfg(target_os = "linux")]
@@ -191,6 +193,7 @@ impl Server {
         let incoming = endpoint.clone();
         let driver = tokio::spawn(async move {
             let mut peers = JoinSet::new();
+            let credit = crate::credit::Pool::new(256 * 1024 * 1024);
             loop {
                 tokio::select! {
                     conn = incoming.accept() => {
@@ -199,13 +202,14 @@ impl Server {
                         if !has_room(&mut peers, limits.peers) { conn.refuse(); continue; }
                         let sender = sender.clone();
                         let config = config.clone();
+                        let credit = credit.clone();
                         peers.spawn(async move {
                             let rate = Arc::new(crate::congestion::Rate::new(config.bbr_profile));
                             let mut quic = config.crypto.clone();
                             quic.transport = Arc::new(transport(rate.clone()));
                             let connecting = conn.accept_with(Arc::new(quic)).map_err(io::Error::other)?;
                             let conn = deadline(async { connecting.await.map_err(io::Error::other) }).await?;
-                            serve_peer(conn, config, rate, sender, limits.udp_burst).await
+                            serve_peer(conn, config, rate, sender, limits.udp_burst, credit).await
                         });
                     }
                     Some(_) = peers.join_next(), if !peers.is_empty() => {}
@@ -240,12 +244,33 @@ impl Drop for Server {
     }
 }
 
+// The connection keeps a weak reference. Each live TCP request owns
+// one strong reference, so the relay can detect competing streams.
+#[cfg(target_os = "linux")]
+pub(crate) struct ActivePeer;
+
+#[cfg(target_os = "linux")]
+impl ActivePeer {
+    fn acquire(slot: &mut Weak<Self>) -> Arc<Self> {
+        slot.upgrade().unwrap_or_else(|| {
+            let peer = Arc::new(Self);
+            *slot = Arc::downgrade(&peer);
+            peer
+        })
+    }
+
+    pub(crate) fn contended(self: &Arc<Self>) -> bool {
+        Arc::strong_count(self) > 1
+    }
+}
+
 async fn serve_peer(
     conn: Connection,
     config: ServerConfig,
     rate: Arc<crate::congestion::Rate>,
     sender: mpsc::Sender<Request>,
     udp_burst: bool,
+    credit: crate::credit::Pool,
 ) -> io::Result<()> {
     // The H3 connection owns control streams. Keep it alive while the raw proxy streams
     // are active and let only one consumer accept bidirectional streams at any instant.
@@ -256,14 +281,12 @@ async fn serve_peer(
         cfg!(target_os = "linux") && matches!(rate.control(), crate::CongestionControl::Bbr(_));
     let mut budget = Budget::new(adaptive, conn.rtt());
     if budget.compact() {
-        tracing::debug!(bytes = budget.limit(), "Hysteria2 compact send window");
         conn.set_send_window(budget.limit());
+        tracing::debug!(bytes = budget.limit(), "Hysteria2 server send window");
     }
     let router = Router::new(conn.clone(), udp_burst);
-    // One reference here and one per live stream on this connection.
-    // Only the relay uses this count as a scheduling hint.
     #[cfg(target_os = "linux")]
-    let inbound_streams = Arc::new(());
+    let mut inbound_streams = Weak::new();
     let mut tasks = JoinSet::new();
     tasks.spawn({
         let sender = sender.clone();
@@ -278,21 +301,20 @@ async fn serve_peer(
                 let (send, recv) = streams.map_err(io::Error::other)?;
                 // One datagram router and up to 64 stream handshakes.
                 if !has_room(&mut tasks, 65) { continue; }
-                if budget.compact() {
-                    let rtt = conn.rtt();
-                    if let Some(limit) = budget.opened(rtt, send.stopped()) {
-                        conn.set_send_window(limit);
-                        tracing::debug!(bytes = limit, "Hysteria2 send window increased on new stream");
-                    }
+                if budget.compact() && let Some(limit) = budget.opened(conn.rtt(), send.stopped()) {
+                    conn.set_send_window(limit);
+                    tracing::debug!(bytes=limit, "Hysteria2 server send window");
                 }
-                let sender = sender.clone();
                 #[cfg(target_os = "linux")]
-                let token = inbound_streams.clone();
+                let token = ActivePeer::acquire(&mut inbound_streams);
+                let sender = sender.clone();
+                let writer = credit.writer();
                 tasks.spawn(deadline(async move {
                     let request = tcp_request(
                         send, recv,
                         #[cfg(target_os = "linux")]
                         token,
+                        writer,
                     ).await?;
                     sender.send(Request::Tcp(request)).await.map_err(|_| invalid("Hysteria2 server closed"))
                 }));
@@ -300,10 +322,9 @@ async fn serve_peer(
             // A long-running stream can migrate without opening a new stream.
             // Recheck only while there is an outstanding writer.
             _ = async { tokio::time::sleep(Duration::from_secs(1)).await }, if budget.writing() => {
-                let rtt = conn.rtt();
-                if let Some(limit) = budget.refresh(rtt) {
+                if let Some(limit) = budget.refresh(conn.rtt()) {
                     conn.set_send_window(limit);
-                    tracing::debug!(bytes = limit, "Hysteria2 send window increased on RTT change");
+                    tracing::debug!(bytes=limit, "Hysteria2 server send window");
                 }
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
@@ -390,7 +411,8 @@ async fn authorize(
 async fn tcp_request(
     send: SendStream,
     mut recv: RecvStream,
-    #[cfg(target_os = "linux")] token: Arc<()>,
+    #[cfg(target_os = "linux")] token: Arc<ActivePeer>,
+    writer: crate::credit::Writer,
 ) -> io::Result<TcpRequest> {
     if wire::number(&mut recv).await? != 0x401 {
         return Err(invalid("invalid Hysteria2 stream type"));
@@ -405,6 +427,7 @@ async fn tcp_request(
             send,
             recv: crate::Receive::Ready(recv),
             _client: None,
+            credit: Some(writer),
             #[cfg(target_os = "linux")]
             inbound_streams: Some(token),
         },
@@ -435,5 +458,22 @@ mod tests {
         }
         assert!(has_room(&mut tasks, 1));
         assert!(tasks.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_live_requests_on_the_same_peer_trigger_fair_scheduling() {
+        let mut slot = Weak::new();
+        let first = ActivePeer::acquire(&mut slot);
+        let other = ActivePeer::acquire(&mut Weak::new());
+        assert!(!first.contended());
+        let next = ActivePeer::acquire(&mut slot);
+        assert!(first.contended() && next.contended());
+        assert!(!other.contended());
+        drop(first);
+        assert!(!next.contended());
+        drop(next);
+        assert!(slot.upgrade().is_none());
+        assert!(!ActivePeer::acquire(&mut slot).contended());
     }
 }

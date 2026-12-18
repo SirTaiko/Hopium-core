@@ -28,6 +28,8 @@ pub struct ClientConfig {
     transmit_bytes_per_second: u64,
     bbr_profile: crate::BbrProfile,
     config: quinn::ClientConfig,
+    #[cfg(any(target_os = "linux", windows))]
+    upload_group: Option<crate::UploadGroup>,
 }
 
 impl ClientConfig {
@@ -85,7 +87,16 @@ impl ClientConfig {
             transmit_bytes_per_second: 0,
             bbr_profile: Default::default(),
             config,
+            #[cfg(any(target_os = "linux", windows))]
+            upload_group: None,
         })
+    }
+
+    /// Share the local upload budget with other outbounds in the same engine.
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn with_upload_group(mut self, group: crate::UploadGroup) -> Self {
+        self.upload_group = Some(group);
+        self
     }
 
     /// Select the adaptive sender used when the Hysteria bandwidth negotiation chooses BBR.
@@ -260,6 +271,8 @@ impl ClientConfig {
                 _endpoint: endpoint,
                 #[cfg(any(target_os = "linux", windows))]
                 upload,
+                #[cfg(any(target_os = "linux", windows))]
+                upload_group: self.upload_group.clone(),
                 h3,
                 datagrams,
             }),
@@ -278,6 +291,8 @@ pub(crate) struct Lifetime {
     _endpoint: Endpoint,
     #[cfg(any(target_os = "linux", windows))]
     pub(super) upload: Option<Arc<crate::send_window::Upload>>,
+    #[cfg(any(target_os = "linux", windows))]
+    upload_group: Option<crate::UploadGroup>,
     h3: JoinHandle<()>,
     datagrams: Option<JoinHandle<()>>,
 }
@@ -499,6 +514,10 @@ impl TcpReservation {
             Ok(Stream {
                 send,
                 recv,
+                #[cfg(any(target_os = "linux", windows))]
+                credit: lease.upload_group.as_ref().map(|g| g.0.writer()),
+                #[cfg(not(any(target_os = "linux", windows)))]
+                credit: None,
                 _client: Some(lease),
                 #[cfg(all(feature = "server", target_os = "linux"))]
                 inbound_streams: None,

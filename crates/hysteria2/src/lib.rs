@@ -3,6 +3,7 @@
 mod bbr;
 mod client;
 mod congestion;
+mod credit;
 #[cfg(target_os = "linux")]
 mod relay;
 #[cfg(any(feature = "server", target_os = "linux", windows))]
@@ -19,6 +20,8 @@ pub use windows_timer::with_windows_upload_timer;
 pub use bbr::Profile as BbrProfile;
 pub use client::{Client, ClientConfig, TcpReservation};
 pub use congestion::CongestionControl;
+#[cfg(any(target_os = "linux", windows))]
+pub use credit::UploadGroup;
 #[cfg(feature = "server")]
 pub use server::{Request, Server, ServerConfig, ServerLimits, TcpRequest};
 pub use udp::UdpSession;
@@ -84,8 +87,9 @@ pub struct Stream {
     send: SendStream,
     recv: Receive,
     _client: Option<client::TcpLease>,
+    credit: Option<credit::Writer>,
     #[cfg(all(feature = "server", target_os = "linux"))]
-    inbound_streams: Option<Arc<()>>,
+    inbound_streams: Option<Arc<server::ActivePeer>>,
 }
 
 impl Stream {
@@ -113,13 +117,16 @@ impl Stream {
         if matches!(self.recv, Receive::Failed) {
             return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
         }
-        let poll = self.send.poll_write_chunks(cx, std::slice::from_mut(chunk));
+        if chunk.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        let poll = credit::poll_chunk(cx, &mut self.send, &mut self.credit, chunk);
         #[cfg(any(target_os = "linux", windows))]
         Self::writer_waiting(self._client.as_deref(), poll.is_pending());
         let written = std::task::ready!(poll)?;
         #[cfg(windows)]
-        self.uploaded(written.bytes);
-        Poll::Ready(Ok(written.bytes))
+        self.uploaded(written);
+        Poll::Ready(Ok(written))
     }
 }
 
@@ -183,7 +190,14 @@ impl AsyncWrite for Stream {
         if matches!(self.recv, Receive::Failed) {
             return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
         }
-        let poll = AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf);
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        let this = &mut *self;
+        let poll = match &mut this.credit {
+            Some(writer) => writer.poll_slice(cx, &mut this.send, buf),
+            None => AsyncWrite::poll_write(Pin::new(&mut this.send), cx, buf),
+        };
         #[cfg(any(target_os = "linux", windows))]
         Self::writer_waiting(self._client.as_deref(), poll.is_pending());
         let n = std::task::ready!(poll)?;
@@ -197,6 +211,9 @@ impl AsyncWrite for Stream {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        // A cancelled pending write may still be queued on the group. The
+        // read half can outlive FIN. Sent payload keeps its own permits.
+        self.credit = None;
         AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx)
     }
 }

@@ -63,12 +63,19 @@ impl Snapshot {
     ) -> io::Result<Self> {
         // A cloned Config may start independent engines. Share no TLS
         // session state between them, even when both start concurrently.
+        #[cfg(any(target_os = "linux", windows))]
+        let upload_group = (cfg.hy_clients.len() > 1).then(hy::UploadGroup::default);
         let clients = std::mem::take(&mut cfg.hy_clients)
             .into_iter()
             .map(|(tag, prepared)| {
                 let client = match Arc::into_inner(prepared) {
                     Some(client) => client,
                     None => cfg.outbounds[cfg.indices[&tag]].hy_client()?,
+                };
+                #[cfg(any(target_os = "linux", windows))]
+                let client = match &upload_group {
+                    Some(group) => client.with_upload_group(group.clone()),
+                    None => client,
                 };
                 Ok((tag, Pool::new(client)))
             })

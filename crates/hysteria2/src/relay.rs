@@ -133,13 +133,16 @@ impl Stream {
                         && self
                             .inbound_streams
                             .as_ref()
-                            .is_some_and(|s| std::sync::Arc::strong_count(s) > 2);
+                            .is_some_and(crate::server::ActivePeer::contended);
                     #[cfg(not(feature = "server"))]
                     let share = false;
                     let written = write_turn(share, |cx| {
-                        let result = self
-                            .send
-                            .poll_write_chunks(cx, std::slice::from_mut(&mut pending));
+                        let result = crate::credit::poll_chunk(
+                            cx,
+                            &mut self.send,
+                            &mut self.credit,
+                            &mut pending,
+                        );
                         Self::writer_waiting(self._client.as_deref(), result.is_pending());
                         result
                     })
@@ -148,10 +151,10 @@ impl Stream {
                     {
                         bulk = self._client.is_none();
                     }
-                    if written.bytes == 0 {
+                    if written == 0 {
                         return Err(io::ErrorKind::WriteZero.into());
                     }
-                    sent(written.bytes);
+                    sent(written);
                 }
                 #[cfg(feature = "server")]
                 if start.should_yield(n) {

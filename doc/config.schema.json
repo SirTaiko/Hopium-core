@@ -1171,6 +1171,12 @@
                 "maximum": 33554432,
                 "default": 8388608
               },
+              "quic_peer_limit": {
+                "description": "Maximum concurrent QUIC connections on this listener, including pending handshakes and authentication. Defaults to 32 in client mode and 1024 in server mode. Changes affect new connections only.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
               "stream_send_budget": {
                 "description": "Bytes of TCP stream payload retained for QUIC retransmission across this listener. Restart required.",
                 "type": "integer",

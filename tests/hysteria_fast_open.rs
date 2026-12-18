@@ -1369,3 +1369,119 @@ async fn one_receive_thread_serves_independent_listeners_and_stops_after_the_las
     .await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn quic_peer_limit_reloads_independent_listeners() -> io::Result<()> {
+    timeout(Duration::from_secs(10), Box::pin(check_peer_reload())).await?
+}
+
+async fn check_peer_reload() -> io::Result<()> {
+    use hopium_core::{Apply, Control};
+    async fn eventually(c: &ClientConfig) -> io::Result<Client> {
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(peer) = c.connect().await {
+                    return Ok(peer);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?
+    }
+
+    let (cert, key, password) = credentials();
+    let listener = |tag: &str, n: usize| {
+        let mut item = json!({"type":"hysteria2","listen":"127.0.0.1","listen_port":0,"tag":tag,
+                "users":[{"password":password}],"tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()},
+                "quic_peer_limit":n});
+        if cfg!(target_os = "linux") {
+            item["udp_sockets"] = json!(2);
+        }
+        item
+    };
+    let mut doc = json!({"inbounds":[listener("first",1),{"type":"socks","tag":"middle","listen_port":0},listener("second",2)],
+            "outbounds":[{"type":"direct","tag":"local"}],"route":{"final":"local"}});
+    let parse = |v: &serde_json::Value| Config::parse(&v.to_string()).unwrap();
+    let engine = Engine::start(parse(&doc)).await?;
+    let original = engine.listeners().to_vec();
+    let client = |i: usize, auth: String| {
+        ClientConfig::new(
+            "127.0.0.1".into(),
+            original[i].1.port(),
+            "localhost".into(),
+            auth,
+            Some(cert.clone()),
+        )
+    };
+    let a = client(0, password.clone())?;
+    let b = client(2, password.clone())?;
+    let rejected = client(0, format!("{password}-wrong"))?.connect().await;
+    assert_eq!(
+        rejected.err().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let first = eventually(&a).await?;
+    assert!(a.connect().await.is_err());
+    let other = b.connect().await?;
+    let other2 = b.connect().await?;
+    assert!(b.connect().await.is_err());
+    let target = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = target.local_addr()?.to_string();
+    let mut stream = first.open_tcp(&addr).await?;
+    let (mut origin, _) = target.accept().await?;
+    let _same_connection = first.open_tcp(&addr).await?;
+    let _second_origin = target.accept().await?;
+    doc["inbounds"][0]["quic_peer_limit"] = json!(2);
+    assert_eq!(
+        engine.apply_revision(parse(&doc), Some(1)).await?,
+        Apply::Applied(2)
+    );
+    let added = a.connect().await?;
+    assert!(a.connect().await.is_err());
+    doc["optimisation"] = json!("server");
+    doc["inbounds"][0]["quic_peer_limit"] = json!(1);
+    assert_eq!(engine.apply(parse(&doc)).await?, Apply::Applied(3));
+    assert!(a.connect().await.is_err());
+    assert!(!added.is_closed() && !other.is_closed() && !other2.is_closed());
+    origin.write_all(b"ok").await?;
+    let mut reply = [0; 2];
+    stream.read_exact(&mut reply).await?;
+    assert_eq!(&reply, b"ok");
+    drop(added);
+    let mut failed = doc.clone();
+    failed["inbounds"][0]["quic_peer_limit"] = json!(4);
+    failed["inbounds"][2]["quic_peer_limit"] = json!(4);
+    assert!(
+        engine
+            .apply_revision(parse(&failed), Some(2))
+            .await
+            .is_err()
+    );
+    let invalid = Control {
+        selectors: [("missing".into(), "missing".into())].into(),
+        ..Default::default()
+    };
+    assert!(
+        engine
+            .apply_controlled(parse(&failed), Some(3), invalid)
+            .await
+            .is_err()
+    );
+    failed["inbounds"][2]["quic_stream_receive_window"] = json!(262144);
+    assert_eq!(engine.apply(parse(&failed)).await?, Apply::RestartRequired);
+    assert_eq!(engine.status().revision, 3);
+    assert!(a.connect().await.is_err() && b.connect().await.is_err());
+    drop((stream, _same_connection, first));
+    let _admitted = eventually(&a).await?;
+    assert!(a.connect().await.is_err());
+    doc["inbounds"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("quic_peer_limit");
+    assert_eq!(engine.apply(parse(&doc)).await?, Apply::Applied(4));
+    let _extra = a.connect().await?;
+    assert!(b.connect().await.is_err());
+    assert_eq!(engine.listeners(), original);
+    engine.shutdown().await;
+    Ok(())
+}

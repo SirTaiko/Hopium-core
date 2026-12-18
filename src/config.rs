@@ -174,6 +174,8 @@ pub(crate) struct Inbound {
     #[serde(default)]
     pub stream_send_budget: Option<usize>,
     #[serde(default)]
+    pub quic_peer_limit: Option<u16>,
+    #[serde(default)]
     pub quic_stream_receive_window: Option<u32>,
     #[serde(default)]
     pub udp_sockets: Option<usize>,
@@ -201,6 +203,18 @@ fn loopback() -> IpAddr {
     Ipv4Addr::LOCALHOST.into()
 }
 impl Inbound {
+    pub(crate) fn same_binding(&self, next: &Self) -> bool {
+        if self.kind == "hysteria2" && self.quic_peer_limit != next.quic_peer_limit {
+            // Only the admission override is hot. Keep comparing every
+            // socket, credential and transport setting for equality.
+            let mut updated = self.clone();
+            updated.quic_peer_limit = next.quic_peer_limit;
+            updated == *next
+        } else {
+            self == next
+        }
+    }
+
     pub fn addr(&self) -> SocketAddr {
         SocketAddr::new(self.listen, self.listen_port)
     }
@@ -455,6 +469,31 @@ impl Config {
                 "invalid JSON or duplicate member",
             )
         })?;
+        // Preserve the field path even if the schema's oneOf rejects
+        // the entire object. In particular serde Option accepts null.
+        for section in ["inbounds", "outbounds"] {
+            if let Some(entries) = value.get(section).and_then(Value::as_array) {
+                for (i, entry) in entries.iter().enumerate() {
+                    let Some(limit) = entry.get("quic_peer_limit") else {
+                        continue;
+                    };
+                    if section != "inbounds"
+                        || entry.get("type").and_then(Value::as_str) != Some("hysteria2")
+                    {
+                        return Err(error(
+                            format!("$/{section}/{i}/quic_peer_limit"),
+                            "only valid on a Hysteria2 inbound",
+                        ));
+                    }
+                    if !matches!(limit.as_u64(), Some(1..=65535)) {
+                        return Err(error(
+                            format!("$/{section}/{i}/quic_peer_limit"),
+                            "expected an integer from 1 to 65535",
+                        ));
+                    }
+                }
+            }
+        }
         if let Some(inbounds) = value.get("inbounds").and_then(Value::as_array) {
             for (index, inbound) in inbounds.iter().enumerate() {
                 if inbound.get("type").and_then(Value::as_str) == Some("tun")

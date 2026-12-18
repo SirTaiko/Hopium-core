@@ -1171,11 +1171,58 @@ type ListenerUpdates = Vec<usize>;
 #[cfg(not(feature = "tun"))]
 type ListenerUpdates = ();
 
+// One publication for the whole revision. Indices include non-HY listeners
+// and stay stable because hot_updates rejects reordering.
+#[cfg(feature = "hysteria2-inbound")]
+struct PeerLimits {
+    defaults: hy::ServerLimits,
+    overrides: Box<[Option<u16>]>,
+}
+
+#[cfg(feature = "hysteria2-inbound")]
+impl PeerLimits {
+    fn new(cfg: &Config) -> Self {
+        Self {
+            defaults: cfg.optimisation.hysteria_limits(),
+            overrides: cfg
+                .inbounds
+                .iter()
+                .map(|entry| entry.quic_peer_limit)
+                .collect(),
+        }
+    }
+
+    fn at(&self, index: usize) -> hy::ServerLimits {
+        let mut limits = self.defaults;
+        if let Some(peers) = self.overrides[index] {
+            limits.peers = usize::from(peers);
+        }
+        limits
+    }
+
+    fn log_changes(&self, cfg: &Config, old: Option<&Self>) {
+        let profile = match cfg.optimisation {
+            Optimisation::Client => "client",
+            Optimisation::Server => "server",
+        };
+        for (index, entry) in cfg.inbounds.iter().enumerate() {
+            if entry.kind == "hysteria2"
+                && old.is_none_or(|before| {
+                    before.defaults != self.defaults
+                        || before.overrides[index] != self.overrides[index]
+                })
+            {
+                tracing::info!(tag = ?entry.tag, profile, quic_peer_limit = self.at(index).peers, "Hysteria2 admission");
+            }
+        }
+    }
+}
+
 pub struct Engine {
     pub(crate) shared: Arc<Shared>,
     listeners: Vec<(String, SocketAddr)>,
     #[cfg(feature = "hysteria2-inbound")]
-    peer_limits: watch::Sender<hy::ServerLimits>,
+    peer_limits: watch::Sender<PeerLimits>,
     tun_names: Vec<(String, String)>,
     #[cfg(feature = "tun")]
     tuns: HashMap<String, std::sync::Weak<crate::tun::Control>>,
@@ -1258,7 +1305,7 @@ impl Engine {
         let tun_names = Vec::new();
         let mut listeners = vec![];
         #[cfg(feature = "hysteria2-inbound")]
-        let (peer_limits, limit) = watch::channel(cfg.optimisation.hysteria_limits());
+        let (peer_limits, limit) = watch::channel(PeerLimits::new(&cfg));
         #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
         let socket_plan = |entry: &Inbound| {
             cfg.optimisation.hysteria_socket_plan(
@@ -1294,7 +1341,7 @@ impl Engine {
         let mut tuns = vec![];
         #[cfg(feature = "tun")]
         let mut tun_names = vec![];
-        for entry in &cfg.inbounds {
+        for (_index, entry) in cfg.inbounds.iter().enumerate() {
             #[cfg(feature = "tun")]
             if entry.kind == "tun" {
                 let tun = crate::tun::Prepared::open(
@@ -1332,7 +1379,7 @@ impl Engine {
                     };
                     let current = limit.clone();
                     let s = hy::Server::bind_with_limits(entry.addr(), server, move || {
-                        *current.borrow()
+                        current.borrow().at(_index)
                     })?;
                     let addr = s.local_addr()?;
                     (Listener::Hy(s), addr)
@@ -1352,6 +1399,8 @@ impl Engine {
             .prepare_sets(choices.clone(), mode.as_str(), 0)
             .await?;
         snapshot.sets.publish(initial_sets)?;
+        #[cfg(feature = "hysteria2-inbound")]
+        limit.borrow().log_changes(&snapshot.cfg, None);
         let (shared, probes) = Shared::active(snapshot.clone(), tasks, mode, choices);
         for (inbound, socket) in bound {
             let owner = shared.clone();
@@ -1626,12 +1675,17 @@ impl Engine {
             return None;
         }
         #[cfg(not(feature = "tun"))]
-        return (new.inbounds == old.inbounds).then_some(());
+        return old
+            .inbounds
+            .iter()
+            .zip(&new.inbounds)
+            .all(|(a, b)| a.same_binding(b))
+            .then_some(());
         #[cfg(feature = "tun")]
         {
             let mut updates = Vec::new();
             for (i, (before, after)) in old.inbounds.iter().zip(&new.inbounds).enumerate() {
-                if before == after {
+                if before.same_binding(after) {
                     continue;
                 }
                 let tun = self.tuns.get(&before.tag)?.upgrade()?;
@@ -1758,8 +1812,11 @@ impl Engine {
         l.advance_network();
         staged_dns.disarm();
         #[cfg(feature = "hysteria2-inbound")]
-        self.peer_limits
-            .send_replace(next.cfg.optimisation.hysteria_limits());
+        {
+            let limits = PeerLimits::new(&next.cfg);
+            limits.log_changes(&next.cfg, Some(&self.peer_limits.borrow()));
+            self.peer_limits.send_replace(limits);
+        }
         let grew = next.cfg.optimisation.connection_slots()
             > l.snapshot.cfg.optimisation.connection_slots();
         l.snapshot = next.clone();
@@ -1834,7 +1891,7 @@ async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {
     let extra = timeout(Duration::from_secs(1), pending).await.unwrap();
     #[cfg(feature = "hysteria2-inbound")]
     assert_eq!(
-        *engine.peer_limits.borrow(),
+        engine.peer_limits.borrow().defaults,
         hy::ServerLimits {
             peers: 1024,
             udp_burst: true
@@ -1843,7 +1900,7 @@ async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {
     engine.apply(Config::parse("{}").unwrap()).await.unwrap();
     #[cfg(feature = "hysteria2-inbound")]
     assert_eq!(
-        *engine.peer_limits.borrow(),
+        engine.peer_limits.borrow().defaults,
         hy::ServerLimits {
             peers: 32,
             udp_burst: false

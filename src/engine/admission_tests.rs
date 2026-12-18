@@ -113,3 +113,79 @@ async fn http_connect_holds_the_slot_until_the_tunnel_closes() -> io::Result<()>
     engine.shutdown().await;
     Ok(())
 }
+
+#[cfg(feature = "hysteria2-inbound")]
+#[test]
+fn quic_peer_limit_validation_and_effective_limits() {
+    use serde_json::json;
+    let pair = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let mut doc = json!({"inbounds":[{
+        "type":"hysteria2","listen_port":0,"users":[{"password":"fixture"}],
+        "tls":{"enabled":true,"certificate":pair.cert.pem(),"key":pair.signing_key.serialize_pem()}
+    }]});
+    for (profile, default, burst) in [("client", 32, false), ("server", 1024, true)] {
+        doc["optimisation"] = json!(profile);
+        for n in [
+            None,
+            Some(1),
+            Some(1024),
+            Some(1025),
+            Some(2048),
+            Some(10000),
+            Some(65535),
+        ] {
+            if let Some(limit) = n {
+                doc["inbounds"][0]["quic_peer_limit"] = json!(limit);
+            } else {
+                doc["inbounds"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("quic_peer_limit");
+            }
+            let cfg = Config::parse(&doc.to_string()).unwrap();
+            assert_eq!(
+                PeerLimits::new(&cfg).at(0),
+                hy::ServerLimits {
+                    peers: n.unwrap_or(default),
+                    udp_burst: burst
+                }
+            );
+            if burst {
+                assert_eq!(cfg.optimisation.connection_slots(), 2048);
+                assert_eq!(cfg.optimisation.max_flows(), 4096);
+            }
+        }
+    }
+    let schema: serde_json::Value = serde_json::from_str(crate::config::SCHEMA).unwrap();
+    let validate = jsonschema::validator_for(&schema).unwrap();
+    assert!(validate.is_valid(&doc));
+    for v in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!(65536),
+        json!("32"),
+        json!(false),
+        json!(null),
+        json!({}),
+        json!([]),
+    ] {
+        doc["inbounds"][0]["quic_peer_limit"] = v;
+        assert!(!validate.is_valid(&doc));
+        assert_eq!(
+            Config::parse(&doc.to_string()).err().unwrap().path,
+            "$/inbounds/0/quic_peer_limit"
+        );
+    }
+    for (section, typ) in [
+        ("inbounds", "socks"),
+        ("outbounds", "direct"),
+        ("outbounds", "hysteria2"),
+    ] {
+        let v = json!({(section):[{"type":typ,"quic_peer_limit":1}]});
+        assert_eq!(
+            Config::parse(&v.to_string()).err().unwrap().path,
+            format!("$/{section}/0/quic_peer_limit")
+        );
+    }
+}

@@ -80,13 +80,15 @@ fn windows_shape(profile: &mut Value) {
 fn admission_engine(cfg: Config) -> Engine {
     // Use the ordinary generation, resolver, groups, rule sets and flow path.
     // OS listeners and periodic remote jobs have their own integration tests.
+    #[cfg(feature = "hysteria2-inbound")]
+    let peer_limits = watch::channel(PeerLimits::new(&cfg)).0;
     let tasks = TaskTracker::new();
     let snap =
         Arc::new(Snapshot::new(cfg, crate::platform::Egress::default(), tasks.clone()).unwrap());
     let (shared, _) = Shared::active(snap, tasks, Mode::Rule, Arc::default());
     Engine {
         #[cfg(feature = "hysteria2-inbound")]
-        peer_limits: watch::channel(shared.optimisation().hysteria_limits()).0,
+        peer_limits,
         shared,
         listeners: vec![],
         tun_names: vec![],

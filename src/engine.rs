@@ -260,13 +260,15 @@ impl Inbound {
     }
     #[cfg(feature = "hysteria2-inbound")]
     pub(crate) fn hy_server(&self) -> io::Result<hy::ServerConfig> {
-        hy::ServerConfig::new(
+        let mut server = hy::ServerConfig::new(
             &self.tls.certificate.join("\n"),
             &self.tls.key.join("\n"),
             self.users.iter().map(|u| u.password.clone()).collect(),
-        )?
-        .with_bbr_profile(&self.bbr_profile)?
-        .with_bandwidth(
+        )?;
+        if let Some(bytes) = self.stream_send_budget {
+            server = server.with_stream_send_budget(bytes)?;
+        }
+        server.with_bbr_profile(&self.bbr_profile)?.with_bandwidth(
             self.up_mbps as u64,
             self.down_mbps as u64,
             self.ignore_client_bandwidth,

@@ -974,6 +974,41 @@ async fn quic_fallback_after_two_silent_peers_releases_losing_sockets() -> io::R
     Ok(())
 }
 
+#[tokio::test]
+async fn listener_stream_budget_is_bounded_and_only_changes_on_restart() -> io::Result<()> {
+    use mvpn_core::Apply;
+    const MIB: usize = 1024 * 1024;
+    let (cert, key, password) = credentials();
+    let make = |bytes| {
+        Config::parse(
+            &json!({"inbounds":[{
+                "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
+                "users":[{"password":password}],
+                "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()},
+                "stream_send_budget":bytes
+            }]})
+            .to_string(),
+        )
+    };
+    for rejected in [0, 16 * MIB, 32 * MIB - 1, 256 * MIB + 1] {
+        assert!(make(rejected).is_err());
+    }
+    let engine = Engine::start(make(32 * MIB).unwrap()).await?;
+    assert_eq!(
+        engine.apply(make(32 * MIB).unwrap()).await?,
+        Apply::Applied(2)
+    );
+    for other in [64, 96, 128, 256] {
+        assert_eq!(
+            engine.apply(make(other * MIB).unwrap()).await?,
+            Apply::RestartRequired
+        );
+        assert_eq!(engine.status().revision, 2);
+    }
+    engine.shutdown().await;
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Result<()> {

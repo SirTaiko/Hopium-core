@@ -23,6 +23,7 @@ pub struct ServerConfig {
     bbr_profile: crate::BbrProfile,
     receive_bytes_per_second: u64,
     ignore_client_bandwidth: bool,
+    stream_send_budget: usize,
     crypto: quinn::ServerConfig,
     #[cfg(target_os = "linux")]
     udp_sockets: usize,
@@ -61,6 +62,7 @@ impl ServerConfig {
             bbr_profile: Default::default(),
             receive_bytes_per_second: 0,
             ignore_client_bandwidth: false,
+            stream_send_budget: 64 * 1024 * 1024,
             crypto,
             #[cfg(target_os = "linux")]
             udp_sockets: 1,
@@ -70,6 +72,17 @@ impl ServerConfig {
             udp_receiver: None,
             passwords: Arc::new(passwords),
         })
+    }
+
+    /// Limit TCP stream payload retained for retransmission across the entire
+    /// listener. The budget is in bytes, independent of QUIC flow control
+    /// and UDP socket sizes. Leave room for at least two full send windows.
+    pub fn with_stream_send_budget(mut self, bytes: usize) -> io::Result<Self> {
+        if !(32 * 1024 * 1024..=256 * 1024 * 1024).contains(&bytes) {
+            return Err(invalid("expected a stream send budget of 32 to 256 MiB"));
+        }
+        self.stream_send_budget = bytes;
+        Ok(self)
     }
 
     /// Use a bounded SO_REUSEPORT group sharing one QUIC connection table.
@@ -238,9 +251,13 @@ impl Server {
         };
         let (sender, receiver) = mpsc::channel(64);
         let incoming = endpoint.clone();
+        let credit = crate::credit::Pool::new(config.stream_send_budget);
+        tracing::info!(
+            bytes = config.stream_send_budget,
+            "Hysteria2 stream send budget"
+        );
         let driver = tokio::spawn(async move {
             let mut peers = JoinSet::new();
-            let credit = crate::credit::Pool::new(256 * 1024 * 1024);
             loop {
                 tokio::select! {
                     conn = incoming.accept() => {

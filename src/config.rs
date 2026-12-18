@@ -172,6 +172,8 @@ pub(crate) struct Inbound {
     #[serde(default)]
     pub ignore_client_bandwidth: bool,
     #[serde(default)]
+    pub stream_send_budget: Option<usize>,
+    #[serde(default)]
     pub udp_sockets: Option<usize>,
     #[serde(default)]
     pub udp_receive_thread: Option<bool>,

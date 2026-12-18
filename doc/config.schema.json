@@ -1164,6 +1164,13 @@
                 "minimum": 0,
                 "maximum": 4294967295
               },
+              "stream_send_budget": {
+                "description": "Bytes of TCP stream payload retained for QUIC retransmission across this listener. Restart required.",
+                "type": "integer",
+                "minimum": 33554432,
+                "maximum": 268435456,
+                "default": 67108864
+              },
               "udp_sockets": {
                 "description": "Linux queues sharing the listener's QUIC endpoint. Restart required.",
                 "type": "integer",

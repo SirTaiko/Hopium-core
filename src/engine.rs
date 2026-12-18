@@ -565,6 +565,12 @@ impl Shared {
         self.state.send_replace(live.status());
         live.snapshot.refresh_stop.cancel();
         live.probes.cancel();
+        // An embedder may keep the stopped Engine alive. Release idle
+        // primaries and cancel their in-progress dials on internal stops
+        // too. Pool::clear does not acquire Live or wait for stream tasks.
+        for pool in live.snapshot.clients.values() {
+            pool.clear();
+        }
         self.stop.cancel();
     }
 
@@ -1765,10 +1771,6 @@ impl Engine {
         self.shared.tasks.close();
         self.shared.tasks.wait().await;
         self.shared.udp_queue_drops.report();
-        let snapshot = self.shared.live.lock().unwrap().snapshot.clone();
-        for pool in snapshot.clients.values() {
-            pool.clear();
-        }
     }
 }
 impl Drop for Engine {

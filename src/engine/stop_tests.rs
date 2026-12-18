@@ -155,3 +155,58 @@ async fn concurrent_stop_and_drop_publish_once() {
     observer.changed().await.unwrap();
     assert!(!observer.borrow().running);
 }
+
+#[cfg(all(feature = "tun", feature = "hysteria2-inbound"))]
+#[tokio::test]
+async fn internal_stop_releases_an_idle_quic_primary_before_explicit_shutdown() -> io::Result<()> {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap()
+        .pem();
+    let password = getrandom::u64().unwrap().to_string();
+    let peer = hy::Server::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        hy::ServerConfig::new(&cert, &key.serialize_pem(), vec![password.clone()])?,
+    )?;
+    let cfg = serde_json::json!({"outbounds":[{
+        "type":"hysteria2", "tag":"hy","server":"127.0.0.1","server_port":peer.local_addr()?.port(),
+        "password":password,"tls":{"enabled":true,"server_name":"localhost","certificate":cert}
+    }]});
+    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    let ctx = engine.shared.context();
+    let outbound = &ctx.snapshot.cfg.outbounds[0];
+    let local = ctx
+        .snapshot
+        .hy_udp(&ctx, outbound, tokio::time::Instant::now() + DEADLINE)
+        .await?;
+    local.send("127.0.0.1:53", b"test")?;
+    let hy::Request::Udp(mut remote) = timeout(Duration::from_secs(2), peer.accept()).await??
+    else {
+        panic!("expected UDP");
+    };
+    assert_eq!(remote.recv().await?.1, b"test");
+    drop(local);
+    // Keep Engine and its snapshot alive like an embedding application.
+    // The idle primary would otherwise continue sending QUIC keepalives.
+    engine
+        .shared
+        .supervise_tun(std::future::ready(Ok(())))
+        .await;
+    engine.wait_stopped().await;
+    assert!(!engine.status().running);
+    assert!(
+        timeout(Duration::from_secs(2), remote.recv())
+            .await?
+            .is_err()
+    );
+    assert!(
+        ctx.snapshot
+            .hy_udp(&ctx, outbound, tokio::time::Instant::now() + DEADLINE)
+            .await
+            .is_err()
+    );
+    engine.shutdown().await;
+    Ok(())
+}

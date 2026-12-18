@@ -483,7 +483,7 @@ impl Live {
 pub(crate) struct Shared {
     live: Mutex<Live>,
     state: watch::Sender<Status>,
-    pub stop: CancellationToken,
+    stop: CancellationToken,
     pub tasks: TaskTracker,
     slot_available: Notify,
     pub udp_queue_drops: crate::datagram::UdpQueueDrops,
@@ -541,6 +541,67 @@ impl Shared {
         });
         (shared, probes)
     }
+
+    fn request_stop(&self) {
+        self.stop_locked(&mut self.live.lock().unwrap());
+    }
+
+    // Reload already holds Live. Publish before waking wait_stopped() or
+    // cancelling flows, whose Drop also publishes a connection count.
+    fn stop_locked(&self, live: &mut Live) {
+        if !live.running {
+            return;
+        }
+        live.running = false;
+        self.state.send_replace(live.status());
+        live.snapshot.refresh_stop.cancel();
+        live.probes.cancel();
+        self.stop.cancel();
+    }
+
+    #[cfg(feature = "tun")]
+    async fn supervise_tun(&self, run: impl Future<Output = io::Result<()>>) {
+        let result = tokio::select! {
+            _ = self.stop.cancelled() => return,
+            result = run => result,
+        };
+        if let Err(e) = result {
+            tracing::error!(kind = ?e.kind(), "TUN stopped");
+        }
+        self.request_stop();
+    }
+
+    /// Roll back every already-applied change, even if a previous restore
+    /// failed. BrokenPipe from the platform means its own rollback failed.
+    #[cfg(feature = "tun")]
+    fn publish_with_tuns<T>(
+        &self,
+        live: &mut Live,
+        updates: &[T],
+        apply: impl Fn(&T) -> io::Result<()>,
+        restore: impl Fn(&T) -> io::Result<()>,
+        publish: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut applied = 0;
+        let result = updates.iter().try_for_each(|update| {
+            apply(update)?;
+            applied += 1;
+            Ok::<_, io::Error>(())
+        });
+        let mut lost = matches!(&result, Err(e) if e.kind() == io::ErrorKind::BrokenPipe);
+        result.and_then(|()| publish()).inspect_err(|_| {
+            for update in updates[..applied].iter().rev() {
+                if restore(update).is_err() {
+                    tracing::error!("failed to restore TUN policy");
+                    lost = true;
+                }
+            }
+            if lost {
+                self.stop_locked(live);
+            }
+        })
+    }
+
     pub(crate) fn context(&self) -> crate::resolve::Context {
         self.live.lock().unwrap().context()
     }
@@ -553,7 +614,7 @@ impl Shared {
         // Count existing admissions against the current profile, even across
         // reloads. A lower limit drains naturally as sessions finish.
         let mut live = self.live.lock().unwrap();
-        if live.admitted >= live.snapshot.cfg.optimisation.connection_slots() {
+        if !live.running || live.admitted >= live.snapshot.cfg.optimisation.connection_slots() {
             return None;
         }
         live.admitted += 1;
@@ -1266,10 +1327,7 @@ impl Engine {
         for (tag, tun) in tuns {
             let owner = shared.clone();
             shared.tasks.spawn(async move {
-                tokio::select! {_=owner.stop.cancelled()=>{},r=tun.run(&owner,&tag)=>{
-                    if let Err(e)=r{tracing::error!(kind=?e.kind(),"TUN stopped");}
-                    owner.stop.cancel();
-                }}
+                owner.supervise_tun(tun.run(&owner, &tag)).await;
             });
         }
         shared.start_probes(&snapshot, &probes);
@@ -1593,10 +1651,12 @@ impl Engine {
         #[cfg(not(feature = "tun"))]
         let () = planned;
         #[cfg(feature = "tun")]
+        let current = l.snapshot.clone();
+        #[cfg(feature = "tun")]
         let updates = planned
             .into_iter()
             .map(|index| {
-                let before = &l.snapshot.cfg.inbounds[index];
+                let before = &current.cfg.inbounds[index];
                 let after = &next.cfg.inbounds[index];
                 let tun = self
                     .tuns
@@ -1607,19 +1667,15 @@ impl Engine {
             })
             .collect::<io::Result<Vec<_>>>()?;
         #[cfg(feature = "tun")]
-        for (i, update) in updates.iter().enumerate() {
-            if let Err(e) = update.tun.update(update.before, update.after) {
-                self.rollback_tun(&updates[..i]);
-                if e.kind() == io::ErrorKind::BrokenPipe {
-                    self.shared.stop.cancel();
-                }
-                return Err(e);
-            }
-        }
-        let publication = next.sets.publish(pending);
-        #[cfg(feature = "tun")]
-        let publication = publication.inspect_err(|_| self.rollback_tun(&updates));
-        publication?;
+        self.shared.publish_with_tuns(
+            &mut l,
+            &updates,
+            |u| u.tun.update(u.before, u.after),
+            |u| u.tun.update(u.after, u.before),
+            || next.sets.publish(pending),
+        )?;
+        #[cfg(not(feature = "tun"))]
+        next.sets.publish(pending)?;
         let choices = if changed.is_cancelled() {
             effective_choices(&next.cfg, &l.choices, &control.selectors)
         } else {
@@ -1649,16 +1705,6 @@ impl Engine {
         self.shared.start_probes(&next, &probes);
         Ok(Apply::Applied(revision))
     }
-    #[cfg(feature = "tun")]
-    fn rollback_tun(&self, updates: &[TunUpdate<'_>]) {
-        for update in updates.iter().rev() {
-            if update.tun.update(update.after, update.before).is_err() {
-                tracing::error!("failed to restore TUN policy");
-                self.shared.stop.cancel();
-            }
-        }
-    }
-
     /// Time until a TCP stream through this exact outbound can exchange caller-supplied bytes.
     pub async fn probe(
         &self,
@@ -1682,13 +1728,7 @@ impl Engine {
         })=>r?}
     }
     pub async fn shutdown(&self) {
-        self.shared.stop.cancel();
-        {
-            let mut live = self.shared.live.lock().unwrap();
-            live.snapshot.refresh_stop.cancel();
-            live.running = false;
-            self.shared.state.send_replace(live.status());
-        }
+        self.shared.request_stop();
         self.shared.tasks.close();
         self.shared.tasks.wait().await;
         self.shared.udp_queue_drops.report();
@@ -1700,11 +1740,7 @@ impl Engine {
 }
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.shared.stop.cancel();
-        let mut l = self.shared.live.lock().unwrap();
-        l.snapshot.refresh_stop.cancel();
-        l.running = false;
-        self.shared.state.send_replace(l.status());
+        self.shared.request_stop();
     }
 }
 
@@ -1713,6 +1749,9 @@ mod profile_tests;
 
 #[cfg(test)]
 mod admission_tests;
+
+#[cfg(test)]
+mod stop_tests;
 
 #[tokio::test]
 async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {

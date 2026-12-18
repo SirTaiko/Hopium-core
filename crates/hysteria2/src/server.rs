@@ -142,6 +142,13 @@ pub struct Server {
     driver: JoinHandle<()>,
 }
 
+// A completed task remains in JoinSet until joined. Only pay for
+// synchronous reaping when dispatch would otherwise reject a new arrival.
+fn has_room<T: 'static>(tasks: &mut JoinSet<T>, limit: usize) -> bool {
+    while tasks.len() >= limit && tasks.try_join_next().is_some() {}
+    tasks.len() < limit
+}
+
 impl Server {
     pub fn bind(addr: SocketAddr, config: ServerConfig) -> io::Result<Self> {
         Self::bind_with_peer_limit(addr, config, watch::channel(32).1)
@@ -189,7 +196,7 @@ impl Server {
                     conn = incoming.accept() => {
                         let Some(conn) = conn else { break };
                         let limits = limits();
-                        if peers.len() >= limits.peers { conn.refuse(); continue; }
+                        if !has_room(&mut peers, limits.peers) { conn.refuse(); continue; }
                         let sender = sender.clone();
                         let config = config.clone();
                         peers.spawn(async move {
@@ -269,7 +276,8 @@ async fn serve_peer(
         tokio::select! {
             streams = conn.accept_bi() => {
                 let (send, recv) = streams.map_err(io::Error::other)?;
-                if tasks.len() > 64 { continue; }
+                // One datagram router and up to 64 stream handshakes.
+                if !has_room(&mut tasks, 65) { continue; }
                 if budget.compact() {
                     let rtt = conn.rtt();
                     if let Some(limit) = budget.opened(rtt, send.stopped()) {
@@ -401,4 +409,31 @@ async fn tcp_request(
             inbound_streams: Some(token),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn admission_reaps_only_completed_work_and_honours_a_lower_limit() {
+        let mut tasks = JoinSet::new();
+        let pending = tasks.spawn(std::future::pending::<()>());
+        let done = tasks.spawn(async {});
+        while !done.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(tasks.len(), 2);
+        assert!(has_room(&mut tasks, 2));
+        assert_eq!(tasks.len(), 1);
+        assert!(!has_room(&mut tasks, 1));
+        assert!(!has_room(&mut tasks, 0));
+        assert!(!pending.is_finished());
+        pending.abort();
+        while !pending.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(has_room(&mut tasks, 1));
+        assert!(tasks.is_empty());
+    }
 }

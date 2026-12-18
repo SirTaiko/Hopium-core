@@ -31,7 +31,7 @@ use crate::{
     wire::{Target, invalid},
 };
 
-/// A router origin for local ICMP errors. A /32 or /128 TUN still supports
+/// A neighbour for automatic DNS, ICMP and routes. A /32 or /128 TUN still supports
 /// TCP and UDP even if the owner provided no on-link peer address.
 pub(crate) fn control_peer(prefixes: &[IpNet], v6: bool) -> Option<std::net::IpAddr> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -52,7 +52,9 @@ pub(crate) fn control_peer(prefixes: &[IpNet], v6: bool) -> Option<std::net::IpA
                 u128::from(net.broadcast()),
             ),
         };
-        if !(lo..=hi).contains(&x) {
+        // An IPv6 interface may itself use the all-zero host identifier.
+        // Keep it out of the candidate set, without discarding the prefix.
+        if local.is_ipv4() && !(lo..=hi).contains(&x) {
             continue;
         }
         let candidate = (1..=prefixes.len() + 1)

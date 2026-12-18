@@ -662,22 +662,15 @@ impl Config {
                     ));
                 }
                 if listener.dns_mode != "disabled" && listener.dns_address.is_empty() {
-                    for net in &listener.address {
-                        let next = match net.addr() {
-                            IpAddr::V4(ip) => {
-                                u32::from(ip).checked_add(1).map(|n| IpAddr::V4(n.into()))
+                    #[cfg(feature = "tun")]
+                    {
+                        // Same on-link neighbour as ICMP and the Windows next hop.
+                        // Preserve the family order configured by the caller.
+                        let first_v6 = listener.address[0].addr().is_ipv6();
+                        for v6 in [first_v6, !first_v6] {
+                            if let Some(ip) = crate::tun::control_peer(&listener.address, v6) {
+                                listener.dns_address.push(ip);
                             }
-                            IpAddr::V6(ip) => {
-                                u128::from(ip).checked_add(1).map(|n| IpAddr::V6(n.into()))
-                            }
-                        };
-                        if let Some(ip) = next.filter(|a| net.contains(a))
-                            && !listener
-                                .dns_address
-                                .iter()
-                                .any(|v| v.is_ipv4() == ip.is_ipv4())
-                        {
-                            listener.dns_address.push(ip);
                         }
                     }
                     if listener.dns_address.is_empty() {
@@ -690,6 +683,13 @@ impl Config {
                 if listener.dns_address.iter().any(|ip| {
                     ip.is_unspecified()
                         || ip.is_multicast()
+                        || matches!(ip, IpAddr::V4(v4) if v4.is_broadcast())
+                        || listener.address.iter().any(|net| {
+                            net.addr() == *ip
+                                || matches!((net, ip),
+                                (IpNet::V4(v4), IpAddr::V4(addr)) if v4.prefix_len() <= 30
+                                    && (*addr == v4.network() || *addr == v4.broadcast()))
+                        })
                         || !listener
                             .address
                             .iter()
@@ -1054,6 +1054,73 @@ mod schema_tests {
                 super::Config::parse_document(&text).is_ok(),
                 valid,
                 "{host}"
+            );
+        }
+    }
+
+    #[cfg(feature = "tun")]
+    #[test]
+    fn tun_dns_uses_a_free_on_link_address() {
+        let parse = |addresses: &[&str]| {
+            let config =
+                json!({"inbounds":[{"type":"tun","dns_mode":"native","address":addresses}]});
+            super::Config::parse(&config.to_string()).map(|cfg| {
+                cfg.inbounds[0]
+                    .dns_address
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+        };
+        for (prefix, dns) in [
+            ("192.0.2.1/30", "192.0.2.2"),
+            ("192.0.2.2/30", "192.0.2.1"),
+            ("192.0.2.0/31", "192.0.2.1"),
+            ("192.0.2.1/31", "192.0.2.0"),
+            ("2001:db8::/64", "2001:db8::1"),
+            ("2001:db8::2/126", "2001:db8::3"),
+            ("2001:db8::3/126", "2001:db8::2"),
+            ("2001:db8::/127", "2001:db8::1"),
+            ("2001:db8::1/127", "2001:db8::"),
+        ] {
+            assert_eq!(parse(&[prefix]).unwrap(), [dns], "{prefix}");
+        }
+        assert_eq!(
+            parse(&["2001:db8::1/126", "2001:db8::2/128", "192.0.2.2/30"]).unwrap(),
+            ["2001:db8::3", "192.0.2.1"]
+        );
+        assert_eq!(
+            parse(&["192.0.2.2/32", "2001:db8::2/126"]).unwrap(),
+            ["2001:db8::3"]
+        );
+        for addresses in [
+            &["192.0.2.1/32"][..],
+            &["2001:db8::1/128"],
+            &["2001:db8::/127", "2001:db8::1/127"],
+        ] {
+            let error = parse(addresses).unwrap_err();
+            assert_eq!(error.path, "$/inbounds/0/dns_address");
+            assert!(error.message.contains("no usable DNS"));
+        }
+    }
+
+    #[cfg(feature = "tun")]
+    #[test]
+    fn explicit_tun_dns_may_be_off_link_but_must_be_usable() {
+        for (dns, ok) in [
+            ("192.0.2.0", false),
+            ("192.0.2.1", true),
+            ("192.0.2.2", false),
+            ("192.0.2.3", false),
+            ("255.255.255.255", false),
+            ("198.51.100.10", true),
+        ] {
+            let config = json!({"inbounds":[{"type":"tun","dns_mode":"native",
+                "address":"192.0.2.2/30", "dns_address":dns}]});
+            assert_eq!(
+                super::Config::parse(&config.to_string()).is_ok(),
+                ok,
+                "{dns}"
             );
         }
     }

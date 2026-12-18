@@ -213,6 +213,34 @@ with socketserver.ThreadingTCPServer(("198.51.100.40", 19082), Echo) as server:
         def link():
             return json.loads(command("ip", "-j", "link", "show", "managed0"))[0]
 
+        # Check both what the OS was told to use and where packets actually go.
+        # Leave automatic routes disabled so the on-link TUN prefix alone has
+        # to carry both UDP and TCP DNS queries.
+        for prefix, dns_peer in [
+            ("192.0.2.1/30", "192.0.2.2"),
+            ("192.0.2.2/30", "192.0.2.1"),
+            ("192.0.2.0/31", "192.0.2.1"),
+            ("192.0.2.1/31", "192.0.2.0"),
+            ("2001:db8:40::2/126", "2001:db8:40::3"),
+            ("2001:db8:40::1/127", "2001:db8:40::"),
+        ]:
+            tun = {"type": "tun", "interface_name": "managed0", "address": prefix,
+                   "dns_mode": "hijack", "auto_route": False}
+            with core({"inbounds": [tun], "dns": config["dns"]}):
+                wait_for(lambda: any(line.partition("(managed0):")[2].strip()
+                                     for line in command("resolvectl", "dns").splitlines()))
+                actual = command("resolvectl", "dns", "managed0").split()[-1]
+                assert actual == dns_peer, (prefix, dns_peer, actual)
+                wait_for(lambda: "tentative" not in command("ip", "addr", "show", "dev", "managed0"))
+                assert uplink(dns_peer) == "managed0"
+                for transport in ("+notcp", "+tcp"):
+                    answer = command("dig", "+tries=1", "+time=3", "+noedns", transport,
+                                     "@" + dns_peer, "policy.example.test", "A", "+short")
+                    assert answer.strip() == "192.0.2.77", (prefix, dns_peer, transport, answer)
+            wait_for(lambda: command("resolvectl", "dns") == original_dns)
+            assert snapshot() == before
+            print(f"TUN {prefix} auto DNS {dns_peer} UDP and TCP passed")
+
         for crash in (False, True):
             with core(config) as (proc, path):
                 wait_for(lambda:"managed0" in {n for _,n in socket.if_nameindex()} and

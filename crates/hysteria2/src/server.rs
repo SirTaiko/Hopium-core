@@ -28,7 +28,7 @@ pub struct ServerConfig {
 impl ServerConfig {
     pub fn new(cert_pem: &str, key_pem: &str, passwords: Vec<String>) -> io::Result<Self> {
         if passwords.is_empty()
-            || passwords.len() > 256
+            || passwords.len() > 1024
             || passwords.iter().any(|p| !valid_password(p))
         {
             return Err(invalid("invalid Hysteria2 users"));

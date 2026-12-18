@@ -344,7 +344,7 @@ impl Optimisation {
         mvpn_hysteria2::ServerLimits {
             peers: match self {
                 Self::Client => 32,
-                Self::Server => 128,
+                Self::Server => 1024,
             },
             udp_burst: self == Self::Server,
         }

@@ -1140,7 +1140,8 @@
                 "items": {
                   "$ref": "#/$defs/hyUser"
                 },
-                "minItems": 1
+                "minItems": 1,
+                "maxItems": 1024
               },
               "tls": {
                 "$ref": "#/$defs/serverTls"

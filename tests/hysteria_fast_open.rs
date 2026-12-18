@@ -84,6 +84,45 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn one_server_listener_accepts_the_last_user_at_capacity() -> io::Result<()> {
+    let (cert, key, prefix) = credentials();
+    let mut passwords: Vec<_> = (0..1024).map(|i| format!("{prefix}-{i}")).collect();
+    let inbound = |passwords: &[String]| {
+        let users: Vec<_> = passwords.iter().map(|p| json!({"password":p})).collect();
+        Config::parse(
+            &json!({
+                "optimisation":"server",
+                "inbounds":[{
+                    "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
+                    "users":users,
+                    "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()}
+                }]
+            })
+            .to_string(),
+        )
+    };
+    let engine = Engine::start(inbound(&passwords).unwrap()).await?;
+    let port = engine.listeners()[0].1.port();
+    let client = |password| {
+        ClientConfig::new(
+            "127.0.0.1".into(),
+            port,
+            "localhost".into(),
+            password,
+            Some(cert.clone()),
+        )
+    };
+    let _last = client(passwords.last().unwrap().clone())?.connect().await?;
+    let extra = format!("{prefix}-1024");
+    assert!(client(extra.clone())?.connect().await.is_err());
+    engine.shutdown().await;
+    passwords.push(extra);
+    assert!(inbound(&passwords).is_err());
+    assert!(ServerConfig::new(&cert, &key.serialize_pem(), passwords).is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn cloned_configs_start_independent_hysteria_clients_and_listeners() -> io::Result<()> {
     let (cert, key, password) = credentials();
     let parse = |value: serde_json::Value| Config::parse(&value.to_string()).unwrap();

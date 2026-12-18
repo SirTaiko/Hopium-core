@@ -1733,7 +1733,7 @@ async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {
     assert_eq!(
         *engine.peer_limits.borrow(),
         hy::ServerLimits {
-            peers: 128,
+            peers: 1024,
             udp_burst: true
         }
     );

@@ -42,21 +42,34 @@ impl Queue {
         self.used
     }
     pub fn reserve(&mut self, size: usize) -> io::Result<()> {
-        if size <= self.data.len() {
+        if self.try_grow(size, 0)? {
             return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            "TUN TCP byte budget exhausted",
+        ))
+    }
+    // A competing stream can temporarily own the remaining device budget.
+    // Distinguish that case from an actual allocator failure.
+    fn try_grow(&mut self, size: usize, keep_free: usize) -> io::Result<bool> {
+        if size <= self.data.len() {
+            return Ok(true);
         }
         let capacity = size.next_power_of_two().max(512);
         let charge = capacity - self.data.len();
-        let exhausted =
-            || io::Error::new(io::ErrorKind::OutOfMemory, "TUN TCP byte budget exhausted");
-        self.budget
+        if self
+            .budget
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
-                b.checked_sub(charge)
+                b.checked_sub(charge).filter(|left| *left >= keep_free)
             })
-            .map_err(|_| exhausted())?;
+            .is_err()
+        {
+            return Ok(false);
+        }
         if self.data.try_reserve_exact(charge).is_err() {
             self.budget.fetch_add(charge, Ordering::Relaxed);
-            return Err(exhausted());
+            return Err(io::ErrorKind::OutOfMemory.into());
         }
         let old_capacity = self.data.len();
         self.data.resize(capacity, 0);
@@ -66,7 +79,7 @@ impl Queue {
         if wrapped != 0 {
             self.data.copy_within(..wrapped, old_capacity);
         }
-        Ok(())
+        Ok(true)
     }
     pub fn release(&mut self) {
         let size = self.data.len();
@@ -111,9 +124,32 @@ impl Queue {
         self.data[..bytes.len() - n].copy_from_slice(&bytes[n..]);
         self.used = self.used.max(offset + bytes.len());
     }
+    // Use existing TX space first if the ring cannot grow. A full ring
+    // already has data to ACK, so the stream can wait on its writer waker.
+    fn writable(&mut self, requested: usize) -> io::Result<usize> {
+        // A slow application can pin a full retransmit ring on every flow.
+        // Keep the last 8 MiB of each device available for traffic in the
+        // other direction and for the first 64 KiB of a short response.
+        const SMALL: usize = 64 * 1024;
+        const HEADROOM: usize = 8 * 1024 * 1024;
+        let target = self.used + requested;
+        let floor = if target > SMALL { HEADROOM } else { 0 };
+        if !self.try_grow(target, floor)? {
+            if target > SMALL && self.data.len() < SMALL {
+                self.try_grow(SMALL, 0)?;
+            }
+            if self.data.is_empty() {
+                // An empty new queue has no outstanding ACK to wake it.
+                self.reserve(512)?;
+            }
+        }
+        Ok(requested.min(self.data.len() - self.used))
+    }
     fn spare(&mut self, limit: usize) -> io::Result<&mut [u8]> {
         let min = 8192.min(limit - self.used);
-        self.reserve(self.used + min)?;
+        if self.writable(min)? == 0 {
+            return Ok(&mut []);
+        }
         let offset = (self.start + self.used) & (self.data.len() - 1);
         let n = (self.data.len() - self.used)
             .min(self.data.len() - offset)
@@ -169,18 +205,32 @@ impl Buffers {
     pub(super) fn ring_prefix(&self) -> usize {
         self.readable - self.upload.as_ref().map_or(0, |u| u.len())
     }
-    pub(super) fn append_rx(&mut self, data: &[u8]) -> io::Result<()> {
+    pub(super) fn reserve_rx(&mut self, size: usize) -> io::Result<bool> {
+        if self.upload.is_some() {
+            return self.rx.try_grow(size, 0);
+        }
+        self.rx.reserve(size)?;
+        Ok(true)
+    }
+    pub(super) fn append_rx(&mut self, data: &[u8]) -> io::Result<bool> {
         // A nonempty ring may contain an older prefix or a gap. Never
         // move subsequent data in front of it.
         if self.rx.len() == 0
             && let Some(u) = &mut self.upload
             && u.push(data)?
         {
-            return Ok(());
+            // QUIC took the new prefix. No holes or older bytes remain in
+            // the ring, so it need not retain a second bulk allocation.
+            if self.rx.data.len() >= super::upload::BLOCK {
+                self.rx.release();
+            }
+            return Ok(true);
         }
-        self.rx.reserve(self.rx.len() + data.len())?;
+        if !self.reserve_rx(self.rx.len() + data.len())? {
+            return Ok(false);
+        }
         self.rx.append(data);
-        Ok(())
+        Ok(true)
     }
 
     pub fn wake_reader(&mut self) {
@@ -305,7 +355,12 @@ impl Stream {
             register(&mut b.writer, cx);
             return Poll::Pending;
         }
-        let mut dst = ReadBuf::new(b.tx.spare(limit)?);
+        let spare = b.tx.spare(limit)?;
+        if spare.is_empty() {
+            register(&mut b.writer, cx);
+            return Poll::Pending;
+        }
+        let mut dst = ReadBuf::new(spare);
         std::task::ready!(Pin::new(remote).poll_read(cx, &mut dst))?;
         let n = dst.filled().len();
         b.tx.used += n;
@@ -390,21 +445,22 @@ impl Stream {
                 continue;
             }
             let used = b.tx.len();
-            let n = slice.len().min(b.tx_limit - used);
+            let requested = slice.len().min(b.tx_limit - used);
+            let n = match b.tx.writable(requested) {
+                Ok(n) => n,
+                Err(_) if wrote != 0 => break,
+                Err(e) => {
+                    b.fail(e.kind());
+                    self.notify(&mut b);
+                    return Poll::Ready(Err(e));
+                }
+            };
             if n == 0 {
                 if wrote != 0 {
                     break;
                 }
                 register(&mut b.writer, cx);
                 return Poll::Pending;
-            }
-            if let Err(e) = b.tx.reserve(used + n) {
-                if wrote != 0 {
-                    break;
-                }
-                b.fail(e.kind());
-                self.notify(&mut b);
-                return Poll::Ready(Err(e));
             }
             b.tx.append(&slice[..n]);
             wrote += n;

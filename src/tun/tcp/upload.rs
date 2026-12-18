@@ -10,7 +10,7 @@ use std::{
     task::{Poll, ready},
 };
 
-const BLOCK: usize = 16 * 1024;
+pub(super) const BLOCK: usize = 16 * 1024;
 
 pub(super) struct Upload {
     sealed: VecDeque<Bytes>,

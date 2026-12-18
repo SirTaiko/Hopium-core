@@ -17,6 +17,7 @@ pub(super) struct Receive {
     /// the in-order prefix, so one packet can fill a hole without moving data.
     ranges: Vec<Range<usize>>,
     fin: Option<usize>,
+    draining: bool,
 }
 
 impl Receive {
@@ -27,6 +28,7 @@ impl Receive {
             window: 65535,
             ranges: Vec::new(),
             fin: None,
+            draining: false,
         }
     }
 
@@ -41,6 +43,9 @@ impl Receive {
     }
 
     fn available(&self, b: &Buffers) -> usize {
+        if self.draining && b.readable != 0 {
+            return 0;
+        }
         (b.rx_limit - b.readable).min(65535usize << self.scale)
     }
 
@@ -57,14 +62,27 @@ impl Receive {
         }
     }
     pub fn advertise(&mut self, b: &mut Buffers) -> u16 {
+        self.draining &= b.readable != 0;
         let win = self.available(b) >> self.scale;
         self.window = win << self.scale;
         b.notify_at = if b.eof {
             None
+        } else if self.draining {
+            Some(0)
         } else {
             b.rx_limit.checked_sub(self.window + self.threshold(b))
         };
         win as u16
+    }
+
+    fn defer(&mut self, b: &Buffers) {
+        // Do not advance RCV.NXT over the rejected segment. A nonempty
+        // prefix will wake the stack once handed to QUIC. With no prefix
+        // there is no such wake, so allow a normal TCP retransmission.
+        if b.readable != 0 {
+            self.draining = true;
+            self.window = 0;
+        }
     }
 
     pub fn accept(&mut self, b: &mut Buffers, s: &Segment<'_>) -> io::Result<()> {
@@ -85,7 +103,10 @@ impl Receive {
             let from = (left as i64 - start) as usize;
             let data = &s.data[from..from + (right - left)];
             if left == 0 && self.ranges.is_empty() {
-                b.append_rx(data)?;
+                if !b.append_rx(data)? {
+                    self.defer(b);
+                    return Ok(());
+                }
                 added = data.len();
             } else {
                 added = self.insert(b, left..right, data)?;
@@ -121,7 +142,10 @@ impl Receive {
             return Ok(0); // Keep the gap open. The peer must retransmit.
         }
         let prefix = b.ring_prefix();
-        b.rx.reserve(prefix + span.end)?;
+        if !b.reserve_rx(prefix + span.end)? {
+            self.defer(b);
+            return Ok(0);
+        }
         let mut merged = span.clone();
         let mut cursor = span.start;
         // First arrival wins, even for partially overlapping retransmissions.

@@ -174,6 +174,8 @@ pub(crate) struct Inbound {
     #[serde(default)]
     pub stream_send_budget: Option<usize>,
     #[serde(default)]
+    pub quic_stream_receive_window: Option<u32>,
+    #[serde(default)]
     pub udp_sockets: Option<usize>,
     #[serde(default)]
     pub udp_receive_thread: Option<bool>,
@@ -283,6 +285,7 @@ pub(crate) struct Outbound {
     pub bbr_profile: String,
     pub udp_receive_buffer_size: Option<usize>,
     pub quic_receive_window: Option<u32>,
+    pub quic_stream_receive_window: Option<u32>,
     pub fast_open: bool,
     pub outbounds: Vec<String>,
     pub default: String,

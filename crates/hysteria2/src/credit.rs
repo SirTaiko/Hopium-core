@@ -32,11 +32,17 @@ impl Pool {
     }
 
     pub(crate) fn writer(&self) -> Writer {
-        Writer(PollSemaphore::new(self.0.clone()))
+        Writer {
+            permits: PollSemaphore::new(self.0.clone()),
+            queued: None,
+        }
     }
 }
 
-pub(crate) struct Writer(PollSemaphore);
+pub(crate) struct Writer {
+    permits: PollSemaphore,
+    queued: Option<u32>,
+}
 
 // The owner stays alive through Bytes::split_to, including selective ACKs.
 // A connection handle here would form an ownership cycle.
@@ -52,6 +58,11 @@ impl AsRef<[u8]> for Retained {
 }
 
 impl Writer {
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn waiting_for_credit(&self) -> bool {
+        self.queued.is_some()
+    }
+
     fn retain(
         &mut self,
         cx: &mut Context<'_>,
@@ -60,8 +71,24 @@ impl Writer {
     ) -> Poll<io::Result<Bytes>> {
         // Bound each FIFO reservation to one existing server relay read.
         let len = len.min(128 * 1024);
-        let permit =
-            ready!(self.0.poll_acquire_many(cx, len as u32)).ok_or(io::ErrorKind::BrokenPipe)?;
+        // Keep our FIFO position on growth and claim any ready grant first.
+        let request = *self.queued.get_or_insert(len as u32);
+        let permit = match self.permits.poll_acquire_many(cx, request) {
+            Poll::Ready(permit) => permit,
+            Poll::Pending if len < request as usize => {
+                // PollSemaphore replaces the old waiter, returning its partial
+                // credit to the queue before polling the smaller request.
+                self.queued = Some(len as u32);
+                ready!(self.permits.poll_acquire_many(cx, len as u32))
+            }
+            Poll::Pending => return Poll::Pending,
+        };
+        self.queued = None;
+        let mut permit = permit.ok_or(io::ErrorKind::BrokenPipe)?;
+        let len = len.min(permit.num_permits());
+        if len < permit.num_permits() {
+            drop(permit.split(permit.num_permits() - len));
+        }
         Poll::Ready(Ok(Bytes::from_owner(Retained {
             bytes: make(len),
             _permit: permit,
@@ -110,6 +137,94 @@ pub(crate) fn poll_chunk(
 mod tests {
     use super::*;
     use std::{future::poll_fn, task::Waker};
+
+    #[tokio::test(start_paused = true)]
+    async fn smaller_retry_can_use_credit_without_waiting_for_the_old_size() {
+        let pool = Pool::new(512);
+        let held = pool.0.clone().acquire_many_owned(448).await.unwrap();
+        let mut writer = pool.writer();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(writer.retain(&mut cx, 128, |_| unreachable!()).is_pending());
+
+        let block = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            poll_fn(|cx| writer.retain(cx, 64, |n| Bytes::from(vec![7; n]))),
+        )
+        .await
+        .expect("smaller retry stalled behind its own previous reservation")
+        .unwrap();
+        assert_eq!(block.len(), 64);
+        assert_eq!(pool.0.available_permits(), 0);
+        drop(block);
+        assert_eq!(pool.0.available_permits(), 64);
+        drop(held);
+        assert_eq!(pool.0.available_permits(), 512);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shrinking_an_unfilled_request_wakes_the_next_writer() {
+        let pool = Pool::new(128);
+        let held = pool.0.clone().acquire_many_owned(64).await.unwrap();
+        let mut first = pool.writer();
+        let mut next = pool.writer();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(first.retain(&mut cx, 128, |_| unreachable!()).is_pending());
+        // A separate task must be woken by the released partial grant. Do
+        // not drive its waiter manually after shrinking the first request.
+        let (queued, registered) = tokio::sync::oneshot::channel();
+        let neighbor = tokio::spawn(async move {
+            let make = |n| Bytes::from(vec![1; n]);
+            let mut request = std::pin::pin!(poll_fn(|cx| next.retain(cx, 64, make)));
+            assert!(futures_util::poll!(&mut request).is_pending());
+            queued.send(()).unwrap();
+            request.await.unwrap()
+        });
+        registered.await.unwrap();
+        assert!(first.retain(&mut cx, 32, |_| unreachable!()).is_pending());
+        let granted = tokio::time::timeout(std::time::Duration::from_secs(1), neighbor)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(granted.len(), 64);
+        drop(granted);
+        assert_eq!(pool.0.available_permits(), 32);
+        drop(first);
+        assert_eq!(pool.0.available_permits(), 64);
+        drop(held);
+        assert_eq!(pool.0.available_permits(), 128);
+    }
+
+    #[tokio::test]
+    async fn resized_write_keeps_its_turn_and_charges_only_the_new_prefix() {
+        for size in [64, 256] {
+            let pool = Pool::new(512);
+            let held = pool.0.clone().acquire_many_owned(512).await.unwrap();
+            let mut first = pool.writer();
+            let mut next = pool.writer();
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(first.retain(&mut cx, 128, |_| unreachable!()).is_pending());
+            assert!(next.retain(&mut cx, 512, |_| unreachable!()).is_pending());
+            drop(held);
+            // The ring can grow while queued. AsyncWrite also permits the
+            // caller to cancel and supply a different, shorter buffer.
+            let data = Bytes::from(vec![7; size]);
+            let Poll::Ready(Ok(mut block)) = first.retain(&mut cx, size, |len| data.slice(..len))
+            else {
+                panic!("resizing lost the first writer's place");
+            };
+            assert_eq!(block, data.slice(..size.min(128)));
+            drop(next);
+            assert_eq!(pool.0.available_permits(), 512 - block.len());
+            // Selective ACKs can release both edges before the middle.
+            let charged = block.len();
+            drop(block.split_to(13));
+            drop(block.split_off(5));
+            drop(first);
+            assert_eq!(pool.0.available_permits(), 512 - charged);
+            drop(block);
+            assert_eq!(pool.0.available_permits(), 512);
+        }
+    }
 
     #[tokio::test]
     async fn crossing_peer_thresholds_only_charges_retained_payload() {
@@ -196,31 +311,99 @@ mod tests {
     }
 
     #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    fn loopback(
+        size: usize,
+        window: u32,
+    ) -> io::Result<(Pool, crate::ClientConfig, crate::Server)> {
+        use crate::{ClientConfig, Server, ServerConfig};
+        use std::net::Ipv4Addr;
+        let pair = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pem = pair.cert.pem();
+        let auth = fastrand::u64(..).to_string();
+        let server = Server::bind(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            ServerConfig::new(&pem, &pair.signing_key.serialize_pem(), vec![auth.clone()])?
+                .with_quic_stream_receive_window(window)?,
+        )?;
+        let pool = Pool::new(size);
+        let config = ClientConfig::new(
+            Ipv4Addr::LOCALHOST.to_string(),
+            server.local_addr()?.port(),
+            "localhost".into(),
+            auth,
+            Some(pem),
+        )?
+        .with_upload_group(UploadGroup(pool.clone()));
+        Ok((pool, config, server))
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    #[tokio::test]
+    async fn partial_quic_write_keeps_the_block_charged_until_ack() -> io::Result<()> {
+        use crate::Request;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const BLOCK: usize = 128 * 1024;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (pool, config, server) = loopback(3 * BLOCK, (2 * BLOCK) as u32)?;
+            let client = config.connect().await?;
+            let mut writer = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let Request::Tcp(req) = server.accept().await? else {
+                panic!("expected TCP");
+            };
+            let mut reader = req.accept().await?;
+            let data = Bytes::from((0..3 * BLOCK).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+            let mut tail = data.clone();
+            {
+                // The request header occupies part of the second block's
+                // flow credit. No driver can run between these polls.
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(matches!(
+                    writer.poll_write_chunk(&mut cx, &mut tail),
+                    Poll::Ready(Ok(BLOCK))
+                ));
+                let Poll::Ready(Ok(n)) = writer.poll_write_chunk(&mut cx, &mut tail) else {
+                    panic!("expected a partial write");
+                };
+                assert!((1..BLOCK).contains(&n));
+                assert!(writer.poll_write_chunk(&mut cx, &mut tail).is_pending());
+                assert!(!writer.credit.as_ref().unwrap().waiting_for_credit());
+                assert_eq!(tail, data.slice(BLOCK + n..));
+                assert_eq!(pool.0.available_permits(), BLOCK);
+            }
+            let mut received = Vec::new();
+            tokio::try_join!(
+                async {
+                    while !tail.is_empty() {
+                        assert_ne!(
+                            poll_fn(|cx| writer.poll_write_chunk(cx, &mut tail)).await?,
+                            0
+                        );
+                    }
+                    writer.shutdown().await
+                },
+                reader.read_to_end(&mut received)
+            )?;
+            assert_eq!(received, data);
+            assert_eq!(writer.send.stopped().await.map_err(io::Error::other)?, None);
+            assert_eq!(pool.0.available_permits(), 3 * BLOCK);
+            Ok(())
+        })
+        .await?
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
     #[tokio::test]
     async fn quic_ack_reset_and_cancelled_write_return_credit_without_closing_readers()
     -> io::Result<()> {
-        use crate::{ClientConfig, Request, Server, ServerConfig};
-        use std::{net::Ipv4Addr, time::Duration};
+        use crate::Request;
+        use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         const SIZE: usize = 64 * 1024;
         tokio::time::timeout(Duration::from_secs(10), async {
-            let pair = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-            let pem = pair.cert.pem();
-            let auth = fastrand::u64(..).to_string();
-            let server = Server::bind(
-                (Ipv4Addr::LOCALHOST, 0).into(),
-                ServerConfig::new(&pem, &pair.signing_key.serialize_pem(), vec![auth.clone()])?,
-            )?;
-            let pool = Pool::new(SIZE);
-            let config = ClientConfig::new(
-                Ipv4Addr::LOCALHOST.to_string(),
-                server.local_addr()?.port(),
-                "localhost".into(),
-                auth,
-                Some(pem),
-            )?
-            .with_upload_group(UploadGroup(pool.clone()));
+            let (pool, config, server) = loopback(SIZE, crate::STREAM_RECEIVE_WINDOW)?;
             let open = || async {
                 let client = config.connect().await?;
                 let stream = client.open_tcp_fast("127.0.0.1:8080").await?;
@@ -232,6 +415,29 @@ mod tests {
             let (mut first, mut a) = open().await?;
             let (mut other, mut b) = open().await?;
             let (mut last, _c) = open().await?;
+            // Cancel an actual AsyncWriteExt::write and retry on the same stream.
+            let held_credit = pool
+                .0
+                .clone()
+                .acquire_many_owned((SIZE - 64) as u32)
+                .await
+                .unwrap();
+            {
+                let mut cancelled = std::pin::pin!(first.write(&[9; 128]));
+                assert!(futures_util::poll!(&mut cancelled).is_pending());
+            }
+            assert_eq!(first.write(&[7; 64]).await?, 64);
+            drop(held_credit);
+            let mut prefix = [0; 64];
+            a.read_exact(&mut prefix).await?;
+            assert_eq!(prefix, [7; 64]);
+            drop(
+                pool.0
+                    .clone()
+                    .acquire_many_owned(SIZE as u32)
+                    .await
+                    .unwrap(),
+            );
             // No yield between these polls on the single-threaded runtime.
             // The first write is accepted by QUIC but cannot yet be ACKed.
             let mut chunk = Bytes::from(vec![37; SIZE]);
@@ -245,9 +451,11 @@ mod tests {
                 assert!(chunk.is_empty());
                 assert_eq!(pool.0.available_permits(), 0);
                 assert!(other.poll_write_chunk(&mut cx, &mut held).is_pending());
+                assert!(other.credit.as_ref().unwrap().waiting_for_credit());
             }
             assert_eq!(held, "unchanged");
             other.shutdown().await?;
+            assert!(other.credit.is_none());
             assert_eq!(b.read(&mut [0]).await?, 0);
             b.write_all(b"r").await?;
             assert_eq!(other.read_u8().await?, b'r');

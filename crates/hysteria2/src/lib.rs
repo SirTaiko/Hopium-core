@@ -62,7 +62,16 @@ fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-fn transport(rate: Arc<congestion::Rate>) -> quinn::TransportConfig {
+fn receive_credit(bytes: u32) -> io::Result<u32> {
+    if !(256 * 1024..=CONNECTION_RECEIVE_WINDOW).contains(&bytes) {
+        return Err(invalid(
+            "expected a QUIC receive window of 256 KiB to 32 MiB",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn transport(rate: Arc<congestion::Rate>, stream_window: u32) -> quinn::TransportConfig {
     let mut transport = quinn::TransportConfig::default();
     // At 300 Mbit/s and 170 ms RTT a single stream needs about 6.1 MiB
     // of in-flight data. Quinn allocates receive buffers as data arrives.
@@ -71,7 +80,7 @@ fn transport(rate: Arc<congestion::Rate>) -> quinn::TransportConfig {
         .max_concurrent_bidi_streams(64u32.into())
         .max_concurrent_uni_streams(8u32.into())
         .receive_window(CONNECTION_RECEIVE_WINDOW.into())
-        .stream_receive_window(STREAM_RECEIVE_WINDOW.into())
+        .stream_receive_window(stream_window.into())
         .send_window(CONNECTION_SEND_WINDOW)
         .datagram_receive_buffer_size(Some(256 * 1024))
         .datagram_send_buffer_size(256 * 1024)
@@ -98,9 +107,15 @@ pub struct Stream {
 
 impl Stream {
     #[cfg(any(target_os = "linux", windows))]
-    fn writer_waiting(client: Option<&client::Lifetime>, waiting: bool) {
+    fn writer_waiting(
+        client: Option<&client::Lifetime>,
+        credit: Option<&credit::Writer>,
+        pending: bool,
+    ) {
         if let Some(window) = client.and_then(|c| c.upload.as_ref()) {
-            window.writer_waiting(waiting);
+            // Only transport backpressure should trigger Quinn's refill batch.
+            let waiting_for_pool = credit.is_some_and(credit::Writer::waiting_for_credit);
+            window.writer_waiting(pending && !waiting_for_pool);
         }
     }
 
@@ -126,7 +141,11 @@ impl Stream {
         }
         let poll = credit::poll_chunk(cx, &mut self.send, &mut self.credit, chunk);
         #[cfg(any(target_os = "linux", windows))]
-        Self::writer_waiting(self._client.as_deref(), poll.is_pending());
+        Self::writer_waiting(
+            self._client.as_deref(),
+            self.credit.as_ref(),
+            poll.is_pending(),
+        );
         let written = std::task::ready!(poll)?;
         #[cfg(windows)]
         self.uploaded(written);
@@ -203,7 +222,11 @@ impl AsyncWrite for Stream {
             None => AsyncWrite::poll_write(Pin::new(&mut this.send), cx, buf),
         };
         #[cfg(any(target_os = "linux", windows))]
-        Self::writer_waiting(self._client.as_deref(), poll.is_pending());
+        Self::writer_waiting(
+            self._client.as_deref(),
+            self.credit.as_ref(),
+            poll.is_pending(),
+        );
         let n = std::task::ready!(poll)?;
         #[cfg(windows)]
         self.uploaded(n);
@@ -218,6 +241,8 @@ impl AsyncWrite for Stream {
         // A cancelled pending write may still be queued on the group. The
         // read half can outlive FIN. Sent payload keeps its own permits.
         self.credit = None;
+        #[cfg(any(target_os = "linux", windows))]
+        Self::writer_waiting(self._client.as_deref(), None, false);
         AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx)
     }
 }

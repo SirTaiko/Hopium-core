@@ -1164,6 +1164,13 @@
                 "minimum": 0,
                 "maximum": 4294967295
               },
+              "quic_stream_receive_window": {
+                "description": "QUIC receive credit per stream in bytes, subject to the connection receive window. Restart required.",
+                "type": "integer",
+                "minimum": 262144,
+                "maximum": 33554432,
+                "default": 8388608
+              },
               "stream_send_budget": {
                 "description": "Bytes of TCP stream payload retained for QUIC retransmission across this listener. Restart required.",
                 "type": "integer",
@@ -1653,6 +1660,13 @@
                 "type": "boolean",
                 "default": false,
                 "description": "Hysteria2 extension. Allow TCP data after authentication before the destination confirms the connection. A later refusal closes the stream."
+              },
+              "quic_stream_receive_window": {
+                "description": "QUIC receive credit per stream in bytes, subject to the connection receive window. Applies to new connections.",
+                "type": "integer",
+                "minimum": 262144,
+                "maximum": 33554432,
+                "default": 8388608
               },
               "quic_receive_window": {
                 "description": "Optional QUIC connection receive window in bytes for slow consumers. Limits all streams on one outbound connection.",

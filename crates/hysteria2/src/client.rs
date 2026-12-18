@@ -29,6 +29,7 @@ pub struct ClientConfig {
     bbr_profile: crate::BbrProfile,
     config: quinn::ClientConfig,
     receive_window: Option<u32>,
+    stream_receive_window: u32,
     #[cfg(target_os = "linux")]
     receive_buffer: Option<usize>,
     #[cfg(any(target_os = "linux", windows))]
@@ -91,6 +92,7 @@ impl ClientConfig {
             bbr_profile: Default::default(),
             config,
             receive_window: None,
+            stream_receive_window: crate::STREAM_RECEIVE_WINDOW,
             #[cfg(target_os = "linux")]
             receive_buffer: None,
             #[cfg(any(target_os = "linux", windows))]
@@ -98,15 +100,17 @@ impl ClientConfig {
         })
     }
 
+    /// Advertise this much receive credit per QUIC stream at the handshake.
+    /// All streams remain subject to the connection-wide receive window.
+    pub fn with_quic_stream_receive_window(mut self, bytes: u32) -> io::Result<Self> {
+        self.stream_receive_window = crate::receive_credit(bytes)?;
+        Ok(self)
+    }
+
     /// Limit connection-wide QUIC receive credit for a known slow reader.
     /// This does not change the UDP socket, sender or congestion controller.
     pub fn with_quic_receive_window(mut self, bytes: u32) -> io::Result<Self> {
-        if !(256 * 1024..=crate::CONNECTION_RECEIVE_WINDOW).contains(&bytes) {
-            return Err(invalid(
-                "expected a QUIC receive window of 256 KiB to 32 MiB",
-            ));
-        }
-        self.receive_window = Some(bytes);
+        self.receive_window = Some(crate::receive_credit(bytes)?);
         Ok(self)
     }
 
@@ -238,7 +242,7 @@ impl ClientConfig {
             self.transmit_bytes_per_second,
         ));
         let mut quic_config = self.config.clone();
-        let mut transport = transport(rate_switch.clone());
+        let mut transport = transport(rate_switch.clone(), self.stream_receive_window);
         if let Some(bytes) = self.receive_window {
             // Advertise the smaller MAX_DATA at the handshake. Shrinking
             // after authentication cannot revoke credit already granted.

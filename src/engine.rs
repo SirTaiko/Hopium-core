@@ -237,6 +237,10 @@ impl Outbound {
         .with_bbr_profile(&self.bbr_profile)?
         .with_down_mbps(self.down_mbps as u64)?
         .with_up_mbps(self.up_mbps as u64)?;
+        let client = match self.quic_stream_receive_window {
+            Some(bytes) => client.with_quic_stream_receive_window(bytes)?,
+            None => client,
+        };
         let client = match self.quic_receive_window {
             Some(bytes) => client.with_quic_receive_window(bytes)?,
             None => client,
@@ -274,6 +278,9 @@ impl Inbound {
             &self.tls.key.join("\n"),
             self.users.iter().map(|u| u.password.clone()).collect(),
         )?;
+        if let Some(bytes) = self.quic_stream_receive_window {
+            server = server.with_quic_stream_receive_window(bytes)?;
+        }
         if let Some(bytes) = self.stream_send_budget {
             server = server.with_stream_send_budget(bytes)?;
         }

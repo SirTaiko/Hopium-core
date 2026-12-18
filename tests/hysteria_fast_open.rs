@@ -543,6 +543,49 @@ async fn udp_replies_follow_the_source_across_ports_and_address_families() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn rotation_reuses_slots_after_the_old_connections_close() -> io::Result<()> {
+    timeout(Duration::from_secs(8), async {
+        // Scale 1000 old peers + 100 reconnects down to 40 + 4.
+        let fixture = Fixture::with_server(|cfg| {
+            Server::bind_with_peer_limit(
+                "127.0.0.1:0".parse().unwrap(),
+                cfg,
+                tokio::sync::watch::channel(41).1,
+            )
+            .unwrap()
+        });
+        let config = fixture.client_config();
+        let mut old = Vec::new();
+        for _ in 0..40 {
+            old.push(config.connect().await?);
+        }
+        let attempts = futures_util::future::join_all((0..4).map(|_| config.connect())).await;
+        let mut new: Vec<_> = attempts.into_iter().flatten().collect();
+        assert_eq!(new.len(), 1);
+        old.truncate(36);
+        // Connection close reaches the peer asynchronously.
+        while new.len() < 5 {
+            match config.connect().await {
+                Ok(client) => new.push(client),
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+        assert!(config.connect().await.is_err());
+        for client in [&old[0], &new[4]] {
+            let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let mut remote = fixture.request().await.accept().await?;
+            local.write_all(b"ok").await?;
+            local.shutdown().await?;
+            let mut received = Vec::new();
+            remote.read_to_end(&mut received).await?;
+            assert_eq!(received, b"ok");
+        }
+        Ok(())
+    })
+    .await?
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn multiple_udp_sockets_share_one_live_peer_limit() {
@@ -974,40 +1017,81 @@ async fn quic_fallback_after_two_silent_peers_releases_losing_sockets() -> io::R
     Ok(())
 }
 
-#[tokio::test]
-async fn client_receive_window_bounds_credit_until_the_reader_advances() -> io::Result<()> {
+#[test]
+fn receive_window_bounds_match_for_profiles_and_library_builders() -> io::Result<()> {
     const LIMIT: u32 = 256 * 1024;
-    let lab = Fixture::new();
+    let (cert, key, password) = credentials();
+    let server = ServerConfig::new(&cert, &key.serialize_pem(), vec![password.clone()])?;
+    let client = ClientConfig::new(
+        "127.0.0.1".into(),
+        443,
+        "localhost".into(),
+        password.clone(),
+        Some(cert.clone()),
+    )?;
     for (bytes, valid) in [
         (0, false),
         (LIMIT - 1, false),
         (LIMIT, true),
+        (16 * 1024 * 1024, true),
         (32 * 1024 * 1024, true),
         (32 * 1024 * 1024 + 1, false),
     ] {
-        let profile = json!({"outbounds":[{
-            "type":"hysteria2", "server":"127.0.0.1", "server_port":443,
-            "password":lab.password, "tls":{"enabled":true, "server_name":"localhost"},
-            "quic_receive_window":bytes
+        let inbound = json!({"inbounds":[{
+            "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
+            "users":[{"password":password}],
+            "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()},
+            "quic_stream_receive_window":bytes
         }]});
-        assert_eq!(Config::parse(&profile.to_string()).is_ok(), valid);
+        assert_eq!(Config::parse(&inbound.to_string()).is_ok(), valid);
+        for field in ["quic_receive_window", "quic_stream_receive_window"] {
+            let outbound = json!({"outbounds":[{
+                "type":"hysteria2", "server":"127.0.0.1", "server_port":443,
+                "password":password, "tls":{"enabled":true, "server_name":"localhost"},
+                (field):bytes
+            }]});
+            assert_eq!(
+                Config::parse(&outbound.to_string()).is_ok(),
+                valid,
+                "{field}"
+            );
+        }
         assert_eq!(
-            lab.client_config().with_quic_receive_window(bytes).is_ok(),
+            client.clone().with_quic_receive_window(bytes).is_ok(),
+            valid
+        );
+        assert_eq!(
+            client
+                .clone()
+                .with_quic_stream_receive_window(bytes)
+                .is_ok(),
+            valid
+        );
+        assert_eq!(
+            server
+                .clone()
+                .with_quic_stream_receive_window(bytes)
+                .is_ok(),
             valid
         );
     }
-    timeout(Duration::from_secs(10), async {
-        let client = lab
-            .client_config()
-            .with_quic_receive_window(LIMIT)?
-            .connect()
-            .await?;
-        let mut reader = client.open_tcp_fast("127.0.0.1:8080").await?;
-        let mut writer = lab.request().await.accept().await?;
-        let body = vec![0x6a; 4 * LIMIT as usize + 11];
+    let direct = json!({"outbounds":[{"type":"direct", "quic_stream_receive_window":262144}]});
+    assert!(Config::parse(&direct.to_string()).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn handshake_limits_unread_data_in_each_direction() -> io::Result<()> {
+    const SMALL: u32 = 256 * 1024;
+    async fn transfer(
+        mut writer: mvpn_hysteria2::Stream,
+        mut reader: mvpn_hysteria2::Stream,
+        limit: u32,
+    ) -> io::Result<()> {
+        // Queue synchronously, before either the peer or its QUIC driver
+        // can run. Both test windows fit inside the short-path send budget.
+        let body: Vec<_> = (0..SMALL * 3).map(|i| (i % 251) as u8).collect();
         let mut sent = 0;
-        // The sender's local queue has room. The peer has not read any
-        // stream data, so a connection-level flow-control update is needed.
         loop {
             let mut write = std::pin::pin!(writer.write(&body[sent..]));
             match futures_util::poll!(&mut write) {
@@ -1015,12 +1099,14 @@ async fn client_receive_window_bounds_credit_until_the_reader_advances() -> io::
                     let n = n?;
                     assert_ne!(n, 0);
                     sent += n;
-                    assert!(sent <= LIMIT as usize);
+                    assert!(sent <= limit as usize, "accepted {sent} bytes");
                 }
                 std::task::Poll::Pending => break,
             }
         }
-        assert!(sent > 0);
+        // The request or response header and HTTP/3 control streams
+        // consume a small amount of the advertised credit.
+        assert!(sent > limit as usize - 4096, "only {sent} bytes");
         let mut received = Vec::new();
         tokio::try_join!(
             async {
@@ -1030,6 +1116,38 @@ async fn client_receive_window_bounds_credit_until_the_reader_advances() -> io::
             reader.read_to_end(&mut received)
         )?;
         assert_eq!(received, body);
+        Ok(())
+    }
+
+    timeout(Duration::from_secs(10), async {
+        for (down, up, connection) in [
+            (SMALL, 2 * SMALL, 4 * SMALL),
+            (2 * SMALL, SMALL, 4 * SMALL),
+            (2 * SMALL, 2 * SMALL, SMALL),
+        ] {
+            let fixture = Fixture::with_server(|cfg| {
+                Server::bind(
+                    "127.0.0.1:0".parse().unwrap(),
+                    cfg.with_quic_stream_receive_window(up).unwrap(),
+                )
+                .unwrap()
+            });
+            for upload in [true, false] {
+                let client = fixture
+                    .client_config()
+                    .with_quic_receive_window(connection)?
+                    .with_quic_stream_receive_window(down)?
+                    .connect()
+                    .await?;
+                let local = client.open_tcp_fast("127.0.0.1:8080").await?;
+                let remote = fixture.request().await.accept().await?;
+                if upload {
+                    transfer(local, remote, up).await?;
+                } else {
+                    transfer(remote, local, down.min(connection)).await?;
+                }
+            }
+        }
         Ok(())
     })
     .await?
@@ -1096,32 +1214,37 @@ async fn listener_stream_budget_is_bounded_and_only_changes_on_restart() -> io::
     use mvpn_core::Apply;
     const MIB: usize = 1024 * 1024;
     let (cert, key, password) = credentials();
-    let make = |bytes| {
+    let make = |bytes, window| {
         Config::parse(
             &json!({"inbounds":[{
                 "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
                 "users":[{"password":password}],
                 "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()},
-                "stream_send_budget":bytes
+                "stream_send_budget":bytes, "quic_stream_receive_window":window
             }]})
             .to_string(),
         )
     };
     for rejected in [0, 16 * MIB, 32 * MIB - 1, 256 * MIB + 1] {
-        assert!(make(rejected).is_err());
+        assert!(make(rejected, 8 * MIB).is_err());
     }
-    let engine = Engine::start(make(32 * MIB).unwrap()).await?;
+    let engine = Engine::start(make(32 * MIB, 8 * MIB).unwrap()).await?;
     assert_eq!(
-        engine.apply(make(32 * MIB).unwrap()).await?,
+        engine.apply(make(32 * MIB, 8 * MIB).unwrap()).await?,
         Apply::Applied(2)
     );
     for other in [64, 96, 128, 256] {
         assert_eq!(
-            engine.apply(make(other * MIB).unwrap()).await?,
+            engine.apply(make(other * MIB, 8 * MIB).unwrap()).await?,
             Apply::RestartRequired
         );
         assert_eq!(engine.status().revision, 2);
     }
+    assert_eq!(
+        engine.apply(make(32 * MIB, 16 * MIB).unwrap()).await?,
+        Apply::RestartRequired
+    );
+    assert_eq!(engine.status().revision, 2);
     engine.shutdown().await;
     Ok(())
 }

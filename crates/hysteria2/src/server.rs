@@ -24,6 +24,7 @@ pub struct ServerConfig {
     receive_bytes_per_second: u64,
     ignore_client_bandwidth: bool,
     stream_send_budget: usize,
+    stream_receive_window: u32,
     crypto: quinn::ServerConfig,
     #[cfg(target_os = "linux")]
     udp_sockets: usize,
@@ -63,6 +64,7 @@ impl ServerConfig {
             receive_bytes_per_second: 0,
             ignore_client_bandwidth: false,
             stream_send_budget: 64 * 1024 * 1024,
+            stream_receive_window: crate::STREAM_RECEIVE_WINDOW,
             crypto,
             #[cfg(target_os = "linux")]
             udp_sockets: 1,
@@ -72,6 +74,13 @@ impl ServerConfig {
             udp_receiver: None,
             passwords: Arc::new(passwords),
         })
+    }
+
+    /// Advertise this much receive credit per QUIC stream at the handshake.
+    /// All streams remain subject to the connection-wide receive window.
+    pub fn with_quic_stream_receive_window(mut self, bytes: u32) -> io::Result<Self> {
+        self.stream_receive_window = crate::receive_credit(bytes)?;
+        Ok(self)
     }
 
     /// Limit TCP stream payload retained for retransmission across the entire
@@ -266,7 +275,7 @@ impl Server {
                         peers.spawn(async move {
                             let rate = Arc::new(crate::congestion::Rate::new(config.bbr_profile));
                             let mut quic = config.crypto.clone();
-                            quic.transport = Arc::new(transport(rate.clone()));
+                            quic.transport = Arc::new(transport(rate.clone(), config.stream_receive_window));
                             let connecting = conn.accept_with(Arc::new(quic)).map_err(io::Error::other)?;
                             let conn = deadline(async { connecting.await.map_err(io::Error::other) }).await?;
                             serve_peer(conn, config, rate, sender, limits.udp_burst, credit).await
@@ -497,6 +506,26 @@ async fn tcp_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn handshake_timeout_and_cancellation_release_admission_slots() {
+        let mut peers = JoinSet::new();
+        let handshake = || deadline(std::future::pending::<io::Result<()>>());
+        let cancelled = peers.spawn(handshake());
+        let expired = peers.spawn(handshake());
+        tokio::task::yield_now().await;
+        assert!(!has_room(&mut peers, 2));
+        cancelled.abort();
+        while !cancelled.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(has_room(&mut peers, 2));
+        assert!(!has_room(&mut peers, 1));
+        tokio::time::advance(crate::DEADLINE).await;
+        tokio::task::yield_now().await;
+        assert!(expired.is_finished());
+        assert!(has_room(&mut peers, 1));
+    }
 
     #[tokio::test]
     async fn admission_reaps_only_completed_work_and_honours_a_lower_limit() {

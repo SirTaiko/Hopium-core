@@ -143,7 +143,11 @@ impl Stream {
                             &mut self.credit,
                             &mut pending,
                         );
-                        Self::writer_waiting(self._client.as_deref(), result.is_pending());
+                        Self::writer_waiting(
+                            self._client.as_deref(),
+                            self.credit.as_ref(),
+                            result.is_pending(),
+                        );
                         result
                     })
                     .await?;

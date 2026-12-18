@@ -24,7 +24,7 @@ Git/path consumers. Changes are maintained and pushed with htrio.
   retaining the largest allocation across rebinds so the previous socket can
   continue delivering complete GRO trains.
 
-## rust-box changes
+## Hopium-core changes
 
 Vendored from the published htrio-quinn 0.11.19 package, upstream revision
 [99ac9e20e75f65a042f79d3d5440d221995b5912](https://github.com/nowledge-co/htrio/tree/99ac9e20e75f65a042f79d3d5440d221995b5912/crates/htrio-quinn).

@@ -1,5 +1,5 @@
 [package]
-name = "mvpn-hysteria2"
+name = "hopium-hysteria2"
 version = "0.1.0"
 edition = "2024"
 license = "(MIT OR Apache-2.0) AND MIT AND BSD-3-Clause"

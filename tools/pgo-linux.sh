@@ -67,12 +67,12 @@ esac
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-"$work/cargo"}"
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$flag"
-cargo build --release --locked --target "$target" -p mvpn-core \
-    "${features[@]}" --bin mvpn-core
+cargo build --release --locked --target "$target" -p hopium-core \
+    "${features[@]}" --bin hopium-core
 mkdir -p "$output"
-temp=$(mktemp "$output/.mvpn-core-$role.XXXXXX")
+temp=$(mktemp "$output/.hopium-core-$role.XXXXXX")
 trap 'rm -f -- "$temp"' EXIT
-install -m 755 "$CARGO_TARGET_DIR/$target/release/mvpn-core" "$temp"
-mv -fT -- "$temp" "$output/mvpn-core-$role"
+install -m 755 "$CARGO_TARGET_DIR/$target/release/hopium-core" "$temp"
+mv -fT -- "$temp" "$output/hopium-core-$role"
 trap - EXIT
-echo "$output/mvpn-core-$role"
+echo "$output/hopium-core-$role"

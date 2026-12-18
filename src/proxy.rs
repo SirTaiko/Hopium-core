@@ -23,7 +23,7 @@ use tokio::{
 pub(crate) enum Accepted {
     Tcp(TcpStream),
     #[cfg(feature = "hysteria2-inbound")]
-    Hy(mvpn_hysteria2::Request),
+    Hy(hopium_hysteria2::Request),
 }
 
 fn credentials(users: &[User], login: &[u8], password: &[u8]) -> bool {
@@ -133,7 +133,7 @@ pub(crate) async fn serve(
             }
         }
         #[cfg(feature = "hysteria2-inbound")]
-        Accepted::Hy(mvpn_hysteria2::Request::Tcp(req)) => {
+        Accepted::Hy(hopium_hysteria2::Request::Tcp(req)) => {
             let dst = Target::parse(req.destination())?;
             let mut pending = Some(req);
             let mut payload =
@@ -158,7 +158,7 @@ pub(crate) async fn serve(
             }
         }
         #[cfg(feature = "hysteria2-inbound")]
-        Accepted::Hy(mvpn_hysteria2::Request::Udp(session)) => {
+        Accepted::Hy(hopium_hysteria2::Request::Udp(session)) => {
             crate::datagram::dispatch_hysteria(shared, &inbound.tag, session).await
         }
     }

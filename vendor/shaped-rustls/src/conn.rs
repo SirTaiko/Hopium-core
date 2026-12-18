@@ -793,11 +793,11 @@ impl<Data> ConnectionCommon<Data> {
             return Ok(0);
         }
 
-        #[cfg(feature = "mvpn-vision-batch")]
+        #[cfg(feature = "hopium-vision-batch")]
         let batch = crate::READ_BATCH.get()
             && !self.is_handshaking()
             && !self.core.common_state.is_quic();
-        #[cfg(not(feature = "mvpn-vision-batch"))]
+        #[cfg(not(feature = "hopium-vision-batch"))]
         let batch = false;
         self.core
             .common_state

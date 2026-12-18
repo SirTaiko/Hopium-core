@@ -61,12 +61,12 @@ set -eu
 : "${SING_BOX_BIN:?Укажите путь к sing-box}"
 export SING_BOX_BIN
 bin_dir="$(mktemp -d)"
-trap 'rm -f "$bin_dir/mvpn-core" && rmdir "$bin_dir"' EXIT
-cargo build --locked --release --bin mvpn-core
-cp target/release/mvpn-core "$bin_dir/mvpn-core"
-export MVPN_CORE_BIN="$bin_dir/mvpn-core"
+trap 'rm -f "$bin_dir/hopium-core" && rmdir "$bin_dir"' EXIT
+cargo build --locked --release --bin hopium-core
+cp target/release/hopium-core "$bin_dir/hopium-core"
+export HOPIUM_CORE_BIN="$bin_dir/hopium-core"
 cargo test --locked --workspace --all-features -- --include-ignored --test-threads=1
 cargo test --release --locked --workspace --all-features -- --include-ignored --test-threads=1
 ```
 
-Для проверки без внешней сети тесты запускались в пространстве с поднятым интерфейсом loopback. Проверки с настоящим TUN, изменением MTU и переключением маршрутов выполнялись отдельно в новых сетевых пространствах. [Команды для стенда](../README.md#проверки)
+Для проверки без внешней сети тесты запускались в пространстве с поднятым интерфейсом loopback. Проверки с настоящим TUN, изменением MTU и переключением маршрутов выполнялись отдельно в новых сетевых пространствах. [Команды для стенда](guide.md#проверки)

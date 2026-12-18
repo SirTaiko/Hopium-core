@@ -435,9 +435,9 @@ async fn dot_and_both_doh_versions_verify_tls_and_send_payloads() {
 #[cfg(feature = "fakeip")]
 async fn fakeip_survives_reload_without_reassigning_live_addresses() {
     let cache =
-        std::env::temp_dir().join(format!("mvpn-test-{:016x}.db", getrandom::u64().unwrap()));
+        std::env::temp_dir().join(format!("hopium-test-{:016x}.db", getrandom::u64().unwrap()));
     let mut filename = cache.as_os_str().to_owned();
-    filename.push(".mvpn-fakeip.sqlite3");
+    filename.push(".hopium-fakeip.sqlite3");
     let sidecar = Path::new(&filename);
     let mut cfg:DnsConfig=serde_json::from_value(json!({"servers":[{"type":"udp","tag":"real","server":"127.0.0.1"},{"type":"fakeip","tag":"synthetic","inet4_range":"198.18.0.0/29"}],"strategy":"ipv4_only","rules":[{"query_type":["A"],"server":"synthetic"},{"query_type":["HTTPS","SVCB"],"action":"predefined","rcode":"NOERROR"}]})).unwrap();
     assert!(

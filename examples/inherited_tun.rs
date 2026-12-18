@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use mvpn_core::{Config, Engine, adopt_linux_tun};
+    use hopium_core::{Config, Engine, adopt_linux_tun};
     use std::os::fd::{FromRawFd, OwnedFd};
     let mut args = std::env::args().skip(1);
     let inherited: i32 = args.next().ok_or("missing inherited TUN fd")?.parse()?;

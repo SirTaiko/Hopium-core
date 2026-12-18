@@ -8,7 +8,7 @@ resolver = "3"
 members = [".", "crates/hysteria2", "crates/reality-server"]
 
 [package]
-name = "mvpn-core"
+name = "hopium-core"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97.1"
@@ -23,13 +23,13 @@ tun = ["dep:libloading", "dep:tun-rs", "dep:netconfig-rs", "dep:etherparse"]
 process = ["dep:netstat2"]
 fakeip = ["dep:rusqlite"]
 server = ["vless-inbound", "hysteria2-inbound"]
-hysteria2-inbound = ["mvpn-hysteria2/server"]
-vless-inbound = ["dep:mvpn-reality-server"]
+hysteria2-inbound = ["hopium-hysteria2/server"]
+vless-inbound = ["dep:hopium-reality-server"]
 cli-api = ["dep:prost", "dep:tokio-stream", "dep:tonic", "dep:tonic-build", "dep:tonic-prost"]
 
 [dependencies]
 # Require the HRR-capable backend even when built in a separate workspace.
-shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["mvpn-reality-hrr", "mvpn-vision-batch"] }
+shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["hopium-reality-hrr", "hopium-vision-batch"] }
 etherparse = { version = "0.16.1", optional = true }
 async-trait = "0.1"
 httparse = "1"
@@ -40,7 +40,7 @@ netconfig-rs = { version = "0.1.7", optional = true }
 socket2 = { version = "0.6", features = ["all"] }
 regex = "1"
 rusqlite = { version = "0.39", features = ["bundled"], optional = true }
-mvpn-reality-server = {path = "crates/reality-server", optional = true}
+hopium-reality-server = {path = "crates/reality-server", optional = true}
 bytes = "1.12"
 getrandom = "0.4"
 hickory-proto = { version = "0.25", default-features = false, features = ["std"] }
@@ -49,7 +49,7 @@ webpki-roots = "1"
 futures-util = {version = "0.3",features = ["sink"]}
 tun-rs = { version = "2.8.20", features = ["async_tokio"], optional = true }
 libc = "0.2"
-mvpn-hysteria2 = { path = "crates/hysteria2", default-features = false }
+hopium-hysteria2 = { path = "crates/hysteria2", default-features = false }
 base64 = "0.22"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }

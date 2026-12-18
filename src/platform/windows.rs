@@ -590,10 +590,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "administrator on a dedicated Windows machine; set MVPN_ROUTE_GATEWAY_A and MVPN_ROUTE_GATEWAY_B"]
+    #[ignore = "administrator on a dedicated Windows machine; set HOPIUM_ROUTE_GATEWAY_A and HOPIUM_ROUTE_GATEWAY_B"]
     fn quic_route_key_changes_with_next_hop() -> io::Result<()> {
-        let a = gateway("MVPN_ROUTE_GATEWAY_A")?;
-        let b = gateway("MVPN_ROUTE_GATEWAY_B")?;
+        let a = gateway("HOPIUM_ROUTE_GATEWAY_A")?;
+        let b = gateway("HOPIUM_ROUTE_GATEWAY_B")?;
         assert!(a != b, "two distinct next hops are required");
         let lan = udp_path(SocketAddr::new(a.into(), 443), Some(0))?;
         let other = udp_path(SocketAddr::new(b.into(), 443), Some(0))?;

@@ -20,7 +20,7 @@ use crate::{
     vless,
     wire::{Target, invalid},
 };
-use mvpn_hysteria2 as hy;
+use hopium_hysteria2 as hy;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 pub(crate) const UDP_IDLE: Duration = Duration::from_secs(60);
 pub(crate) trait IoStream: AsyncRead + AsyncWrite + Unpin + Send + std::any::Any {}
@@ -254,7 +254,7 @@ impl Outbound {
 }
 impl Inbound {
     #[cfg(feature = "vless-inbound")]
-    pub(crate) fn reality_server(&self) -> io::Result<mvpn_reality_server::Server> {
+    pub(crate) fn reality_server(&self) -> io::Result<hopium_reality_server::Server> {
         let keys = self
             .tls
             .reality
@@ -263,7 +263,7 @@ impl Inbound {
         if !crate::wire::valid_host(&keys.handshake.server) {
             return Err(invalid("invalid handshake server"));
         }
-        mvpn_reality_server::Server::new(
+        hopium_reality_server::Server::new(
             &self.tls.server_name,
             &keys.handshake.server,
             keys.handshake.server_port,

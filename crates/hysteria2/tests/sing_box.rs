@@ -1,5 +1,7 @@
-//! Set SING_BOX_BIN and MVPN_CORE_BIN to absolute executable paths and run the ignored tests.
-use mvpn_hysteria2::{BbrProfile, ClientConfig, CongestionControl, Request, Server, ServerConfig};
+//! Set SING_BOX_BIN and HOPIUM_CORE_BIN to absolute executable paths and run the ignored tests.
+use hopium_hysteria2::{
+    BbrProfile, ClientConfig, CongestionControl, Request, Server, ServerConfig,
+};
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
@@ -443,7 +445,7 @@ async fn verify_socks(socks_port: u16, tcp_addr: String, udp_addr: String) {
 }
 
 #[tokio::test]
-#[ignore = "requires SING_BOX_BIN, MVPN_CORE_BIN and openssl"]
+#[ignore = "requires SING_BOX_BIN, HOPIUM_CORE_BIN and openssl"]
 async fn command_line_both_directions() {
     timeout(Duration::from_secs(30), exercise_binaries())
         .await
@@ -452,7 +454,8 @@ async fn command_line_both_directions() {
 
 async fn exercise_binaries() {
     let lab = Lab::new();
-    let core = fs::canonicalize(env::var_os("MVPN_CORE_BIN").expect("set MVPN_CORE_BIN")).unwrap();
+    let core =
+        fs::canonicalize(env::var_os("HOPIUM_CORE_BIN").expect("set HOPIUM_CORE_BIN")).unwrap();
     let (tcp, udp) = echoes().await;
     for (client, server) in [(&core, &lab.bin), (&lab.bin, &core)] {
         let tunnel = free_udp().await;

@@ -20,7 +20,7 @@ edition = "2024"
 publish = false
 [dependencies]
 tokio = { version = "1", features = ["macros","rt"] }
-mvpn-core = { path = """ + json.dumps(str(root)) + """, default-features = false, features = ["client"] }
+hopium-core = { path = """ + json.dumps(str(root)) + """, default-features = false, features = ["client"] }
 [patch.crates-io]
 htrio-quinn = { path = """ + json.dumps(str(root / "vendor/htrio-quinn")) + """ }
 shaped-rustls = { path = """ + json.dumps(str(root / "vendor/shaped-rustls")) + """ }
@@ -29,7 +29,7 @@ incremental = false
 debug = 0
 """)
     (directory / "src/main.rs").write_text("""
-use mvpn_core::{Config,Control,Engine,Mode};
+use hopium_core::{Config,Control,Engine,Mode};
 #[tokio::main(flavor="current_thread")]
 async fn main() {
     let c=Config::parse(r#"{"inbounds":[{"type":"socks","listen_port":0}]}"#).unwrap();
@@ -49,8 +49,8 @@ async fn main() {
     names = {p["name"] for p in metadata["packages"]}
     assert {"tun-rs", "rusqlite"} <= names
     assert names.isdisjoint({"netstack-smoltcp", "smoltcp"})
-    assert "mvpn-reality-server" not in names
-    hy = next(p for p in metadata["packages"] if p["name"] == "mvpn-hysteria2")
+    assert "hopium-reality-server" not in names
+    hy = next(p for p in metadata["packages"] if p["name"] == "hopium-hysteria2")
     hy_node = next(n for n in metadata["resolve"]["nodes"] if n["id"] == hy["id"])
     assert "server" not in hy_node["features"]
     [quinn] = [p for p in metadata["packages"] if p["name"] == "htrio-quinn"]
@@ -61,6 +61,6 @@ async fn main() {
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
     [transport] = [p for p in metadata["packages"] if p["name"] == "xray-transport"]
     assert tls["id"] in nodes[transport["id"]]["dependencies"]
-    assert "mvpn-reality-hrr" in nodes[tls["id"]]["features"]
+    assert "hopium-reality-hrr" in nodes[tls["id"]]["features"]
     subprocess.run(["cargo", "run", "--release", "--offline", "--locked", "--quiet"], cwd=work, env=env, check=True)
     print("Independent path dependency: listener ready and shutdown passed")

@@ -10,7 +10,7 @@ fn prefix(s: &str) -> Ipv4Net {
 }
 fn files(base: &Path) -> (PathBuf, PathBuf) {
     let mut db = base.as_os_str().to_owned();
-    db.push(".mvpn-fakeip.sqlite3");
+    db.push(".hopium-fakeip.sqlite3");
     let mut mark = db.clone();
     mark.push(".owner");
     (db.into(), mark.into())
@@ -76,6 +76,28 @@ fn full_pool_remains_injective_across_concurrent_writers_and_rotation() {
         ..Default::default()
     };
     assert!(FakeIp::open(&base, prefix(original), &rollback_to_old).is_err());
+}
+
+#[test]
+fn renamed_store_requires_both_files_before_reusing_the_cache_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("cache.db");
+    let pool = "198.18.0.0/29";
+    let ip = start(&base, pool).unwrap().allocate("keep.test").unwrap();
+    let (db, marker) = files(&base);
+    let previous = tmp.path().join("cache.db.previous-fakeip.sqlite3");
+    let checkpoint = previous.with_extension("sqlite3.owner");
+    fs::rename(&db, &previous).unwrap();
+    fs::rename(&marker, &checkpoint).unwrap();
+    assert!(start(&base, pool).is_err());
+    assert!(!db.exists() && !marker.exists());
+    fs::rename(&previous, &db).unwrap();
+    assert!(start(&base, pool).is_err());
+    fs::rename(&checkpoint, &marker).unwrap();
+    assert_eq!(
+        start(&base, pool).unwrap().allocate("keep.test").unwrap(),
+        ip
+    );
 }
 
 #[test]

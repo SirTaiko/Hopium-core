@@ -235,7 +235,7 @@ async fn desktop_api_authenticates_and_applies_mode_and_staged_revision() {
     let correct = format!("Bearer {secret}");
     let mut config = json!({
         "$schema": "https://example.test/config.schema.json",
-        "services": [{"type":"api","tag":"mvpn-api","listen":"127.0.0.1","listen_port":port,"secret":secret,"dashboard":false}],
+        "services": [{"type":"api","tag":"hopium-api","listen":"127.0.0.1","listen_port":port,"secret":secret,"dashboard":false}],
         "dns": {"servers":[{"type":"local","tag":"physical"}],"strategy":"ipv6_only"},
         "inbounds":[
             {"type":"socks","tag":"app","listen":"127.0.0.1","listen_port":proxy_port},
@@ -252,8 +252,8 @@ async fn desktop_api_authenticates_and_applies_mode_and_staged_revision() {
     let base_digest = Sha256::digest(&base).to_vec();
     std::fs::write(&config_file, base).unwrap();
     drop((operator, proxy, peer));
-    let bin =
-        std::env::var_os("MVPN_CORE_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_mvpn-core").into());
+    let bin = std::env::var_os("HOPIUM_CORE_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_hopium-core").into());
     let _core = Core(
         Command::new(bin)
             .args(["--disable-color", "run", "-c"])

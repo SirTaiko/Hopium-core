@@ -190,7 +190,7 @@ pub(crate) struct Inbound {
     pub vless_users: Arc<[[u8; 16]]>,
     #[cfg(feature = "vless-inbound")]
     #[serde(skip)]
-    pub vless_reality: Option<Arc<mvpn_reality_server::Server>>,
+    pub vless_reality: Option<Arc<hopium_reality_server::Server>>,
     #[serde(default)]
     pub tls: Tls,
 }
@@ -370,8 +370,8 @@ impl Optimisation {
     }
 
     #[cfg(feature = "hysteria2-inbound")]
-    pub(crate) fn hysteria_limits(self) -> mvpn_hysteria2::ServerLimits {
-        mvpn_hysteria2::ServerLimits {
+    pub(crate) fn hysteria_limits(self) -> hopium_hysteria2::ServerLimits {
+        hopium_hysteria2::ServerLimits {
             peers: match self {
                 Self::Client => 32,
                 Self::Server => 1024,
@@ -423,9 +423,9 @@ pub struct Config {
     pub(crate) indices: HashMap<String, usize>,
     // Validation already builds the QUIC/TLS settings. Transfer these to
     // the engine when it owns the configuration exclusively.
-    pub(crate) hy_clients: HashMap<String, Arc<mvpn_hysteria2::ClientConfig>>,
+    pub(crate) hy_clients: HashMap<String, Arc<hopium_hysteria2::ClientConfig>>,
     #[cfg(feature = "hysteria2-inbound")]
-    pub(crate) hy_servers: HashMap<String, Arc<mvpn_hysteria2::ServerConfig>>,
+    pub(crate) hy_servers: HashMap<String, Arc<hopium_hysteria2::ServerConfig>>,
 }
 
 impl Config {

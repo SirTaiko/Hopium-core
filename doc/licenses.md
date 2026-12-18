@@ -20,9 +20,9 @@
 [Таблица зависимостей](dependencies.tsv) содержит метаданные всех пакетов графа Cargo.lock, включая dev-зависимости и другие target platforms. Её поля — имя, версия, выражение лицензии из пакета, upstream и адрес закреплённого исходника. Контрольные суммы архивов crates.io и Git commits находятся в [Cargo.lock](../Cargo.lock). Для конкретной сборки состав уточняется командами:
 
 ```bash
-cargo tree --locked -p mvpn-core -e normal,build --target x86_64-unknown-linux-gnu
-cargo tree --locked -p mvpn-core -e normal,build --target x86_64-pc-windows-gnu
+cargo tree --locked -p hopium-core -e normal,build --target x86_64-unknown-linux-gnu
+cargo tree --locked -p hopium-core -e normal,build --target x86_64-pc-windows-gnu
 cargo metadata --locked --format-version 1
 ```
 
-sing-box используется как отдельная программа на тестовом стенде. В поставляемую библиотеку не включены процессы Xray/sing-box, Go runtime, код генератора mVPN, protobuf-определения mVPN, а также ресурсы Zapret2 и OpenConnect. При подготовке бинарного дистрибутива ещё потребуется собрать комплект уведомлений для фактически поставляемого набора файлов.
+sing-box используется как отдельная программа на тестовом стенде. В поставляемую библиотеку не включены процессы Xray/sing-box, Go runtime, код генератора и protobuf-определения клиентского приложения, а также ресурсы Zapret2 и OpenConnect. При подготовке бинарного дистрибутива ещё потребуется собрать комплект уведомлений для фактически поставляемого набора файлов.

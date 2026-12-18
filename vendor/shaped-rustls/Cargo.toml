@@ -61,8 +61,8 @@ allowed_external_types = [
 enum_no_repr_variant_discriminant_changed = "warn"
 
 [features]
-mvpn-reality-hrr = []
-mvpn-vision-batch = ["std"]
+hopium-reality-hrr = []
+hopium-vision-batch = ["std"]
 reality-ring-aes = []
 aws-lc-rs = ["aws_lc_rs"]
 aws_lc_rs = [

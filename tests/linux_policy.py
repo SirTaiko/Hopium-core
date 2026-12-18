@@ -46,14 +46,14 @@ def test(native, peer, file_caps):
     if file_caps:
         # Match the installer's mode: file capabilities on the isolated CLI,
         # no capabilities on its caller, and explicit resolver authorization.
-        copied = Path("/run/test-rust-box")
+        copied = Path("/run/test-hopium-core")
         shutil.copyfile(native, copied)
         copied.chmod(0o755)
         command("setcap", "cap_net_admin,cap_net_raw=ep", copied)
         command("mount", "-t", "tmpfs", "tmpfs", "/etc/polkit-1")
         rules = Path("/etc/polkit-1/rules.d")
         rules.mkdir()
-        (rules / "01-rust-box-lab.rules").write_text("""
+        (rules / "01-hopium-core-lab.rules").write_text("""
 polkit.addRule(function(action, subject) {
     if (subject.user == "nobody" && [
         "org.freedesktop.resolve1.set-dns-servers",
@@ -186,7 +186,7 @@ with socketserver.ThreadingTCPServer(("198.51.100.40", 19082), Echo) as server:
             assert sp.run(["ip","-6","route","get","2001:db8:20::3"],capture_output=True).returncode!=0
             assert command(*curl)=="protected-direct"
             assert "192.0.2.77" in command("resolvectl","-4","query","policy.example.test")
-            rules=json.loads(command("nft","-j","list","table","inet","rustbox_tun_"+str(socket.if_nametoindex("managed0"))))["nftables"]
+            rules=json.loads(command("nft","-j","list","table","inet","hopium_tun_"+str(socket.if_nametoindex("managed0"))))["nftables"]
             assert any(expr.get("counter",{}).get("packets",0)>0 for r in rules for expr in r.get("rule",{}).get("expr",[]))
         @contextlib.contextmanager
         def core(config):
@@ -244,7 +244,7 @@ with socketserver.ThreadingTCPServer(("198.51.100.40", 19082), Echo) as server:
         for crash in (False, True):
             with core(config) as (proc, path):
                 wait_for(lambda:"managed0" in {n for _,n in socket.if_nameindex()} and
-                         "rustbox_tun_" in command("nft","list","tables"))
+                         "hopium_tun_" in command("nft","list","tables"))
                 verify()
                 # Bypass the outer resolved cache and send identical questions
                 # to the engine on both sides of the physical DNS change.
@@ -270,7 +270,7 @@ with socketserver.ThreadingTCPServer(("198.51.100.40", 19082), Echo) as server:
                 time.sleep(.15)
                 assert socket.if_nametoindex("managed0")==index
                 verify()
-                table = f"rustbox_tun_{index}"
+                table = f"hopium_tun_{index}"
                 with socket.create_connection(("198.51.100.40", 19082), timeout=3) as live:
                     def exchange(s, seq):
                         data = bytes([seq]) * 32769
@@ -317,7 +317,7 @@ with socketserver.ThreadingTCPServer(("198.51.100.40", 19082), Echo) as server:
                         exchange(in_tun, 6)
                 verify()
                 if crash:proc.kill()
-            wait_for(lambda:snapshot()==before and "rustbox_tun_" not in command("nft","list","tables"))
+            wait_for(lambda:snapshot()==before and "hopium_tun_" not in command("nft","list","tables"))
             wait_for(lambda:command("resolvectl","dns")==original_dns)
             assert {n for _,n in socket.if_nameindex()}=={"lo","underlay","scope0"}
             command("ip","-6","route","get","2001:db8:20::3")

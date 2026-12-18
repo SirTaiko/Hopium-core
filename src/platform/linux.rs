@@ -299,7 +299,7 @@ impl Routes {
         let name = device.name()?;
         let table = cfg.iproute2_table_index.to_string();
         let lease = UnixListener::bind_addr(&UnixAddr::from_abstract_name(
-            format!("rust-box.route-table.{table}").as_bytes(),
+            format!("hopium-core.route-table.{table}").as_bytes(),
         )?)?;
         let worker = cfg.auto_route.then(lease::Lease::spawn).transpose()?;
         let mut owner = Self {
@@ -452,7 +452,7 @@ impl Routes {
                         .enable(lease, next, &self.name, index)?,
                     (true, enable) => {
                         let op = if enable { "create" } else { "delete" };
-                        lease.request(&format!("redirect rustbox_tun_{index} {op}"))?;
+                        lease.request(&format!("redirect hopium_tun_{index} {op}"))?;
                     }
                     (false, false) => unreachable!("previous redirect configuration owns a table"),
                 }

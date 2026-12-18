@@ -59,7 +59,7 @@ impl Redirect {
         {
             return Err(invalid("unsupported interface name for auto_redirect"));
         }
-        let table = format!("rustbox_tun_{index}");
+        let table = format!("hopium_tun_{index}");
         let prefix = format!("inet {table}");
         // Preserve the nft NAT expressions and their conntrack references
         // while toggling which newly created flows are redirected.

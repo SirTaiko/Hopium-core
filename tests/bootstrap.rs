@@ -2,7 +2,7 @@ use hickory_proto::{
     op::{Message, MessageType},
     rr::{RData, Record, rdata::A},
 };
-use mvpn_core::{Config, Engine, Mode};
+use hopium_core::{Config, Engine, Mode};
 use serde_json::json;
 use std::{
     net::{IpAddr, Ipv4Addr},

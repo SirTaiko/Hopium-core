@@ -358,7 +358,7 @@ impl<'a> Destinations<'a> {
 pub(crate) async fn dispatch_hysteria(
     shared: &Arc<Shared>,
     inbound: &str,
-    mut session: mvpn_hysteria2::UdpSession,
+    mut session: hopium_hysteria2::UdpSession,
 ) -> io::Result<()> {
     let normal_limit = session.normal_queue_limit();
     let (back, mut replies) = mpsc::channel::<HyReply>(UDP_BURST_QUEUE);
@@ -390,7 +390,7 @@ impl HyReply {
     // Includes brackets and the port for a full IPv6 socket address.
     const PREFIX: usize = 64;
 
-    pub(crate) fn send(self, session: &mvpn_hysteria2::UdpSession) -> io::Result<()> {
+    pub(crate) fn send(self, session: &hopium_hysteria2::UdpSession) -> io::Result<()> {
         match self {
             Self::Direct(address, data) => session.send_mut_frame_to(&address, data, Self::PREFIX),
             Self::Routed((source, data)) => {

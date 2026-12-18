@@ -1,11 +1,11 @@
-use mvpn_core::vless::{self, Command};
+use hopium_core::vless::{self, Command};
 use std::io;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[cfg(feature = "vless-inbound")]
 #[tokio::test]
 async fn plain_udp_drains_relayed_frames_before_closing_on_remote_eof() -> io::Result<()> {
-    use mvpn_core::{Config, Engine};
+    use hopium_core::{Config, Engine};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{Duration, timeout};
 
@@ -48,7 +48,7 @@ async fn plain_udp_drains_relayed_frames_before_closing_on_remote_eof() -> io::R
 #[cfg(feature = "vless-inbound")]
 #[tokio::test]
 async fn plain_udp_forwards_bursts_in_both_directions() -> io::Result<()> {
-    use mvpn_core::{Config, Engine};
+    use hopium_core::{Config, Engine};
     use std::time::Duration;
     use tokio::{
         net::{TcpStream, UdpSocket},
@@ -183,7 +183,7 @@ async fn xudp_amount_is_bounded_and_empty_reply_is_preserved() {
 #[tokio::test]
 async fn reality_preserves_fragmented_records_and_the_fallback_prefix() -> io::Result<()> {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use mvpn_reality_server::{Accepted, Server};
+    use hopium_reality_server::{Accepted, Server};
     use std::time::Duration;
     use tokio::{
         net::{TcpListener, TcpStream},

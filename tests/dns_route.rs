@@ -3,7 +3,7 @@ use hickory_proto::{
     op::{Message, MessageType, Query},
     rr::{Name, RData, Record, RecordType, rdata::A},
 };
-use mvpn_core::{Config, Engine};
+use hopium_core::{Config, Engine};
 use serde_json::json;
 use std::{
     io,
@@ -169,8 +169,8 @@ async fn fakeip_reverse_and_named_resolve_feed_the_cidr_route() {
                 dns.send_to(&reply.to_vec().unwrap(),client).await.unwrap();
             }
         });
-        let cache=std::env::temp_dir().join(format!("mvpn-test-route-{:016x}.db",getrandom::u64().unwrap()));
-        let mut path=cache.as_os_str().to_owned();path.push(".mvpn-fakeip.sqlite3");let _cleanup=DbFile(path.into());
+        let cache=std::env::temp_dir().join(format!("hopium-test-route-{:016x}.db",getrandom::u64().unwrap()));
+        let mut path=cache.as_os_str().to_owned();path.push(".hopium-fakeip.sqlite3");let _cleanup=DbFile(path.into());
         let conf=json!({"inbounds":[{"type":"socks","tag":"app","listen":"127.0.0.1","listen_port":0}],
             "outbounds":[{"type":"direct","tag":"allowed"},{"type":"block","tag":"denied"}],
             "experimental":{"cache_file":{"enabled":true,"store_fakeip":true,"path":cache}},

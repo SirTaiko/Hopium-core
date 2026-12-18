@@ -1,6 +1,6 @@
 //! Exercise the embedding API and a live Windows TUN stream across two revisions.
 #![cfg(windows)]
-use mvpn_core::{Apply, Config, Engine, Mode};
+use hopium_core::{Apply, Config, Engine, Mode};
 use netconfig_rs::sys::InterfaceExt;
 use serde_json::json;
 use std::{

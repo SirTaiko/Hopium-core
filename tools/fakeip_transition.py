@@ -52,11 +52,17 @@ def fake_server(profile):
 
 def native_history(cache):
     """Only a stopped store is eligible. No creation, checkpointing or journal replay."""
-    db = Path(str(cache) + ".mvpn-fakeip.sqlite3")
+    db = Path(str(cache) + ".hopium-fakeip.sqlite3")
     marker = Path(str(db) + ".owner")
     if not db.exists():
         if marker.exists():
             raise Invalid("missing native database; quarantine every historical range and use a fresh cache path")
+        for entry in cache.parent.iterdir():
+            name = entry.name.removesuffix(".owner")
+            if name.startswith(cache.name + ".") and name.endswith("-fakeip.sqlite3"):
+                label = name[len(cache.name) + 1:-len("-fakeip.sqlite3")]
+                if label != "hopium" and "." not in label:
+                    raise Invalid("migrate the previous FakeIP database and its .owner file together first")
         return None, set(), set(), []
     if db.is_symlink() or not db.is_file() or any(Path(str(db) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
         raise Invalid("native store must be a stopped, clean regular SQLite database")

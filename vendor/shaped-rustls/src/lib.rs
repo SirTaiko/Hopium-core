@@ -433,14 +433,14 @@ mod common_state;
 pub mod compress;
 mod conn;
 
-#[cfg(feature = "mvpn-vision-batch")]
+#[cfg(feature = "hopium-vision-batch")]
 std::thread_local! {
     static READ_BATCH: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 /// Allow several complete records in one socket read. Scoped to one synchronous
 /// poll of a REALITY stream after Vision has disabled record alignment.
-#[cfg(feature = "mvpn-vision-batch")]
+#[cfg(feature = "hopium-vision-batch")]
 pub fn with_reality_batch<T>(read: impl FnOnce() -> T) -> T {
     struct Reset(bool);
     impl Drop for Reset {

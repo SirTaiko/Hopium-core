@@ -1,5 +1,5 @@
 //! Attach the proxy to the caller's Tokio runtime and wait for one shutdown signal.
-use mvpn_core::{Config, Engine};
+use hopium_core::{Config, Engine};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = Config::parse(

@@ -131,7 +131,7 @@ def tun_index():
 
 
 def helper_rules():
-    return powershell("(Get-NetFirewallRule -PolicyStore ActiveStore -Group 'mVPN Wintun internal TCP' -ErrorAction SilentlyContinue).Name | Sort-Object")
+    return powershell("(Get-NetFirewallRule -PolicyStore ActiveStore -Group 'Hopium-core Wintun internal TCP' -ErrorAction SilentlyContinue).Name | Sort-Object")
 
 
 def curl_baseline(pid, root, samples):
@@ -259,7 +259,7 @@ def test(native, reference, mode=None, named=False, control=0, dual=False, measu
                     inbound["route_address"].append(DEST6 + "/127")
                     inbound["route_exclude_address"].append("2001:db8:40::41/128")
         if named:
-            inbound["interface_name"] = "mvpn-wintest"
+            inbound["interface_name"] = "hopium-wintest"
         if rollback:
             fail_after_tun_start(native, client, work, before, helper_rules())
             print("Startup rollback restored TUN, firewall rules, routes and DNS", flush=True)

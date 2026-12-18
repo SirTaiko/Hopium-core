@@ -51,7 +51,7 @@ def verify_acl(directory):
 $ErrorActionPreference='Stop'
 $me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 foreach ($name in @('', 'native.json', 'rollback.json')) {
-    $p=$env:MVPN_TEST_ACL_DIR
+    $p=$env:HOPIUM_TEST_ACL_DIR
     if ($name) { $p=Join-Path $p $name }
     $acl=Get-Acl -LiteralPath $p
     if (-not $name -and (-not $acl.AreAccessRulesProtected)) {throw 'unprotected directory DACL'}
@@ -65,7 +65,7 @@ foreach ($name in @('', 'native.json', 'rollback.json')) {
 }
 """
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", check],
-                   env={**os.environ, "MVPN_TEST_ACL_DIR": str(directory)}, check=True, timeout=20)
+                   env={**os.environ, "HOPIUM_TEST_ACL_DIR": str(directory)}, check=True, timeout=20)
 
 
 def start(server, stack):
@@ -197,7 +197,7 @@ def main():
         bolt_sum = checksum(bolt)
         # Reusing a legacy cache with no declared history must fail before listening.
         result = subprocess.run([native, "run", "-c", source], capture_output=True, timeout=4)
-        assert result.returncode and not Path(str(bolt) + ".mvpn-fakeip.sqlite3").exists()
+        assert result.returncode and not Path(str(bolt) + ".hopium-fakeip.sqlite3").exists()
 
         # A stale config file can name a different range than the saved bbolt.
         # The actual recorded pool must still be rejected as a new authority.

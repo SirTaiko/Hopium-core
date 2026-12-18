@@ -1,4 +1,4 @@
-use mvpn_core::{Apply, Config, Engine, Mode};
+use hopium_core::{Apply, Config, Engine, Mode};
 use serde_json::json;
 use std::{io, net::SocketAddr, time::Duration};
 use tokio::{
@@ -427,7 +427,7 @@ fn check_rejects_special_and_oversized_dns_ca_files() {
 #[cfg(feature = "vless-inbound")]
 #[tokio::test]
 async fn atomic_controls_and_traffic_after_close() {
-    use mvpn_core::{Control, RouteTraffic};
+    use hopium_core::{Control, RouteTraffic};
 
     timeout(Duration::from_secs(8), async {
         let id = "11111111-2222-4333-8444-555555555555";
@@ -523,7 +523,7 @@ async fn atomic_controls_and_traffic_after_close() {
 #[cfg(target_os = "linux")]
 mod plain_vless {
     use super::*;
-    use mvpn_core::vless;
+    use hopium_core::vless;
 
     const DESTINATION: SocketAddr =
         SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 19080);

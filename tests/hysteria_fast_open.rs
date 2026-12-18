@@ -1,7 +1,7 @@
 #![cfg(feature = "hysteria2-inbound")]
 
-use mvpn_core::{Config, Engine};
-use mvpn_hysteria2::{Client, ClientConfig, Request, Server, ServerConfig, TcpRequest};
+use hopium_core::{Config, Engine};
+use hopium_hysteria2::{Client, ClientConfig, Request, Server, ServerConfig, TcpRequest};
 use serde_json::json;
 use std::{io, time::Duration};
 use tokio::{
@@ -663,7 +663,7 @@ async fn three_backpressured_streams_leave_room_for_another_request() {
 
 #[tokio::test]
 async fn udp_burst_budget_follows_new_peers_only() {
-    use mvpn_hysteria2::ServerLimits;
+    use hopium_hysteria2::ServerLimits;
 
     timeout(Duration::from_secs(8), async {
         let limits = |udp_burst| ServerLimits {
@@ -898,7 +898,7 @@ async fn reset_waiting_socks_request(engine: &Engine) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
-    use mvpn_hysteria2::ServerLimits;
+    use hopium_hysteria2::ServerLimits;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -1084,8 +1084,8 @@ fn receive_window_bounds_match_for_profiles_and_library_builders() -> io::Result
 async fn handshake_limits_unread_data_in_each_direction() -> io::Result<()> {
     const SMALL: u32 = 256 * 1024;
     async fn transfer(
-        mut writer: mvpn_hysteria2::Stream,
-        mut reader: mvpn_hysteria2::Stream,
+        mut writer: hopium_hysteria2::Stream,
+        mut reader: hopium_hysteria2::Stream,
         limit: u32,
     ) -> io::Result<()> {
         // Queue synchronously, before either the peer or its QUIC driver
@@ -1211,7 +1211,7 @@ async fn client_preserves_the_provided_socket_unless_rx_is_explicit() -> io::Res
 
 #[tokio::test]
 async fn listener_stream_budget_is_bounded_and_only_changes_on_restart() -> io::Result<()> {
-    use mvpn_core::Apply;
+    use hopium_core::Apply;
     const MIB: usize = 1024 * 1024;
     let (cert, key, password) = credentials();
     let make = |bytes, window| {
@@ -1252,7 +1252,7 @@ async fn listener_stream_budget_is_bounded_and_only_changes_on_restart() -> io::
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Result<()> {
-    use mvpn_core::Apply;
+    use hopium_core::Apply;
     let (cert, key, password) = credentials();
     let mut raw = json!({"optimisation":"server", "inbounds":[{
         "type":"hysteria2","listen":"127.0.0.1","listen_port":0,
@@ -1312,7 +1312,7 @@ async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Resu
 async fn one_receive_thread_serves_independent_listeners_and_stops_after_the_last() -> io::Result<()>
 {
     use std::sync::Arc;
-    let receiver = Arc::new(mvpn_hysteria2::UdpReceiver::new()?);
+    let receiver = Arc::new(hopium_hysteria2::UdpReceiver::new()?);
     let weak = Arc::downgrade(&receiver);
     let bind = |config: ServerConfig| {
         let config = config

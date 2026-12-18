@@ -3,7 +3,7 @@ mod control_api;
 mod input;
 mod json;
 
-use mvpn_core::{Config, Engine, MAX_CONFIG_BYTES};
+use hopium_core::{Config, Engine, MAX_CONFIG_BYTES};
 use serde_json::Value;
 use std::{
     io,
@@ -99,7 +99,7 @@ fn read_plan(
     })
 }
 
-const USAGE: &str = "Usage: mvpn-core [--disable-color] [-D DIR] <check|format|run> [-c FILE] [-C DIR]\n       mvpn-core version [--name]";
+const USAGE: &str = "Usage: hopium-core [--disable-color] [-D DIR] <check|format|run> [-c FILE] [-C DIR]\n       hopium-core version [--name]";
 fn main() -> ExitCode {
     match command() {
         Ok(()) => ExitCode::SUCCESS,
@@ -143,7 +143,7 @@ fn command() -> Result<(), Box<dyn std::error::Error>> {
         if name_only {
             println!("{}", env!("CARGO_PKG_VERSION"));
         } else {
-            println!("mvpn-core {}", env!("CARGO_PKG_VERSION"));
+            println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         }
         return Ok(());
     } else if op.is_empty() || name_only {
@@ -174,7 +174,7 @@ fn command() -> Result<(), Box<dyn std::error::Error>> {
             }
             let work = run(document, &files, &directories, no_color);
             #[cfg(windows)]
-            let work = mvpn_core::with_windows_upload_timer(work);
+            let work = hopium_core::with_windows_upload_timer(work);
             runtime.enable_all().build()?.block_on(work)?;
         }
         _ => return Err(USAGE.into()),
@@ -196,8 +196,8 @@ async fn run(
         .parse::<tracing::level_filters::LevelFilter>()?;
     use tracing_subscriber::{Layer as _, prelude::*};
     let filter = tracing_subscriber::filter::Targets::new()
-        .with_target("mvpn_core", level)
-        .with_target("mvpn_hysteria2", level);
+        .with_target("hopium_core", level)
+        .with_target("hopium_hysteria2", level);
     let output = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
     let output = if no_color {
         output.with_ansi(false)
@@ -254,15 +254,15 @@ async fn run(
                         let result = if let Some(api) = &api {
                             api.reload(next).await
                         } else if next.config.api_listener().is_some() {
-                            Ok(mvpn_core::Apply::RestartRequired)
+                            Ok(hopium_core::Apply::RestartRequired)
                         } else {
                             engine.apply(next.config).await
                         };
                         #[cfg(not(feature = "cli-api"))]
                         let result = engine.apply(next.config).await;
                         match result {
-                            Ok(mvpn_core::Apply::Applied(rev))=>tracing::info!(revision=rev,"configuration applied"),
-                            Ok(mvpn_core::Apply::RestartRequired)=>eprintln!("reload needs a restart; previous revision active"),
+                            Ok(hopium_core::Apply::Applied(rev))=>tracing::info!(revision=rev,"configuration applied"),
+                            Ok(hopium_core::Apply::RestartRequired)=>eprintln!("reload needs a restart; previous revision active"),
                             Err(_) if !engine.status().running => eprintln!("reload failed; engine stopped"),
                             Err(_)=>eprintln!("reload failed; previous revision active"),
                         }

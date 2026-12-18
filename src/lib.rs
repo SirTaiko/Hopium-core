@@ -22,7 +22,7 @@ mod wire;
 pub use config::{Config, ConfigError, MAX_CONFIG_BYTES, SCHEMA};
 pub use engine::{Apply, ConnectionInfo, Control, Engine, GroupStatus, Mode, RouteTraffic, Status};
 #[cfg(windows)]
-pub use mvpn_hysteria2::with_windows_upload_timer;
+pub use hopium_hysteria2::with_windows_upload_timer;
 
 #[cfg(all(target_os = "linux", feature = "tun"))]
 pub use tun::adopt_linux_tun;

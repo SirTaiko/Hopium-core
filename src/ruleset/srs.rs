@@ -182,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires SING_BOX_BIN; optionally MVPN_TEST_GEOIP_SEED"]
+    #[ignore = "requires SING_BOX_BIN; optionally HOPIUM_TEST_GEOIP_SEED"]
     fn original_compiler_and_matcher_agree_on_range_edges() {
         let binary = PathBuf::from(env::var_os("SING_BOX_BIN").expect("set SING_BOX_BIN"));
         let dir = tempfile::tempdir().unwrap();
@@ -214,7 +214,7 @@ mod tests {
             );
             agree(&binary, &compiled, &ips);
         }
-        if let Some(seed) = env::var_os("MVPN_TEST_GEOIP_SEED") {
+        if let Some(seed) = env::var_os("HOPIUM_TEST_GEOIP_SEED") {
             let path = Path::new(&seed);
             let set = GeoSet::parse(&fs::read(path).unwrap()).unwrap();
             let ranges = &set.0[0].ranges;

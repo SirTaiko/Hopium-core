@@ -74,7 +74,7 @@ impl Spec {
                 h.update(self.url.as_bytes());
                 let mut cache_path = path.as_os_str().to_os_string();
                 cache_path.push(format!(
-                    ".mvpn-srs-{}",
+                    ".hopium-srs-{}",
                     h.finalize()
                         .iter()
                         .map(|b| format!("{b:02x}"))

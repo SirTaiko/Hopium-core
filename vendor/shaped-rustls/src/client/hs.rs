@@ -1448,7 +1448,7 @@ fn emit_client_hello_for_retry(
     // REALITY seals the first hello into legacy_session_id. RFC 8446 requires
     // that exact session ID on retry; re-sealing CH2 would also replace the
     // authentication material used by the peer certificate verifier.
-    let reuse_finalized_id = cfg!(feature = "mvpn-reality-hrr")
+    let reuse_finalized_id = cfg!(feature = "hopium-reality-hrr")
         && retryreq.is_some()
         && input.plan.as_ref().is_some_and(|p| p.fixed_x25519.is_some());
     let ch = match client_hello_finalizer.as_deref().filter(|_| !reuse_finalized_id) {
@@ -1981,7 +1981,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
         // retry of a group we already sent.
         let config = &self.next.input.config;
 
-        let fixed_reality = cfg!(feature = "mvpn-reality-hrr")
+        let fixed_reality = cfg!(feature = "hopium-reality-hrr")
             && self.next.input.plan.as_ref().is_some_and(|p| {
                 p.fixed_x25519.is_some() && p.finalizer.is_some()
             });

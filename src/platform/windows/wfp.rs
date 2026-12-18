@@ -160,7 +160,7 @@ impl Session {
 
     pub(super) fn install(cfg: &Inbound, luid: NET_LUID_LH) -> io::Result<Self> {
         Self::open(
-            windows_sys::w!("mVPN core strict route"),
+            windows_sys::w!("Hopium-core strict route"),
             0x8000,
             |policy, app| {
                 let mut luid_value = unsafe { luid.Value };

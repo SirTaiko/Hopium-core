@@ -5,7 +5,7 @@ use crate::{
     wire::invalid,
 };
 use futures_util::future::{BoxFuture, FutureExt, Shared};
-use mvpn_hysteria2::{Client, ClientConfig, CongestionControl, Stream, TcpReservation};
+use hopium_hysteria2::{Client, ClientConfig, CongestionControl, Stream, TcpReservation};
 use std::{
     io,
     net::SocketAddr,

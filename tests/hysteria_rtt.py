@@ -233,15 +233,15 @@ if __name__ == "__main__":
         scenario.add_argument("--sender", choices=["client", "server"])
         scenario.add_argument("--busy-server", dest="sender", action="store_const", const="busy")
         p.add_argument(
-            "--fast-open", action="store_true", help="enable Hysteria2 fast_open on a rust-box client"
+            "--fast-open", action="store_true", help="enable Hysteria2 fast_open on a Hopium-core client"
         )
         p.add_argument(
-            "--receive-thread", action="store_true", help="use a dedicated UDP receiver on a rust-box server"
+            "--receive-thread", action="store_true", help="use a dedicated UDP receiver on a Hopium-core server"
         )
         args = p.parse_args()
         native, other = args.native.resolve(), args.other.resolve()
         if args.fast_open and args.sender != "client" and native != other:
-            p.error("--fast-open needs rust-box as the client")
+            p.error("--fast-open needs Hopium-core as the client")
         if args.receive_thread and args.sender == "client" and native != other:
-            p.error("--receive-thread needs rust-box as the server")
+            p.error("--receive-thread needs Hopium-core as the server")
         asyncio.run(test(native, other, args.sender, fast_open=args.fast_open, receive_thread=args.receive_thread))

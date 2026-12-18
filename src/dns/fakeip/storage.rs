@@ -26,6 +26,38 @@ fn sidecar(base: &Path, ext: &str) -> PathBuf {
     p.push(ext);
     p.into()
 }
+
+// A change of filename must not let a fresh allocator reissue earlier bindings.
+// Never open or move a store found by discovery.
+fn check_previous_store(base: &Path) -> io::Result<()> {
+    let dir = base
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let prefix = format!(
+        "{}.",
+        base.file_name()
+            .ok_or_else(|| bad("invalid FakeIP cache path"))?
+            .to_string_lossy()
+    );
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        let name = name.strip_suffix(".owner").unwrap_or(&name);
+        if let Some(label) = name
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix("-fakeip.sqlite3"))
+            && label != "hopium"
+            && !label.contains('.')
+        {
+            return Err(bad(
+                "previous FakeIP store found; migrate the database and its .owner file together before starting",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn regular(path: &Path) -> io::Result<Option<u64>> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => Ok(Some(m.len())),
@@ -244,7 +276,7 @@ pub(super) fn open(
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(_) => return Err(bad("cannot inspect legacy cache path")),
     };
-    let path = sidecar(base, ".mvpn-fakeip.sqlite3");
+    let path = sidecar(base, ".hopium-fakeip.sqlite3");
     let marker = sidecar(&path, ".owner");
     let db_size = regular(&path)?;
     let marked = regular(&marker)?.is_some();
@@ -269,6 +301,7 @@ pub(super) fn open(
         create.mode(0o600);
     }
     if db_size.is_none() {
+        check_previous_store(base)?;
         match create.open(&path) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}

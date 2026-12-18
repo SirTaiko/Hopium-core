@@ -1,5 +1,5 @@
 //! Runs a real independent sing-box loopback DNS service with a synthetic record.
-use mvpn_core::{Config, Engine};
+use hopium_core::{Config, Engine};
 use serde_json::json;
 use std::{
     env, fs,
@@ -33,7 +33,7 @@ async fn native_udp_and_tcp_dns_against_sing_box() {
     let name = "answer.example.invalid";
     let peer_cfg = json!({"log":{"level":"error"},"inbounds":[{"type":"direct","tag":"queries","listen":"127.0.0.1","listen_port":port}],"route":{"rules":[{"inbound":"queries","action":"hijack-dns"}]},"dns":{"servers":[{"type":"local","tag":"unused"}],"rules":[{"domain":name,"action":"predefined","answer":["answer.example.invalid. 30 IN A 192.0.2.19"]}]}});
     let path = env::temp_dir().join(format!(
-        "mvpn-test-dns-peer-{:016x}.json",
+        "hopium-test-dns-peer-{:016x}.json",
         getrandom::u64().unwrap()
     ));
     fs::write(&path, peer_cfg.to_string()).unwrap();

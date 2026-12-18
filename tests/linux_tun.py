@@ -223,7 +223,7 @@ def test(native, reference, mtu=None, upload_only=False, optimisation=None, back
         config["inbounds"][0]["address"].append("fd00:ab::1/126")
         server["route"]["rules"][0]["ip_cidr"] = ["198.51.100.40/31", "2001:db8:2::/64"]
         # Only the original application's TCP sockets match. Passing the accepted
-        # NAT socket (owned by mvpn-core) into process matching would deny the echo.
+        # NAT socket (owned by hopium-core) into process matching would deny the echo.
         config["outbounds"].append({"type": "block", "tag": "deny"})
         config["route"] = {"rules": [
             {"network": "udp", "outbound": "remote"},

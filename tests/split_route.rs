@@ -1,4 +1,4 @@
-use mvpn_core::{Config, Engine};
+use hopium_core::{Config, Engine};
 use serde_json::{Value, json};
 use std::{io, net::SocketAddr, path::Path, time::Duration};
 use tokio::{
@@ -354,7 +354,7 @@ async fn new_rule_set_cannot_use_an_old_selector_member() {
             send_body(client, include_bytes!("fixtures/geoip-test.srs")).await;
         });
         let accepted = engine.apply_revision(Config::parse(&next.to_string()).unwrap(), Some(1)).await.unwrap();
-        assert_eq!(accepted, mvpn_core::Apply::Applied(2));
+        assert_eq!(accepted, hopium_core::Apply::Applied(2));
         http.await.unwrap();
         engine.shutdown().await;
     }).await.unwrap();
@@ -401,7 +401,7 @@ async fn reload_keeps_an_update_that_finished_during_another_set_download() {
             send_body(extra, include_bytes!("fixtures/geoip-test.srs")).await;
         };
         let (result, ()) = tokio::join!(apply, downloads);
-        assert_eq!(result.unwrap(), mvpn_core::Apply::Applied(2));
+        assert_eq!(result.unwrap(), hopium_core::Apply::Applied(2));
         let client = connect(proxy, target).await.expect("reload rolled back the live rule set");
         exchange(client, b"retained").await.unwrap();
         engine.shutdown().await;
@@ -412,7 +412,7 @@ async fn reload_keeps_an_update_that_finished_during_another_set_download() {
 /// No authoritative cache may appear until the entire revision is accepted.
 #[tokio::test]
 async fn superseded_rule_set_preparations_cancel_io_and_leave_no_cache() {
-    use mvpn_core::{Apply, Mode};
+    use hopium_core::{Apply, Mode};
     use std::sync::Arc;
     for change in ["revision", "selector", "mode"] {
         timeout(Duration::from_secs(8), async {
@@ -451,7 +451,7 @@ async fn superseded_rule_set_preparations_cancel_io_and_leave_no_cache() {
             waiting.await.unwrap();
             let cache_count = || std::fs::read_dir(root.path()).unwrap()
                 .filter_map(Result::ok)
-                .filter(|e| e.file_name().to_string_lossy().contains(".mvpn-srs-"))
+                .filter(|e| e.file_name().to_string_lossy().contains(".hopium-srs-"))
                 .count();
             assert_eq!(cache_count(), 0, "first SRS persisted before revision acknowledgement");
             match change {

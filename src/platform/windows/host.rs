@@ -72,13 +72,13 @@ pub(crate) fn rename_interface(device: &AsyncDevice, name: &str) -> io::Result<(
     let output=powershell_command()?.args(["-Command",r#"
         $ErrorActionPreference='Stop'
         Import-Module (Join-Path $PSHOME 'Modules/NetAdapter/NetAdapter.psd1')
-        $adapter=Get-NetAdapter -IncludeHidden -InterfaceIndex ([int]$env:MVPN_INTERNAL_INDEX)
-        if ([guid]$adapter.InterfaceGuid -ne [guid]$env:MVPN_INTERNAL_GUID) {exit 1}
-        if ($adapter.Name -ne $env:MVPN_INTERNAL_ALIAS) {
-            Rename-NetAdapter -InputObject $adapter -NewName $env:MVPN_INTERNAL_ALIAS -Confirm:$false
+        $adapter=Get-NetAdapter -IncludeHidden -InterfaceIndex ([int]$env:HOPIUM_INTERNAL_INDEX)
+        if ([guid]$adapter.InterfaceGuid -ne [guid]$env:HOPIUM_INTERNAL_GUID) {exit 1}
+        if ($adapter.Name -ne $env:HOPIUM_INTERNAL_ALIAS) {
+            Rename-NetAdapter -InputObject $adapter -NewName $env:HOPIUM_INTERNAL_ALIAS -Confirm:$false
         }
-    "#]).env("MVPN_INTERNAL_INDEX",index.to_string()).env("MVPN_INTERNAL_GUID",adapter_guid(index)?.to_string())
-    .env("MVPN_INTERNAL_ALIAS",name).output()?;
+    "#]).env("HOPIUM_INTERNAL_INDEX",index.to_string()).env("HOPIUM_INTERNAL_GUID",adapter_guid(index)?.to_string())
+    .env("HOPIUM_INTERNAL_ALIAS",name).output()?;
     if !output.status.success() || !device.name()?.eq_ignore_ascii_case(name) {
         return Err(io::Error::other(
             "cannot assign the requested alias to the new Wintun adapter",
@@ -113,11 +113,11 @@ pub(super) fn configure_dns(device: &AsyncDevice, servers: &[IpAddr]) -> io::Res
         $ErrorActionPreference='Stop'
         Import-Module (Join-Path $PSHOME 'Modules/NetAdapter/NetAdapter.psd1')
         Import-Module (Join-Path $PSHOME 'Modules/DnsClient/DnsClient.psd1')
-        $i=[int]$env:MVPN_INTERNAL_INDEX
-        if ([guid](Get-NetAdapter -IncludeHidden -InterfaceIndex $i).InterfaceGuid -ne [guid]$env:MVPN_INTERNAL_GUID) {exit 1}
-        Set-DnsClientServerAddress -InterfaceIndex $i -ServerAddresses ($env:MVPN_INTERNAL_SERVERS -split ',')
-    "#]).env("MVPN_INTERNAL_INDEX",index.to_string()).env("MVPN_INTERNAL_GUID",adapter_guid(index)?.to_string())
-    .env("MVPN_INTERNAL_SERVERS",values).output()?;
+        $i=[int]$env:HOPIUM_INTERNAL_INDEX
+        if ([guid](Get-NetAdapter -IncludeHidden -InterfaceIndex $i).InterfaceGuid -ne [guid]$env:HOPIUM_INTERNAL_GUID) {exit 1}
+        Set-DnsClientServerAddress -InterfaceIndex $i -ServerAddresses ($env:HOPIUM_INTERNAL_SERVERS -split ',')
+    "#]).env("HOPIUM_INTERNAL_INDEX",index.to_string()).env("HOPIUM_INTERNAL_GUID",adapter_guid(index)?.to_string())
+    .env("HOPIUM_INTERNAL_SERVERS",values).output()?;
     if !output.status.success() {
         return Err(io::Error::other("cannot set Wintun DNS servers"));
     }

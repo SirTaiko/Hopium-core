@@ -48,7 +48,7 @@ impl Meter {
             totals,
             session,
         } = (&mut **stream as &mut dyn Any).downcast_mut::<Self>()?;
-        let quic = (&mut **stream as &mut dyn Any).downcast_mut::<mvpn_hysteria2::Stream>()?;
+        let quic = (&mut **stream as &mut dyn Any).downcast_mut::<hopium_hysteria2::Stream>()?;
         Some(move |cx: &mut Context<'_>, chunk: &mut bytes::Bytes| {
             let n = std::task::ready!(quic.poll_write_chunk(cx, chunk))?;
             totals.sent(n);

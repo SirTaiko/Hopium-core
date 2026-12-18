@@ -16,8 +16,8 @@ mod traffic {
 use crate::Document;
 use dns::d_n_s_lookup_server as dns_service;
 use futures_util::{Stream, stream};
+use hopium_core::{Apply, Config, Control, Engine, MAX_CONFIG_BYTES, Mode};
 use message::*;
-use mvpn_core::{Apply, Config, Control, Engine, MAX_CONFIG_BYTES, Mode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{

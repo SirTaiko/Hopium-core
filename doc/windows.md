@@ -1,12 +1,12 @@
 # Проверка на Windows
 
-В текущей сборке действует [встроенный TCP/IP-стек](native-stack.md). См. [сравнение на физическом ПК](native-stack-comparison.md). Таблицы исходного release ниже относятся к прежним сборкам.
+В текущей сборке действует [встроенный TCP/IP-стек](native-stack.md). Таблицы исходного release ниже относятся к прежним сборкам.
 
 10 декабря 2026 года CLI и тестовые программы запускались на Windows Server 2022 Standard Evaluation, сборка 20348, x86-64. Эталонные программы и тестовые службы работали на той же системе. Все ключи и данные соединений были синтетическими.
 
 | Файл | Статус Authenticode в Windows | SHA-256 |
 | --- | --- | --- |
-| Исходный release `mvpn-core.exe` от `b0eb0fa` | NotSigned | `744683e9dbaa6c9ced3c85eff4e5b53bfc34e400817c34c04f362711a8a51efe` |
+| Исходный release `hopium-core.exe` от `b0eb0fa` | NotSigned | `744683e9dbaa6c9ced3c85eff4e5b53bfc34e400817c34c04f362711a8a51efe` |
 | Оригинальный sing-box 1.14.6 для Windows amd64 | NotSigned | `fc8ccbf26ea9d351ec3d7484e6420427513aca2b3d9520b5d68f23efa2f7d419` |
 | Оригинальный sing-box 1.15.0-alpha.15 для Windows amd64 | NotSigned | `781b2ed496cbf55d9174b7dc0eb296d6ceb95e93ab764dd03314959313c4323d` |
 | `wintun.dll` amd64 версии 0.14.1 | Valid, WireGuard LLC | `e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce` |
@@ -29,8 +29,6 @@ IP Helper устанавливает маршруты на LUID собствен
 Для `strict_route` ядро создаёт динамическую транзакцию Windows Filtering Platform. При режиме `hijack` исходящие запросы TCP/UDP на порт 53 разрешаются через TUN и для процесса ядра. При отсутствии адреса IPv6 блокируется прочее IPv6-соединение приложения, с исключениями для ядра и необходимого NDP. Жизнь этих фильтров привязана к дескриптору WFP-сессии.
 
 Новый TCP-стек принимает соединения прямо из Wintun. Для этого не открывается слушающий сокет в Windows и не создаются вспомогательные разрешающие правила брандмауэра. Тест готовности проверяет наличие маршрута, отсутствие слушателя на IP-адресе Wintun, неизменность группы правил и восстановление сети. Проверки `strict_route` и DNS остаются отдельными.
-
-История прежней реализации и её проверки при многократном запуске сохранены в [предыдущем отчёте](reliability-followup.md#восстановление-tcp-после-повторных-запусков-wintun).
 
 ## Фактические проверки до и после изменения ОС
 
@@ -68,17 +66,17 @@ IP Helper устанавливает маршруты на LUID собствен
 Для Wintun нужны права администратора. Для протокольных тестов потребуются Python 3.11+ и `openssl.exe` в PATH. В качестве PE для тестов Hysteria2 используется собранный Cargo integration test `crates/hysteria2/tests/sing_box.rs`.
 
 ```powershell
-python tests/vless_vision_interop.py .\mvpn-core.exe .\sing-box.exe
+python tests/vless_vision_interop.py .\hopium-core.exe .\sing-box.exe
 $env:SING_BOX_BIN = (Resolve-Path .\sing-box.exe).Path
-$env:MVPN_CORE_BIN = (Resolve-Path .\mvpn-core.exe).Path
+$env:HOPIUM_CORE_BIN = (Resolve-Path .\hopium-core.exe).Path
 .\hy2-interop.exe --ignored --test-threads=1
-python tests/windows_wintun_readiness.py .\mvpn-core.exe
-python tests/windows_tun_peers.py .\mvpn-core.exe .\sing-box.exe
-python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe
-python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe --policy strict --named --dual --ctrl-break
-python tests/windows_tun.py .\mvpn-core.exe .\sing-box.exe --policy strict --named --kill-parent
-python tests/process_route.py --core .\mvpn-core.exe
-python tests/generated_profiles.py --core .\mvpn-core.exe
+python tests/windows_wintun_readiness.py .\hopium-core.exe
+python tests/windows_tun_peers.py .\hopium-core.exe .\sing-box.exe
+python tests/windows_tun.py .\hopium-core.exe .\sing-box.exe
+python tests/windows_tun.py .\hopium-core.exe .\sing-box.exe --policy strict --named --dual --ctrl-break
+python tests/windows_tun.py .\hopium-core.exe .\sing-box.exe --policy strict --named --kill-parent
+python tests/process_route.py --core .\hopium-core.exe
+python tests/generated_profiles.py --core .\hopium-core.exe
 ```
 
 Сценарий Wintun сравнивает активные маршруты по семейству, интерфейсу, префиксу, следующему узлу и метрике, DNS по интерфейсу и семейству и перечень адаптеров по индексу и GUID. Время жизни динамических маршрутов в сравнение не входит.

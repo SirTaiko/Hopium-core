@@ -21,12 +21,40 @@ struct Lab {
     key: String,
     bin: PathBuf,
 }
-struct Peer(Child);
+struct Peer {
+    child: Child,
+    socks_port: u16,
+}
 impl Drop for Peer {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
+}
+
+fn set_ready_port(config: &mut Value, port: u16) {
+    let inbounds = config["inbounds"].as_array_mut().unwrap();
+    if let Some(socks) = inbounds.iter_mut().find(|i| i["type"] == "socks") {
+        socks["listen_port"] = port.into();
+    } else {
+        inbounds
+            .push(json!({"type":"socks","tag":"ready","listen":"127.0.0.1","listen_port":port}));
+    }
+}
+
+#[test]
+fn readiness_uses_the_traffic_listener_if_present() {
+    let mut client = json!({"inbounds":[{"type":"socks","tag":"local","listen_port":1080}]});
+    set_ready_port(&mut client, 1080);
+    set_ready_port(&mut client, 1081);
+    assert_eq!(
+        client["inbounds"],
+        json!([{"type":"socks","tag":"local","listen_port":1081}])
+    );
+    let mut server = json!({"inbounds":[{"type":"hysteria2","listen_port":443}]});
+    set_ready_port(&mut server, 1082);
+    assert_eq!(server["inbounds"][0]["listen_port"], 443);
+    assert_eq!(server["inbounds"][1]["listen_port"], 1082);
 }
 
 impl Lab {
@@ -75,15 +103,15 @@ impl Lab {
 
     async fn run(&self, bin: &std::path::Path, mut config: Value) -> Peer {
         config["log"] = json!({"level":"warn"});
+        // Pick one TCP port per process, after the previous peer has
+        // bound its listener. Two independent binds to :0 can reuse a port.
         let ready = free_tcp().await;
-        config["inbounds"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"type":"socks","tag":"ready","listen":"127.0.0.1","listen_port":ready}));
+        set_ready_port(&mut config, ready);
         let path = self.dir.path().join(format!("config-{ready}.json"));
         fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
-        let mut child = Peer(
-            Command::new(bin)
+        let mut peer = Peer {
+            socks_port: ready,
+            child: Command::new(bin)
                 .args(["run", "-c"])
                 .arg(path)
                 .current_dir(self.dir.path())
@@ -91,16 +119,16 @@ impl Lab {
                 .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap(),
-        );
+        };
         for _ in 0..200 {
             if TcpStream::connect((Ipv4Addr::LOCALHOST, ready))
                 .await
                 .is_ok()
             {
-                return child;
+                return peer;
             }
             assert!(
-                child.0.try_wait().unwrap().is_none(),
+                peer.child.try_wait().unwrap().is_none(),
                 "peer exited during startup"
             );
             sleep(Duration::from_millis(20)).await;
@@ -347,10 +375,9 @@ async fn exercise_server() {
     .connect()
     .await;
     assert!(matches!(bad,Err(e) if e.kind()==io::ErrorKind::PermissionDenied));
-    let socks_port = free_tcp().await;
-    let _peer = lab.peer(json!({
+    let peer = lab.peer(json!({
         "log":{"level":"warn"},
-        "inbounds":[{"type":"socks","tag":"traffic","listen":"127.0.0.1","listen_port":socks_port}],
+        "inbounds":[{"type":"socks","tag":"traffic","listen":"127.0.0.1"}],
         "outbounds":[{
             "type":"hysteria2","server":"127.0.0.1","server_port":addr.port(),"password":"loopback-secret","down_mbps":10,
             "tls":{"enabled":true,"server_name":"localhost","certificate_path":"cert.pem"}
@@ -383,6 +410,7 @@ async fn exercise_server() {
             }
         }
     });
+    let socks_port = peer.socks_port;
     let (stream, _) = socks(socks_port, 1, tcp_addr.parse().unwrap()).await;
     verify_fixed_rate(stream).await;
     verify_socks(socks_port, tcp_addr, udp_addr).await;
@@ -427,7 +455,6 @@ async fn exercise_binaries() {
     let core = fs::canonicalize(env::var_os("MVPN_CORE_BIN").expect("set MVPN_CORE_BIN")).unwrap();
     let (tcp, udp) = echoes().await;
     for (client, server) in [(&core, &lab.bin), (&lab.bin, &core)] {
-        let proxy = free_tcp().await;
         let tunnel = free_udp().await;
         let mut server_config = json!({
             "inbounds":[{
@@ -438,8 +465,10 @@ async fn exercise_binaries() {
             "outbounds":[{"type":"direct", "tag":"direct"}],
             "route":{"final":"direct"}
         });
+        // A valid port for the offline parser check. Lab::run assigns the
+        // actual ephemeral port for each invocation.
         let mut client_config = json!({
-            "inbounds":[{"type":"socks", "tag":"local", "listen":"127.0.0.1", "listen_port":proxy}],
+            "inbounds":[{"type":"socks", "tag":"local", "listen":"127.0.0.1", "listen_port":1080}],
             "outbounds":[{
                 "type":"hysteria2", "tag":"hy", "server":"127.0.0.1", "server_port":tunnel,
                 "password":"loopback-secret",
@@ -475,7 +504,8 @@ async fn exercise_binaries() {
             server_config["inbounds"][0]["bbr_profile"] = name.into();
             client_config["outbounds"][0]["bbr_profile"] = name.into();
             let _server = lab.run(server, server_config.clone()).await;
-            let _client = lab.run(client, client_config.clone()).await;
+            let client_peer = lab.run(client, client_config.clone()).await;
+            let proxy = client_peer.socks_port;
             verify_socks(proxy, tcp.clone(), udp.clone()).await;
             let (stream, _) = socks(proxy, 1, tcp.parse().unwrap()).await;
             verify_bulk(stream).await;
@@ -492,8 +522,8 @@ async fn exercise_binaries() {
             inbound["up_mbps"] = 1.into();
         }
         let _server = lab.run(server, server_config).await;
-        let _client = lab.run(client, client_config).await;
-        let (stream, _) = socks(proxy, 1, tcp.parse().unwrap()).await;
+        let client_peer = lab.run(client, client_config).await;
+        let (stream, _) = socks(client_peer.socks_port, 1, tcp.parse().unwrap()).await;
         verify_fixed_rate(stream).await;
     }
 }

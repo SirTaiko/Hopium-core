@@ -49,6 +49,8 @@ The CLI reads `config.json` by default. Use `-c FILE` for a single file, `-C DIR
 
 The Hysteria2 [client](examples/client.json) and [server](examples/server.json) examples form a local tunnel over UDP port `18443`. Place `ca.pem` in the client's working directory and `server.pem` and `server.key` in the server's.
 
+Cargo features select which protocols are available. The runtime profile defaults to `client` even in a server-only build. The server example explicitly selects `"optimisation": "server"`. Unless `TOKIO_WORKER_THREADS` is set, the CLI limits the client to two Tokio workers and uses Tokio's default worker count for the server. Restart the CLI to change the worker count.
+
 > **Upgrading with persistent FakeIP?** Stop all instances first. If your previous build used a different filename, [move the database and its `.owner` file together](doc/dns.md) before restarting.
 
 ## Embedding

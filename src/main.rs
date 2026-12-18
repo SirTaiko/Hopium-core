@@ -225,7 +225,11 @@ async fn run(
     #[cfg(not(feature = "cli-api"))]
     let engine = Engine::start(cfg).await?;
     drop(document.json);
-    tracing::info!(listeners = engine.listeners().len(), "proxy ready");
+    tracing::info!(
+        listeners = engine.listeners().len(),
+        workers = tokio::runtime::Handle::current().metrics().num_workers(),
+        "proxy ready"
+    );
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

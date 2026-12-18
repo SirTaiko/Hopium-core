@@ -1655,6 +1655,12 @@
                 "default": false,
                 "description": "Hysteria2 extension. Allow TCP data after authentication before the destination confirms the connection. A later refusal closes the stream."
               },
+              "udp_receive_buffer_size": {
+                "description": "Optional Linux SO_RCVBUF request per new Hysteria2 outbound socket, before kernel accounting.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1073741823
+              },
               "bbr_profile": {
                 "enum": [
                   "",

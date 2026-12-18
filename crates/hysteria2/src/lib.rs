@@ -10,6 +10,8 @@ mod relay;
 mod send_window;
 #[cfg(feature = "server")]
 mod server;
+#[cfg(target_os = "linux")]
+mod socket_buffer;
 mod udp;
 #[cfg(any(windows, test))]
 mod windows_timer;

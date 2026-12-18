@@ -227,7 +227,7 @@ impl Outbound {
     }
     pub(crate) fn hy_client(&self) -> io::Result<hy::ClientConfig> {
         let ca = (!self.tls.certificate.is_empty()).then(|| self.tls.certificate.join("\n"));
-        hy::ClientConfig::new(
+        let client = hy::ClientConfig::new(
             self.server.clone(),
             self.server_port,
             self.tls.server_name.clone(),
@@ -236,7 +236,12 @@ impl Outbound {
         )?
         .with_bbr_profile(&self.bbr_profile)?
         .with_down_mbps(self.down_mbps as u64)?
-        .with_up_mbps(self.up_mbps as u64)
+        .with_up_mbps(self.up_mbps as u64)?;
+        #[cfg(target_os = "linux")]
+        if let Some(bytes) = self.udp_receive_buffer_size {
+            return client.with_udp_receive_buffer_size(bytes);
+        }
+        Ok(client)
     }
 }
 impl Inbound {

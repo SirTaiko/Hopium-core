@@ -281,6 +281,7 @@ pub(crate) struct Outbound {
     pub down_mbps: u32,
     pub up_mbps: u32,
     pub bbr_profile: String,
+    pub udp_receive_buffer_size: Option<usize>,
     pub fast_open: bool,
     pub outbounds: Vec<String>,
     pub default: String,
@@ -868,6 +869,13 @@ impl Config {
                 out.vless = Some(Arc::new(VlessClient { user, reality }));
             }
             if out.kind == "hysteria2" {
+                #[cfg(not(target_os = "linux"))]
+                if out.udp_receive_buffer_size.is_some() {
+                    return Err(error(
+                        format!("{p}/udp_receive_buffer_size"),
+                        "Hysteria2 UDP socket options require Linux",
+                    ));
+                }
                 out.tls.load(base, &format!("{p}/tls"), false)?;
                 let client = out.hy_client().map_err(|_| {
                     error(format!("{p}/tls"), "invalid Hysteria2 TLS or credentials")

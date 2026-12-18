@@ -974,6 +974,62 @@ async fn quic_fallback_after_two_silent_peers_releases_losing_sockets() -> io::R
     Ok(())
 }
 
+#[test]
+fn receive_buffer_is_a_linux_only_hysteria_outbound_option() {
+    let mut profile = json!({"outbounds":[{
+        "type":"hysteria2", "server":"127.0.0.1", "server_port":443,
+        "password":"fixture", "tls":{"enabled":true, "server_name":"localhost"},
+        "udp_receive_buffer_size":1048576
+    }]});
+    assert_eq!(
+        Config::parse(&profile.to_string()).is_ok(),
+        cfg!(target_os = "linux")
+    );
+    for rejected in [0, 1_073_741_824] {
+        profile["outbounds"][0]["udp_receive_buffer_size"] = json!(rejected);
+        assert!(Config::parse(&profile.to_string()).is_err());
+    }
+    profile["outbounds"][0] = json!({"type":"direct", "udp_receive_buffer_size":65536});
+    assert!(Config::parse(&profile.to_string()).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn client_preserves_the_provided_socket_unless_rx_is_explicit() -> io::Result<()> {
+    let lab = Fixture::new();
+    for invalid in [0, 1_073_741_824] {
+        assert!(
+            lab.client_config()
+                .with_udp_receive_buffer_size(invalid)
+                .is_err()
+        );
+    }
+    for requested in [None, Some(65536)] {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        socket.set_nonblocking(true)?;
+        let probe = socket.try_clone()?;
+        let actual = socket2::SockRef::from(&probe);
+        actual.set_recv_buffer_size(196608)?;
+        let original = actual.recv_buffer_size()?;
+        let tx = actual.send_buffer_size()?;
+        let mut cfg = lab.client_config();
+        let expected = if let Some(bytes) = requested {
+            cfg = cfg.with_udp_receive_buffer_size(bytes)?;
+            let control = std::net::UdpSocket::bind("127.0.0.1:0")?;
+            let other = socket2::SockRef::from(&control);
+            other.set_recv_buffer_size(bytes)?;
+            other.recv_buffer_size()?
+        } else {
+            original
+        };
+        let client = cfg.connect_on(lab.server.local_addr()?, socket).await?;
+        assert!(!client.is_closed());
+        assert_eq!(actual.recv_buffer_size()?, expected);
+        assert_eq!(actual.send_buffer_size()?, tx);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn listener_stream_budget_is_bounded_and_only_changes_on_restart() -> io::Result<()> {
     use mvpn_core::Apply;

@@ -3,6 +3,7 @@
 //! The kernel hashes the network tuple, which can change during migration.
 //! Feeding all queues to the same endpoint keeps connection IDs, handshakes
 //! and the peer limit global. No second application-level packet queue.
+use crate::socket_buffer::configure;
 use quinn::{
     AsyncUdpSocket, Runtime, UdpPoller,
     udp::{RecvMeta, Transmit},
@@ -54,42 +55,6 @@ impl Drop for UdpReceiver {
 pub(super) struct Buffers {
     pub receive: Option<usize>,
     pub send: Option<usize>,
-}
-
-fn configure(
-    queue: usize,
-    direction: &'static str,
-    requested: Option<usize>,
-    get: impl Fn() -> io::Result<usize>,
-    set: impl FnOnce(usize) -> io::Result<()>,
-) {
-    const DEFAULT: usize = 256 * 1024;
-    let before = get().ok();
-    let request = requested.or_else(|| before.is_none_or(|n| n < DEFAULT).then_some(DEFAULT));
-    if let Some(bytes) = request
-        && let Err(error) = set(bytes)
-    {
-        tracing::warn!(queue, direction, bytes, %error, "Hysteria2 UDP buffer request failed");
-    }
-    match get() {
-        Ok(actual) => {
-            if let Some(bytes) = requested
-                && actual < bytes.saturating_mul(2)
-            {
-                tracing::warn!(
-                    queue,
-                    direction,
-                    bytes,
-                    actual,
-                    "Hysteria2 UDP buffer limited by OS"
-                );
-            }
-            tracing::info!(queue, direction, requested = ?request, inherited = ?before, actual,
-                "Hysteria2 UDP buffer");
-        }
-        Err(error) => tracing::warn!(queue, direction, requested = ?request, %error,
-            "Hysteria2 UDP buffer size unavailable"),
-    }
 }
 
 fn wrap(

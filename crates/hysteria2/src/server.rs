@@ -104,12 +104,8 @@ impl ServerConfig {
         receive: Option<usize>,
         send: Option<usize>,
     ) -> io::Result<Self> {
-        if [receive, send]
-            .into_iter()
-            .flatten()
-            .any(|n| !(1..=i32::MAX as usize / 2).contains(&n))
-        {
-            return Err(invalid("invalid Linux UDP buffer size"));
+        for bytes in [receive, send].into_iter().flatten() {
+            crate::socket_buffer::validate(bytes)?;
         }
         self.udp_buffers = sockets::Buffers { receive, send };
         Ok(self)

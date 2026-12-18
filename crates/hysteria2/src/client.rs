@@ -28,6 +28,8 @@ pub struct ClientConfig {
     transmit_bytes_per_second: u64,
     bbr_profile: crate::BbrProfile,
     config: quinn::ClientConfig,
+    #[cfg(target_os = "linux")]
+    receive_buffer: Option<usize>,
     #[cfg(any(target_os = "linux", windows))]
     upload_group: Option<crate::UploadGroup>,
 }
@@ -87,9 +89,20 @@ impl ClientConfig {
             transmit_bytes_per_second: 0,
             bbr_profile: Default::default(),
             config,
+            #[cfg(target_os = "linux")]
+            receive_buffer: None,
             #[cfg(any(target_os = "linux", windows))]
             upload_group: None,
         })
+    }
+
+    /// Request SO_RCVBUF in bytes on each new Linux UDP socket. The OS may
+    /// clamp the request. Omit this option to preserve the caller's tuning.
+    #[cfg(target_os = "linux")]
+    pub fn with_udp_receive_buffer_size(mut self, bytes: usize) -> io::Result<Self> {
+        crate::socket_buffer::validate(bytes)?;
+        self.receive_buffer = Some(bytes);
+        Ok(self)
     }
 
     /// Share the local upload budget with other outbounds in the same engine.
@@ -185,6 +198,17 @@ impl ClientConfig {
         peer: SocketAddr,
         socket: std::net::UdpSocket,
     ) -> io::Result<Client> {
+        #[cfg(target_os = "linux")]
+        if let Some(bytes) = self.receive_buffer {
+            let sock = socket2::SockRef::from(&socket);
+            crate::socket_buffer::configure(
+                0,
+                "client-rx",
+                Some(bytes),
+                || sock.recv_buffer_size(),
+                |n| sock.set_recv_buffer_size(n),
+            );
+        }
         let endpoint = Endpoint::new(
             Default::default(),
             None,

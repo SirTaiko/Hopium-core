@@ -7,7 +7,7 @@ publish = false
 
 [features]
 default = ["server"]
-server = ["dep:subtle", "dep:socket2", "tokio/rt-multi-thread"]
+server = ["dep:subtle", "socket2/all", "tokio/rt-multi-thread"]
 
 [dependencies]
 bytes = "1"
@@ -26,7 +26,7 @@ tracing = "0.1"
 webpki-roots = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-socket2 = { version = "0.6", features = ["all"], optional = true }
+socket2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Media", "Wdk_System_SystemServices", "Win32_System_SystemInformation", "Win32_Foundation"] }

@@ -22,6 +22,8 @@ pub use client::{Client, ClientConfig, TcpReservation};
 pub use congestion::CongestionControl;
 #[cfg(any(target_os = "linux", windows))]
 pub use credit::UploadGroup;
+#[cfg(all(feature = "server", target_os = "linux"))]
+pub use server::UdpReceiver;
 #[cfg(feature = "server")]
 pub use server::{Request, Server, ServerConfig, ServerLimits, TcpRequest};
 pub use udp::UdpSession;

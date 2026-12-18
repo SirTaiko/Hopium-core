@@ -7,7 +7,7 @@ publish = false
 
 [features]
 default = ["server"]
-server = ["dep:subtle", "dep:socket2"]
+server = ["dep:subtle", "dep:socket2", "tokio/rt-multi-thread"]
 
 [dependencies]
 bytes = "1"

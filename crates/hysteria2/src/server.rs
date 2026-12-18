@@ -8,6 +8,8 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 #[cfg(target_os = "linux")]
 mod sockets;
+#[cfg(target_os = "linux")]
+pub use sockets::UdpReceiver;
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::{JoinHandle, JoinSet},
@@ -26,6 +28,8 @@ pub struct ServerConfig {
     udp_sockets: usize,
     #[cfg(target_os = "linux")]
     udp_buffers: sockets::Buffers,
+    #[cfg(target_os = "linux")]
+    udp_receiver: Option<Arc<UdpReceiver>>,
     passwords: Arc<Vec<String>>,
 }
 
@@ -62,6 +66,8 @@ impl ServerConfig {
             udp_sockets: 1,
             #[cfg(target_os = "linux")]
             udp_buffers: Default::default(),
+            #[cfg(target_os = "linux")]
+            udp_receiver: None,
             passwords: Arc::new(passwords),
         })
     }
@@ -94,6 +100,14 @@ impl ServerConfig {
         }
         self.udp_buffers = sockets::Buffers { receive, send };
         Ok(self)
+    }
+
+    /// Run socket readiness and the endpoint driver on this receiver.
+    /// Use the same receiver for multiple listeners to share one thread.
+    #[cfg(target_os = "linux")]
+    pub fn with_udp_receiver(mut self, receiver: Arc<UdpReceiver>) -> Self {
+        self.udp_receiver = Some(receiver);
+        self
     }
 
     /// Select the adaptive sender used when the Hysteria bandwidth negotiation chooses BBR.
@@ -204,6 +218,11 @@ impl Server {
         let endpoint = {
             let runtime = quinn::default_runtime()
                 .ok_or_else(|| io::Error::other("no async runtime found"))?;
+            // Only register the sockets and spawn the shared endpoint here.
+            // accept_with below still spawns each connection driver on the
+            // caller's runtime. No extra forwarding queue or CID routing.
+            let _context = config.udp_receiver.as_ref().map(|r| r.enter());
+            tracing::info!(dedicated = _context.is_some(), "Hysteria2 UDP receiver");
             let socket = sockets::bind(
                 addr,
                 config.udp_sockets,

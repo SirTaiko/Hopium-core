@@ -1235,6 +1235,14 @@ impl Engine {
         let mut listeners = vec![];
         #[cfg(feature = "hysteria2-inbound")]
         let (peer_limits, limit) = watch::channel(cfg.optimisation.hysteria_limits());
+        #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+        let udp_receiver = cfg
+            .inbounds
+            .iter()
+            .any(|i| i.udp_receive_thread == Some(true))
+            .then(hy::UdpReceiver::new)
+            .transpose()?
+            .map(Arc::new);
         let mut bound = vec![];
         #[cfg(feature = "tun")]
         let mut tuns = vec![];
@@ -1276,10 +1284,16 @@ impl Engine {
                                 1
                             }
                         });
-                        server.with_udp_sockets(count)?.with_udp_buffers(
+                        let server = server.with_udp_sockets(count)?.with_udp_buffers(
                             entry.udp_receive_buffer_size,
                             entry.udp_send_buffer_size,
-                        )?
+                        )?;
+                        match &udp_receiver {
+                            Some(rx) if entry.udp_receive_thread == Some(true) => {
+                                server.with_udp_receiver(rx.clone())
+                            }
+                            _ => server,
+                        }
                     };
                     let current = limit.clone();
                     let s = hy::Server::bind_with_limits(entry.addr(), server, move || {

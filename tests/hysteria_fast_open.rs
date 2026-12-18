@@ -983,7 +983,8 @@ async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Resu
         "type":"hysteria2","listen":"127.0.0.1","listen_port":0,
         "users":[{"password":password}],
         "tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()},
-        "udp_sockets":2,"udp_receive_buffer_size":65536,"udp_send_buffer_size":131072
+        "udp_sockets":2,"udp_receive_buffer_size":65536,"udp_send_buffer_size":131072,
+        "udp_receive_thread":true
     }]});
     let engine = Engine::start(Config::parse(&raw.to_string()).unwrap()).await?;
     assert_eq!(
@@ -1007,6 +1008,14 @@ async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Resu
             .await?,
         Apply::RestartRequired
     );
+    raw["inbounds"][0]["udp_receive_buffer_size"] = json!(65536);
+    raw["inbounds"][0]["udp_receive_thread"] = json!(false);
+    assert_eq!(
+        engine
+            .apply(Config::parse(&raw.to_string()).unwrap())
+            .await?,
+        Apply::RestartRequired
+    );
     assert_eq!(engine.status().revision, 2);
     engine.shutdown().await;
     for (field, value) in [
@@ -1014,10 +1023,74 @@ async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Resu
         ("udp_sockets", 17),
         ("udp_receive_buffer_size", 0),
         ("udp_send_buffer_size", 1_073_741_824),
+        ("udp_receive_thread", 1),
     ] {
         let mut invalid = raw.clone();
         invalid["inbounds"][0][field] = json!(value);
         assert!(Config::parse(&invalid.to_string()).is_err());
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn one_receive_thread_serves_independent_listeners_and_stops_after_the_last() -> io::Result<()>
+{
+    use std::sync::Arc;
+    let receiver = Arc::new(mvpn_hysteria2::UdpReceiver::new()?);
+    let weak = Arc::downgrade(&receiver);
+    let bind = |config: ServerConfig| {
+        let config = config
+            .with_udp_sockets(4)
+            .unwrap()
+            .with_udp_receiver(receiver.clone());
+        Server::bind("127.0.0.1:0".parse().unwrap(), config).unwrap()
+    };
+    let a = Fixture::with_server(bind);
+    let b = Fixture::with_server(bind);
+    let addrs = [a.server.local_addr()?, b.server.local_addr()?];
+    assert_ne!(addrs[0], addrs[1]);
+    drop(receiver);
+    async fn exchange(f: &Fixture) -> io::Result<()> {
+        let client = f.client_config().connect().await?;
+        let mut stream = client.open_tcp_fast("127.0.0.1:8080").await?;
+        stream.write_all(b"hello").await?;
+        stream.shutdown().await?;
+        let mut remote = f.request().await.accept().await?;
+        let mut request = Vec::new();
+        remote.read_to_end(&mut request).await?;
+        assert_eq!(request, b"hello");
+        remote.write_all(b"ack").await?;
+        remote.shutdown().await?;
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).await?;
+        assert_eq!(reply, b"ack");
+        let mut datagrams = client.open_udp()?;
+        datagrams.send("127.0.0.1:8080", &[5; 4096])?;
+        let Request::Udp(mut incoming) = f.server.accept().await? else {
+            panic!("expected UDP on the same connection");
+        };
+        let (origin, payload) = incoming.recv().await?;
+        assert_eq!(payload, [5; 4096]);
+        incoming.send(&origin, &payload)?;
+        assert_eq!(datagrams.recv().await?, (origin, payload));
+        Ok(())
+    }
+    timeout(Duration::from_secs(8), async {
+        tokio::try_join!(exchange(&a), exchange(&b))?;
+        drop(a);
+        assert!(weak.upgrade().is_some());
+        exchange(&b).await?;
+        drop(b);
+        while weak.upgrade().is_some()
+            || addrs
+                .iter()
+                .any(|addr| std::net::UdpSocket::bind(addr).is_err())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, io::Error>(())
+    })
+    .await??;
     Ok(())
 }

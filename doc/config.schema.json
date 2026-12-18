@@ -1170,6 +1170,11 @@
                 "minimum": 1,
                 "maximum": 16
               },
+              "udp_receive_thread": {
+                "description": "Share a dedicated Linux socket and QUIC dispatch worker across opted-in listeners. Restart required.",
+                "type": "boolean",
+                "default": false
+              },
               "udp_receive_buffer_size": {
                 "description": "Linux SO_RCVBUF request per listener socket, in bytes before kernel accounting.",
                 "type": "integer",

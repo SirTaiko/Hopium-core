@@ -21,6 +21,35 @@ use std::{
 
 type SocketRef = Arc<dyn AsyncUdpSocket>;
 
+/// One optional I/O worker shared by the listeners of a busy server. The
+/// listener still uses a single endpoint for all of its socket queues.
+pub struct UdpReceiver(Option<tokio::runtime::Runtime>);
+
+impl UdpReceiver {
+    pub fn new() -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("hy2-rx")
+            .enable_all()
+            .build()?;
+        Ok(Self(Some(runtime)))
+    }
+
+    pub(super) fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.0.as_ref().unwrap().enter()
+    }
+}
+
+impl Drop for UdpReceiver {
+    fn drop(&mut self) {
+        // The last listener may be released inside the calling Tokio
+        // runtime, including on a failed bind. Never block that thread.
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Buffers {
     pub receive: Option<usize>,

@@ -117,7 +117,7 @@ async def busy_server(stack, remote, client_pid, port, expected):
     print(f"Busy Hysteria2 server, {STREAMS} echoes by {max(positions)} of {SIZE} bytes, SHA-256 passed")
 
 
-async def test(native, other, sender, *, fast_open=False):
+async def test(native, other, sender, *, fast_open=False, receive_thread=False):
     upload = sender == "client"
     client, server = (native, other) if upload else (other, native)
     with tempfile.TemporaryDirectory() as directory:
@@ -151,6 +151,8 @@ async def test(native, other, sender, *, fast_open=False):
             server_config = {"inbounds": [listener], "outbounds": [{"type": "direct"}]}
             if server == native:
                 server_config["optimisation"] = "server"
+                if receive_thread:
+                    listener["udp_receive_thread"] = True
             socks_in = {"type": "socks", "listen": "127.0.0.1", "listen_port": port}
             (work / "server.json").write_text(json.dumps(server_config))
             client_config = {"inbounds": [socks_in], "outbounds": [outbound]}
@@ -233,8 +235,13 @@ if __name__ == "__main__":
         p.add_argument(
             "--fast-open", action="store_true", help="enable Hysteria2 fast_open on a rust-box client"
         )
+        p.add_argument(
+            "--receive-thread", action="store_true", help="use a dedicated UDP receiver on a rust-box server"
+        )
         args = p.parse_args()
         native, other = args.native.resolve(), args.other.resolve()
         if args.fast_open and args.sender != "client" and native != other:
             p.error("--fast-open needs rust-box as the client")
-        asyncio.run(test(native, other, args.sender, fast_open=args.fast_open))
+        if args.receive_thread and args.sender == "client" and native != other:
+            p.error("--receive-thread needs rust-box as the server")
+        asyncio.run(test(native, other, args.sender, fast_open=args.fast_open, receive_thread=args.receive_thread))

@@ -12,6 +12,7 @@ use tokio::{
 };
 
 const WIRE_BATCH: usize = 64 * 1024;
+const WRITE_BATCH: usize = 32 * 1024;
 const MAX_FEEDS: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -271,7 +272,9 @@ impl AsyncWrite for Session {
         b: &[u8],
     ) -> Poll<io::Result<usize>> {
         ready!(self.flush_wire(cx))?;
-        let n = self.tls.writer().write(&b[..b.len().min(16384)])?;
+        // Let rustls frame up to two already available records together.
+        // Always try to flush now, even for a one-byte response.
+        let n = self.tls.writer().write(&b[..b.len().min(WRITE_BATCH)])?;
         if let Poll::Ready(Err(error)) = self.flush_wire(cx) {
             return Poll::Ready(Err(error));
         }

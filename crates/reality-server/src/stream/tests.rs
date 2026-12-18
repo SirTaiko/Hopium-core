@@ -339,3 +339,32 @@ async fn authenticated_prefix_precedes_an_error_in_a_later_record() -> io::Resul
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn short_reply_flushes_immediately_and_bulk_write_is_bounded() -> io::Result<()> {
+    let (mut session, mut client, mut peer) = pair().await?;
+    session.socket.writable().await?;
+    session.write_all(b"ready").await?;
+    // No explicit flush or second write to trigger the short reply.
+    timeout(Duration::from_secs(2), async {
+        let mut reply = Vec::new();
+        let mut wire = [0; 512];
+        while reply.len() < 5 {
+            let n = peer.read(&mut wire).await?;
+            assert_ne!(n, 0);
+            reply.extend(decrypt(&mut client, &wire[..n])?);
+        }
+        assert_eq!(reply, b"ready");
+        Ok::<_, io::Error>(())
+    })
+    .await??;
+    let data = vec![0x31; 2 * WRITE_BATCH];
+    assert_eq!(session.write(&data).await?, WRITE_BATCH);
+    let mut wire = Vec::new();
+    timeout(Duration::from_secs(2), async {
+        tokio::try_join!(session.shutdown(), peer.read_to_end(&mut wire))
+    })
+    .await??;
+    assert_eq!(decrypt(&mut client, &wire)?, data[..WRITE_BATCH]);
+    Ok(())
+}

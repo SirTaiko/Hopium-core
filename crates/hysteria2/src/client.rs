@@ -28,6 +28,7 @@ pub struct ClientConfig {
     transmit_bytes_per_second: u64,
     bbr_profile: crate::BbrProfile,
     config: quinn::ClientConfig,
+    receive_window: Option<u32>,
     #[cfg(target_os = "linux")]
     receive_buffer: Option<usize>,
     #[cfg(any(target_os = "linux", windows))]
@@ -89,11 +90,24 @@ impl ClientConfig {
             transmit_bytes_per_second: 0,
             bbr_profile: Default::default(),
             config,
+            receive_window: None,
             #[cfg(target_os = "linux")]
             receive_buffer: None,
             #[cfg(any(target_os = "linux", windows))]
             upload_group: None,
         })
+    }
+
+    /// Limit connection-wide QUIC receive credit for a known slow reader.
+    /// This does not change the UDP socket, sender or congestion controller.
+    pub fn with_quic_receive_window(mut self, bytes: u32) -> io::Result<Self> {
+        if !(256 * 1024..=crate::CONNECTION_RECEIVE_WINDOW).contains(&bytes) {
+            return Err(invalid(
+                "expected a QUIC receive window of 256 KiB to 32 MiB",
+            ));
+        }
+        self.receive_window = Some(bytes);
+        Ok(self)
     }
 
     /// Request SO_RCVBUF in bytes on each new Linux UDP socket. The OS may
@@ -225,6 +239,11 @@ impl ClientConfig {
         ));
         let mut quic_config = self.config.clone();
         let mut transport = transport(rate_switch.clone());
+        if let Some(bytes) = self.receive_window {
+            // Advertise the smaller MAX_DATA at the handshake. Shrinking
+            // after authentication cannot revoke credit already granted.
+            transport.receive_window(bytes.into());
+        }
         #[cfg(any(target_os = "linux", windows))]
         if self.transmit_bytes_per_second == 0 {
             // Request fewer ACK frames on bulk uploads when the peer negotiated

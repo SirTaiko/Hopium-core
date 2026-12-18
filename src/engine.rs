@@ -237,6 +237,10 @@ impl Outbound {
         .with_bbr_profile(&self.bbr_profile)?
         .with_down_mbps(self.down_mbps as u64)?
         .with_up_mbps(self.up_mbps as u64)?;
+        let client = match self.quic_receive_window {
+            Some(bytes) => client.with_quic_receive_window(bytes)?,
+            None => client,
+        };
         #[cfg(target_os = "linux")]
         if let Some(bytes) = self.udp_receive_buffer_size {
             return client.with_udp_receive_buffer_size(bytes);

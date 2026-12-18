@@ -1654,6 +1654,13 @@
                 "default": false,
                 "description": "Hysteria2 extension. Allow TCP data after authentication before the destination confirms the connection. A later refusal closes the stream."
               },
+              "quic_receive_window": {
+                "description": "Optional QUIC connection receive window in bytes for slow consumers. Limits all streams on one outbound connection.",
+                "type": "integer",
+                "minimum": 262144,
+                "maximum": 33554432,
+                "default": 33554432
+              },
               "udp_receive_buffer_size": {
                 "description": "Optional Linux SO_RCVBUF request per new Hysteria2 outbound socket, before kernel accounting.",
                 "type": "integer",

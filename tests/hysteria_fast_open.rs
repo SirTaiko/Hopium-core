@@ -974,6 +974,67 @@ async fn quic_fallback_after_two_silent_peers_releases_losing_sockets() -> io::R
     Ok(())
 }
 
+#[tokio::test]
+async fn client_receive_window_bounds_credit_until_the_reader_advances() -> io::Result<()> {
+    const LIMIT: u32 = 256 * 1024;
+    let lab = Fixture::new();
+    for (bytes, valid) in [
+        (0, false),
+        (LIMIT - 1, false),
+        (LIMIT, true),
+        (32 * 1024 * 1024, true),
+        (32 * 1024 * 1024 + 1, false),
+    ] {
+        let profile = json!({"outbounds":[{
+            "type":"hysteria2", "server":"127.0.0.1", "server_port":443,
+            "password":lab.password, "tls":{"enabled":true, "server_name":"localhost"},
+            "quic_receive_window":bytes
+        }]});
+        assert_eq!(Config::parse(&profile.to_string()).is_ok(), valid);
+        assert_eq!(
+            lab.client_config().with_quic_receive_window(bytes).is_ok(),
+            valid
+        );
+    }
+    timeout(Duration::from_secs(10), async {
+        let client = lab
+            .client_config()
+            .with_quic_receive_window(LIMIT)?
+            .connect()
+            .await?;
+        let mut reader = client.open_tcp_fast("127.0.0.1:8080").await?;
+        let mut writer = lab.request().await.accept().await?;
+        let body = vec![0x6a; 4 * LIMIT as usize + 11];
+        let mut sent = 0;
+        // The sender's local queue has room. The peer has not read any
+        // stream data, so a connection-level flow-control update is needed.
+        loop {
+            let mut write = std::pin::pin!(writer.write(&body[sent..]));
+            match futures_util::poll!(&mut write) {
+                std::task::Poll::Ready(n) => {
+                    let n = n?;
+                    assert_ne!(n, 0);
+                    sent += n;
+                    assert!(sent <= LIMIT as usize);
+                }
+                std::task::Poll::Pending => break,
+            }
+        }
+        assert!(sent > 0);
+        let mut received = Vec::new();
+        tokio::try_join!(
+            async {
+                writer.write_all(&body[sent..]).await?;
+                writer.shutdown().await
+            },
+            reader.read_to_end(&mut received)
+        )?;
+        assert_eq!(received, body);
+        Ok(())
+    })
+    .await?
+}
+
 #[test]
 fn receive_buffer_is_a_linux_only_hysteria_outbound_option() {
     let mut profile = json!({"outbounds":[{

@@ -282,6 +282,7 @@ pub(crate) struct Outbound {
     pub up_mbps: u32,
     pub bbr_profile: String,
     pub udp_receive_buffer_size: Option<usize>,
+    pub quic_receive_window: Option<u32>,
     pub fast_open: bool,
     pub outbounds: Vec<String>,
     pub default: String,

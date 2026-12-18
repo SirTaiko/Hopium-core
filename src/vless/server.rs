@@ -240,6 +240,10 @@ pub(crate) fn raw_read(stream: &mut dyn crate::engine::IoStream) -> xray_transpo
 }
 
 impl xray_transport::TransportStream for Carrier {
+    fn release_record_alignment(&mut self) {
+        self.0.release_record_alignment();
+    }
+
     #[cfg(target_os = "linux")]
     fn raw_read_direct(&mut self) -> xray_transport::RawRead<'_> {
         use xray_transport::RawRead;

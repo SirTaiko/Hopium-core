@@ -20,6 +20,8 @@ use tokio::{
 use xray_transport::RawRead;
 
 const CHUNK: usize = 256 * 1024;
+#[cfg(feature = "vless-inbound")]
+const SERVER_TLS_RELAY: usize = 128 * 1024;
 static RELAYS: Semaphore = Semaphore::const_new(32);
 
 struct Pipe {
@@ -409,6 +411,7 @@ async fn vision_to_tcp<'a>(
     mut reader: impl AsyncRead + Unpin,
     socket: &OnceLock<VisionPath>,
     destination: &TcpStream,
+    max_buffer: usize,
     start_splice: impl FnOnce() -> Option<(SemaphorePermit<'a>, Pipe)>,
     count_buffered: impl Fn(usize),
     count_direct: impl Fn(usize),
@@ -420,8 +423,8 @@ async fn vision_to_tcp<'a>(
     let mut buf = vec![0; INITIAL];
     loop {
         let mut n = reader.read(&mut buf).await?;
-        // An empty read at transition is a hand-off, not EOF. All
-        // replayed prefix and decoded frame bytes have already been sent.
+        // Check the raw transition before interpreting a zero-length
+        // read as EOF. The prefix and decoded frame have already been sent.
         if let Some(VisionPath::Raw(source)) = socket.get() {
             debug_assert_eq!(n, 0);
             if let Some((_slot, pipe)) = start_splice() {
@@ -441,8 +444,8 @@ async fn vision_to_tcp<'a>(
             return SockRef::from(destination).shutdown(Shutdown::Write);
         }
         if n == BATCH && buf.len() == BATCH * 2 {
-            // The transport returns at most 64 KiB. Poll for one more ready
-            // chunk, but never block the first on the arrival of the next.
+            // Poll for a second ready chunk after a full batch, but
+            // never hold the first one until another record arrives.
             match reader.read(&mut buf[n..]).now_or_never() {
                 Some(Ok(m)) if m != 0 => n += m,
                 Some(result) => {
@@ -461,9 +464,9 @@ async fn vision_to_tcp<'a>(
             if n == INITIAL {
                 buf.resize(TLS_RECORD, 0);
             } else if n == TLS_RECORD && matches!(socket.get(), Some(VisionPath::Buffered)) {
-                buf.resize(BATCH, 0);
-            } else if n == BATCH {
-                buf.resize(BATCH * 2, 0);
+                buf.resize(BATCH.min(max_buffer), 0);
+            } else if n == BATCH && max_buffer > BATCH {
+                buf.resize((BATCH * 2).min(max_buffer), 0);
             }
         }
     }
@@ -492,6 +495,7 @@ async fn relay_vision(flow: &Flow, near: &TcpStream, meter: &mut Meter) -> Optio
         reader,
         &socket,
         near,
+        128 * 1024,
         vision_splice,
         |_| {},
         |n| flow.received(n),
@@ -522,6 +526,7 @@ async fn relay_server_vision(
         reader,
         &socket,
         far,
+        SERVER_TLS_RELAY,
         vision_splice,
         |n| flow.sent(n),
         |n| flow.sent(n),
@@ -617,6 +622,7 @@ mod tests {
                 gate,
                 &path,
                 &destination,
+                128 * 1024,
                 || {
                     let slot = permits.try_acquire().ok()?;
                     opened.set(true);
@@ -691,6 +697,7 @@ mod tests {
                 gated,
                 &socket,
                 &output,
+                128 * 1024,
                 || panic!("buffered path requested a splice pipe"),
                 |n| sizes.borrow_mut().push(n),
                 |_| panic!("no raw socket available"),
@@ -751,6 +758,7 @@ mod tests {
                     reader,
                     &path,
                     &output,
+                    128 * 1024,
                     || panic!("unexpected pipe allocation"),
                     |_| {},
                     |_| panic!("unexpected splice"),

@@ -106,20 +106,40 @@ async fn buffered(src: &TcpStream, dst: &TcpStream, count: impl Fn(usize)) -> io
     }
 }
 
+enum SpliceEnd {
+    Eof,
+    Unsupported,
+}
+
 async fn copy(
     src: &TcpStream,
     dst: &TcpStream,
     pipe: Pipe,
     count: impl Fn(usize),
 ) -> io::Result<()> {
+    match splice_stream(src, dst, pipe, &count).await? {
+        SpliceEnd::Eof => Ok(()),
+        SpliceEnd::Unsupported => buffered(src, dst, count).await,
+    }
+}
+
+async fn splice_stream(
+    src: &TcpStream,
+    dst: &TcpStream,
+    pipe: Pipe,
+    count: impl Fn(usize),
+) -> io::Result<SpliceEnd> {
     loop {
         let mut pending = match src
             .async_io(Interest::READABLE, || splice(src, &pipe.write, CHUNK))
             .await
         {
-            Ok(0) => return SockRef::from(dst).shutdown(Shutdown::Write),
+            Ok(0) => {
+                SockRef::from(dst).shutdown(Shutdown::Write)?;
+                return Ok(SpliceEnd::Eof);
+            }
             Ok(n) => n,
-            Err(e) if unavailable(&e) => return buffered(src, dst, count).await,
+            Err(e) if unavailable(&e) => return Ok(SpliceEnd::Unsupported),
             Err(e) => return Err(e),
         };
         while pending != 0 {
@@ -143,7 +163,7 @@ async fn copy(
                         write(dst, &buf[..n], &count).await?;
                         pending -= n;
                     }
-                    return buffered(src, dst, count).await;
+                    return Ok(SpliceEnd::Unsupported);
                 }
                 Err(e) => return Err(e),
             }
@@ -161,6 +181,12 @@ fn permit() -> Option<SemaphorePermit<'static>> {
         return None;
     }
     RELAYS.try_acquire().ok()
+}
+
+// Do not reserve a slot for a stream which may stay in TLS forever.
+fn vision_splice() -> Option<(SemaphorePermit<'static>, Pipe)> {
+    let slot = permit()?;
+    Some((slot, Pipe::new().ok()?))
 }
 
 pub(crate) async fn try_relay(
@@ -262,8 +288,13 @@ impl<T: AsyncRead + Unpin + ?Sized> AsyncRead for VisionReadGate<'_, T> {
                         // an empty read as EOF.
                         return Poll::Ready(Ok(()));
                     }
+                    // dup/registration failed. Vision can still read raw
+                    // bytes on its original socket without restarting.
+                    tracing::debug!("Vision buffered raw (socket clone unavailable)");
+                    let _ = self.socket.set(VisionPath::Buffered);
                 }
                 RawRead::Never => {
+                    tracing::debug!("Vision buffered relay");
                     self.probe = None;
                     let _ = self.socket.set(VisionPath::Buffered);
                 }
@@ -374,11 +405,11 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
     }
 }
 
-async fn vision_to_tcp(
+async fn vision_to_tcp<'a>(
     mut reader: impl AsyncRead + Unpin,
     socket: &OnceLock<VisionPath>,
     destination: &TcpStream,
-    pipe: Pipe,
+    start_splice: impl FnOnce() -> Option<(SemaphorePermit<'a>, Pipe)>,
     count_buffered: impl Fn(usize),
     count_direct: impl Fn(usize),
 ) -> io::Result<()> {
@@ -389,9 +420,22 @@ async fn vision_to_tcp(
     let mut buf = vec![0; INITIAL];
     loop {
         let mut n = reader.read(&mut buf).await?;
+        // An empty read at transition is a hand-off, not EOF. All
+        // replayed prefix and decoded frame bytes have already been sent.
         if let Some(VisionPath::Raw(source)) = socket.get() {
-            tracing::debug!("Vision splice active");
-            return copy(source, destination, pipe, count_direct).await;
+            debug_assert_eq!(n, 0);
+            if let Some((_slot, pipe)) = start_splice() {
+                tracing::debug!("Vision splice active");
+                if let SpliceEnd::Eof =
+                    splice_stream(source, destination, pipe, &count_direct).await?
+                {
+                    return Ok(());
+                }
+            }
+            // Neither resource scarcity nor a rejected splice can rewind
+            // the stream. Any bytes already in the pipe have been drained.
+            tracing::debug!("Vision buffered raw");
+            return buffered(source, destination, count_direct).await;
         }
         if n == 0 {
             return SockRef::from(destination).shutdown(Shutdown::Write);
@@ -432,8 +476,6 @@ async fn relay_vision(flow: &Flow, near: &TcpStream, meter: &mut Meter) -> Optio
     ) {
         return None;
     }
-    let _slot = permit()?;
-    let pipe = Pipe::new().ok()?;
     let socket = OnceLock::new();
     let (reader, writer) = tokio::io::split(VisionReadGate {
         stream: meter,
@@ -446,7 +488,14 @@ async fn relay_vision(flow: &Flow, near: &TcpStream, meter: &mut Meter) -> Optio
     };
     // Meter counts the framed traffic until the socket takes over.
     let up = tcp_to_vision::<false>(near, writer, size, |_| {});
-    let down = vision_to_tcp(reader, &socket, near, pipe, |_| {}, |n| flow.received(n));
+    let down = vision_to_tcp(
+        reader,
+        &socket,
+        near,
+        vision_splice,
+        |_| {},
+        |n| flow.received(n),
+    );
     Some(tokio::try_join!(up, down).map(|_| ()))
 }
 
@@ -456,24 +505,24 @@ async fn relay_server_vision(
     far: &TcpStream,
     stream: &mut dyn crate::engine::IoStream,
 ) -> Option<io::Result<()>> {
-    let probe = crate::vless::server::raw_read;
-    if matches!(probe(stream), RawRead::Never) {
+    // Sniffing may have already consumed End. RawRead::Never also
+    // describes non-Vision streams, so test the concrete wrapper first.
+    if !crate::vless::server::is_vision(stream) {
         return None;
     }
-    let _slot = permit()?;
+    tracing::debug!("Vision server relay");
     let socket = OnceLock::new();
-    let pipe = Pipe::new().ok()?;
     let (reader, writer) = tokio::io::split(VisionReadGate {
         stream,
         socket: &socket,
-        probe: Some(probe),
+        probe: Some(crate::vless::server::raw_read),
     });
     // The plain destination bypasses Meter in both directions.
     let up = vision_to_tcp(
         reader,
         &socket,
         far,
-        pipe,
+        vision_splice,
         |n| flow.sent(n),
         |n| flow.sent(n),
     );
@@ -543,6 +592,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_handoff_releases_the_permit_on_pipe_failure_or_cancellation() -> io::Result<()> {
+        use std::{cell::Cell, time::Duration};
+        for (capacity, fail, cancel) in [(0, false, false), (1, true, false), (1, false, true)] {
+            let permits = Semaphore::new(capacity);
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let (mut client, (mut source, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let (destination, (mut origin, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let path = OnceLock::new();
+            let gate = VisionReadGate {
+                stream: &mut source,
+                socket: &path,
+                probe: Some(|socket| RawRead::Socket(socket)),
+            };
+            let bytes = Cell::new(0);
+            let opened = Cell::new(false);
+            let relay = vision_to_tcp(
+                gate,
+                &path,
+                &destination,
+                || {
+                    let slot = permits.try_acquire().ok()?;
+                    opened.set(true);
+                    if fail {
+                        return None;
+                    }
+                    Some((slot, Pipe::new().ok()?))
+                },
+                |_| panic!("raw byte counted as framed"),
+                |n| bytes.set(bytes.get() + n),
+            );
+            client.write_all(b"raw").await?;
+            if !cancel {
+                client.shutdown().await?;
+            }
+            let check = async {
+                let mut out = [0; 3];
+                origin.read_exact(&mut out).await?;
+                assert_eq!(&out, b"raw");
+                assert_eq!(
+                    permits.available_permits(),
+                    if cancel { 0 } else { capacity }
+                );
+                if !cancel {
+                    assert_eq!(origin.read(&mut [0]).await?, 0);
+                }
+                Ok::<_, io::Error>(())
+            };
+            timeout(Duration::from_secs(2), async {
+                if cancel {
+                    tokio::select! {
+                        _ = relay => panic!("relay should still be waiting for EOF"),
+                        result = check => result,
+                    }
+                } else {
+                    tokio::try_join!(relay, check).map(|_| ())
+                }
+            })
+            .await??;
+            assert_eq!(permits.available_permits(), capacity);
+            assert_eq!(opened.get(), capacity != 0);
+            assert_eq!(bytes.get(), 3);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn buffered_vision_grows_after_full_read_and_preserves_eof() -> io::Result<()> {
         for buffered in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -570,7 +691,7 @@ mod tests {
                 gated,
                 &socket,
                 &output,
-                Pipe::new()?,
+                || panic!("buffered path requested a splice pipe"),
                 |n| sizes.borrow_mut().push(n),
                 |_| panic!("no raw socket available"),
             );
@@ -630,7 +751,7 @@ mod tests {
                     reader,
                     &path,
                     &output,
-                    Pipe::new().unwrap(),
+                    || panic!("unexpected pipe allocation"),
                     |_| {},
                     |_| panic!("unexpected splice"),
                 );

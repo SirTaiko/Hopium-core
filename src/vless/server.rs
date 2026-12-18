@@ -222,6 +222,11 @@ impl AsyncWrite for Carrier {
     }
 }
 #[cfg(target_os = "linux")]
+pub(crate) fn is_vision(stream: &dyn crate::engine::IoStream) -> bool {
+    (stream as &dyn std::any::Any).is::<crate::sniff::Replay<Vision>>()
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn raw_read(stream: &mut dyn crate::engine::IoStream) -> xray_transport::RawRead<'_> {
     use xray_transport::RawRead;
     let Some(replay) =
@@ -313,3 +318,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod relay_tests;

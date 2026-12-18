@@ -350,6 +350,21 @@ impl Optimisation {
         }
     }
 
+    #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+    pub(crate) fn hysteria_socket_plan(
+        self,
+        workers: usize,
+        sockets: Option<usize>,
+        separate: Option<bool>,
+    ) -> (usize, bool) {
+        let server = self == Self::Server;
+        let count = sockets.unwrap_or(if server { workers.clamp(1, 4) } else { 1 });
+        // On the four-worker server, the endpoint can wait behind a large
+        // batch of busy connections. Smaller runtimes retain their layout.
+        let dedicated = separate.unwrap_or(server && workers >= 4 && count >= 4);
+        (count, dedicated)
+    }
+
     #[cfg(feature = "hysteria2-inbound")]
     pub(crate) fn hysteria_limits(self) -> mvpn_hysteria2::ServerLimits {
         mvpn_hysteria2::ServerLimits {
@@ -1081,6 +1096,28 @@ mod schema_tests {
                 super::Config::parse_document(&text).is_ok(),
                 valid,
                 "{host}"
+            );
+        }
+    }
+
+    #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+    #[test]
+    fn dedicated_receive_is_automatic_only_on_a_multiqueue_server() {
+        use super::Optimisation::{Client, Server};
+        for (profile, workers, sockets, requested, expected) in [
+            (Client, 8, None, None, (1, false)),
+            (Client, 8, Some(4), None, (4, false)),
+            (Server, 1, None, None, (1, false)),
+            (Server, 3, Some(4), None, (4, false)),
+            (Server, 4, Some(2), None, (2, false)),
+            (Server, 4, None, None, (4, true)),
+            (Server, 8, None, Some(false), (4, false)),
+            (Server, 3, Some(4), Some(true), (4, true)),
+            (Client, 1, None, Some(true), (1, true)),
+        ] {
+            assert_eq!(
+                profile.hysteria_socket_plan(workers, sockets, requested),
+                expected
             );
         }
     }

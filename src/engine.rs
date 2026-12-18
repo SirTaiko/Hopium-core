@@ -1249,13 +1249,35 @@ impl Engine {
         #[cfg(feature = "hysteria2-inbound")]
         let (peer_limits, limit) = watch::channel(cfg.optimisation.hysteria_limits());
         #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
-        let udp_receiver = cfg
+        let socket_plan = |entry: &Inbound| {
+            cfg.optimisation.hysteria_socket_plan(
+                tokio::runtime::Handle::current().metrics().num_workers(),
+                entry.udp_sockets,
+                entry.udp_receive_thread,
+            )
+        };
+        #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+        let udp_receiver = if cfg
             .inbounds
             .iter()
-            .any(|i| i.udp_receive_thread == Some(true))
-            .then(hy::UdpReceiver::new)
-            .transpose()?
-            .map(Arc::new);
+            .any(|i| i.kind == "hysteria2" && socket_plan(i).1)
+        {
+            match hy::UdpReceiver::new() {
+                Ok(receiver) => Some(Arc::new(receiver)),
+                Err(error)
+                    if cfg
+                        .inbounds
+                        .iter()
+                        .all(|i| i.udp_receive_thread != Some(true)) =>
+                {
+                    tracing::warn!(%error, "Hysteria2 UDP receiver unavailable, using main runtime");
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         let mut bound = vec![];
         #[cfg(feature = "tun")]
         let mut tuns = vec![];
@@ -1287,24 +1309,13 @@ impl Engine {
                     };
                     #[cfg(target_os = "linux")]
                     let server = {
-                        let count = entry.udp_sockets.unwrap_or_else(|| {
-                            if cfg.optimisation == Optimisation::Server {
-                                tokio::runtime::Handle::current()
-                                    .metrics()
-                                    .num_workers()
-                                    .clamp(1, 4)
-                            } else {
-                                1
-                            }
-                        });
+                        let (count, dedicated) = socket_plan(entry);
                         let server = server.with_udp_sockets(count)?.with_udp_buffers(
                             entry.udp_receive_buffer_size,
                             entry.udp_send_buffer_size,
                         )?;
                         match &udp_receiver {
-                            Some(rx) if entry.udp_receive_thread == Some(true) => {
-                                server.with_udp_receiver(rx.clone())
-                            }
+                            Some(rx) if dedicated => server.with_udp_receiver(rx.clone()),
                             _ => server,
                         }
                     };

@@ -1178,9 +1178,8 @@
                 "maximum": 16
               },
               "udp_receive_thread": {
-                "description": "Share a dedicated Linux socket and QUIC dispatch worker across opted-in listeners. Restart required.",
-                "type": "boolean",
-                "default": false
+                "description": "Use the engine's dedicated Linux UDP dispatch worker. Automatic for the server profile with at least four runtime workers and four UDP sockets. Restart required.",
+                "type": "boolean"
               },
               "udp_receive_buffer_size": {
                 "description": "Linux SO_RCVBUF request per listener socket, in bytes before kernel accounting.",

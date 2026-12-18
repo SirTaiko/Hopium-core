@@ -49,7 +49,7 @@ pub(crate) struct NameServer {
 pub(crate) async fn try_addresses<A, T, F: Future<Output = io::Result<T>>>(
     addresses: impl IntoIterator<Item = A, IntoIter: ExactSizeIterator>,
     deadline: Instant,
-    mut attempt: impl FnMut(A) -> F,
+    mut attempt: impl FnMut(A, Instant) -> F,
 ) -> io::Result<T> {
     let mut last = None;
     let mut addresses = addresses.into_iter();
@@ -64,7 +64,7 @@ pub(crate) async fn try_addresses<A, T, F: Future<Output = io::Result<T>>>(
         } else {
             now + (deadline - now) / u32::try_from(remaining).unwrap_or(u32::MAX)
         };
-        match timeout_at(until, attempt(address)).await {
+        match timeout_at(until, attempt(address, until)).await {
             Ok(Ok(value)) => return Ok(value),
             Ok(Err(error)) => last = Some(error),
             Err(_) => last = Some(io::ErrorKind::TimedOut.into()),
@@ -79,7 +79,7 @@ async fn address_attempts_share_the_deadline_and_stop_at_success() {
     let start = Instant::now();
     let end = start + Duration::from_secs(6);
     let mut tried = Vec::new();
-    let result = try_addresses([1, 2, 3, 4], end, |id| {
+    let result = try_addresses([1, 2, 3, 4], end, |id, _| {
         tried.push(id);
         async move {
             match id {
@@ -93,7 +93,7 @@ async fn address_attempts_share_the_deadline_and_stop_at_success() {
     assert_eq!(result.unwrap(), 3);
     assert_eq!(tried, [1, 2, 3]);
     assert_eq!(start.elapsed(), Duration::from_secs(2));
-    let error = try_addresses([1, 2], end, |_| std::future::pending::<io::Result<()>>())
+    let error = try_addresses([1, 2], end, |_, _| std::future::pending::<io::Result<()>>())
         .await
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -209,7 +209,7 @@ impl Egress {
         let keep = &socket2::TcpKeepalive::new()
             .with_time(opts.idle)
             .with_interval(opts.interval);
-        try_addresses(peers, deadline, |peer| async move {
+        try_addresses(peers, deadline, |peer, _| async move {
             let socket = self.tcp_socket(peer)?;
             socket2::SockRef::from(&socket).set_tcp_keepalive(keep)?;
             socket.connect(peer).await

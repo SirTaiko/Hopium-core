@@ -51,12 +51,14 @@ pub(crate) trait DnsDial: Sync {
         &'a self,
         destination: SocketAddr,
         detour: Option<&'a str>,
+        until: tokio::time::Instant,
     ) -> impl Future<Output = io::Result<Stream>> + Send + 'a;
     fn udp<'a>(
         &'a self,
         destination: SocketAddr,
         detour: Option<&'a str>,
         request: &'a [u8],
+        until: tokio::time::Instant,
     ) -> impl Future<Output = io::Result<Vec<u8>>> + Send + 'a;
 }
 

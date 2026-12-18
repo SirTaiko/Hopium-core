@@ -142,9 +142,10 @@ impl Snapshot {
         out: &Outbound,
         target: &Target,
         fast_open: bool,
+        until: tokio::time::Instant,
     ) -> io::Result<hy::Stream> {
         self.clients[&out.tag]
-            .open_tcp(ctx, out, &target.authority(), fast_open)
+            .open_tcp(ctx, out, &target.authority(), fast_open, until)
             .await
     }
 
@@ -152,11 +153,12 @@ impl Snapshot {
         &self,
         ctx: &crate::resolve::Context,
         out: &Outbound,
+        until: tokio::time::Instant,
     ) -> io::Result<hy::UdpSession> {
         let pool = &self.clients[&out.tag];
-        let client = pool.acquire(ctx, out).await?;
+        let client = pool.acquire(ctx, out, until).await?;
         match client.open_udp() {
-            Err(_) if client.is_closed() => pool.acquire(ctx, out).await?.open_udp(),
+            Err(_) if client.is_closed() => pool.acquire(ctx, out, until).await?.open_udp(),
             result => result,
         }
     }

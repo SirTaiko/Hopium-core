@@ -7,7 +7,6 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, pem::PemObject},
 };
 use std::{
-    collections::HashSet,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{
@@ -16,6 +15,8 @@ use std::{
     },
 };
 use tokio::{io::AsyncReadExt, net::lookup_host, task::JoinHandle};
+
+mod candidates;
 
 #[derive(Clone)]
 pub struct ClientConfig {
@@ -106,10 +107,11 @@ impl ClientConfig {
     }
 
     pub async fn connect(&self) -> io::Result<Client> {
+        let until = tokio::time::Instant::now() + crate::DEADLINE;
         deadline(async {
             let peers = lookup_host((self.server.as_str(), self.port)).await?;
             let (client, _, ()) = self
-                .connect_candidates(peers.map(|addr| (addr, ())), |peer, _| {
+                .connect_candidates_until(peers.map(|addr| (addr, ())), until, |peer, _| {
                     let local = if peer.is_ipv4() {
                         IpAddr::V4(Ipv4Addr::UNSPECIFIED)
                     } else {
@@ -126,7 +128,7 @@ impl ClientConfig {
     }
 
     /// Authenticate against resolved addresses in preference order. A second attempt
-    /// starts after 250 ms if the first is silent. The socket factory runs only for
+    /// starts within 250 ms if the first is silent. The socket factory runs only for
     /// attempted addresses; its context identifies the actual winning protected path.
     pub async fn connect_candidates<T, F>(
         &self,
@@ -136,45 +138,34 @@ impl ClientConfig {
     where
         F: Fn(SocketAddr, &T) -> io::Result<std::net::UdpSocket>,
     {
-        let dial = async {
-            let mut seen = HashSet::new();
-            let mut peers = candidates
-                .into_iter()
-                .filter(|(peer, _)| seen.insert(*peer))
-                .peekable();
-            let attempt = |(peer, context)| {
-                let socket = prepare(peer, &context);
-                async move {
-                    let client = self.connect_on(peer, socket?).await?;
-                    Ok::<_, io::Error>((client, peer, context))
-                }
-            };
-            let mut pending = FuturesUnordered::new();
-            let delay = std::time::Duration::from_millis(250);
-            let mut next = tokio::time::Instant::now();
-            let mut last = invalid("no reachable QUIC endpoint");
-            loop {
-                if pending.is_empty() {
-                    let Some(peer) = peers.next() else {
-                        return Err(last);
-                    };
-                    pending.push(attempt(peer));
-                    next = tokio::time::Instant::now() + delay;
-                }
-                tokio::select! {
-                    Some(result) = pending.next() => match result {
-                        Ok(connected) => return Ok(connected),
-                        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e),
-                        Err(e) => last = e,
-                    },
-                    _ = tokio::time::sleep_until(next), if pending.len() < 2 && peers.peek().is_some() => {
-                        if let Some(peer) = peers.next() { pending.push(attempt(peer)); }
-                        next = tokio::time::Instant::now() + delay;
-                    }
-                }
+        self.connect_candidates_until(
+            candidates,
+            tokio::time::Instant::now() + crate::DEADLINE,
+            prepare,
+        )
+        .await
+    }
+
+    /// Reuse the calling dialer's deadline, including time spent resolving
+    /// the endpoint and preparing its routes. Never extend the QUIC timeout.
+    pub async fn connect_candidates_until<T, F>(
+        &self,
+        candidates: impl IntoIterator<Item = (SocketAddr, T)>,
+        until: tokio::time::Instant,
+        prepare: F,
+    ) -> io::Result<(Client, SocketAddr, T)>
+    where
+        F: Fn(SocketAddr, &T) -> io::Result<std::net::UdpSocket>,
+    {
+        let until = until.min(tokio::time::Instant::now() + crate::DEADLINE);
+        candidates::race(candidates, until, |peer, path| {
+            let socket = prepare(peer, &path);
+            async move {
+                let client = self.connect_on(peer, socket?).await?;
+                Ok((client, peer, path))
             }
-        };
-        deadline(dial).await
+        })
+        .await
     }
 
     /// Use a socket already bound by an embedding application's network policy.

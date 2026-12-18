@@ -934,3 +934,42 @@ async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
         }
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn quic_fallback_after_two_silent_peers_releases_losing_sockets() -> io::Result<()> {
+    let lab = Fixture::new();
+    let a = UdpSocket::bind("127.0.0.1:0").await?;
+    let b = UdpSocket::bind("127.0.0.1:0").await?;
+    let server = lab.server.local_addr()?;
+    let sockets = std::sync::Mutex::new(Vec::new());
+    let until = tokio::time::Instant::now() + Duration::from_secs(3);
+    let (_client, addr, path) = lab
+        .client_config()
+        .connect_candidates_until(
+            [(a.local_addr()?, 1), (b.local_addr()?, 2), (server, 3)],
+            until,
+            |_, path| {
+                let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+                socket.set_nonblocking(true)?;
+                if *path != 3 {
+                    sockets.lock().unwrap().push(socket.local_addr()?);
+                }
+                Ok(socket)
+            },
+        )
+        .await?;
+    assert_eq!((addr, path), (server, 3));
+    assert!(tokio::time::Instant::now() < until);
+    let sockets = sockets.into_inner().unwrap();
+    assert_eq!(sockets.len(), 2);
+    // Quinn may keep a closed endpoint around for the drain timeout.
+    timeout(Duration::from_secs(5), async {
+        for addr in sockets {
+            while std::net::UdpSocket::bind(addr).is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    })
+    .await?;
+    Ok(())
+}

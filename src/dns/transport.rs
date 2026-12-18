@@ -150,18 +150,22 @@ impl Server {
             resolved = timeout_at(deadline, dial.bootstrap(&self.server, reference)).await??;
             &resolved
         };
-        crate::platform::try_addresses(addresses.iter().copied(), deadline, |ip| async move {
-            let dest = SocketAddr::new(ip, self.server_port);
-            let mut reply = self.exchange_at(dial, packet, false, dest).await?;
-            super::check_envelope(&reply, id, question)?;
-            if reply.truncated() && self.kind == "udp" {
-                // Retry the exact responder and detour. A second bootstrap
-                // could reorder the addresses or return a different set.
-                reply = self.exchange_at(dial, packet, true, dest).await?;
+        crate::platform::try_addresses(
+            addresses.iter().copied(),
+            deadline,
+            |ip, until| async move {
+                let dest = SocketAddr::new(ip, self.server_port);
+                let mut reply = self.exchange_at(dial, packet, false, dest, until).await?;
                 super::check_envelope(&reply, id, question)?;
-            }
-            Ok(reply)
-        })
+                if reply.truncated() && self.kind == "udp" {
+                    // Retry the exact responder and detour. A second bootstrap
+                    // could reorder the addresses or return a different set.
+                    reply = self.exchange_at(dial, packet, true, dest, until).await?;
+                    super::check_envelope(&reply, id, question)?;
+                }
+                Ok(reply)
+            },
+        )
         .await
     }
     async fn exchange_at(
@@ -170,12 +174,13 @@ impl Server {
         packet: &[u8],
         tcp_fallback: bool,
         dest: SocketAddr,
+        until: Instant,
     ) -> io::Result<Message> {
         let detour = (!self.detour.is_empty()).then_some(self.detour.as_str());
         let bytes = if self.kind == "udp" && !tcp_fallback {
-            dial.udp(dest, detour, packet).await?
+            dial.udp(dest, detour, packet, until).await?
         } else {
-            let stream = dial.tcp(dest, detour).await?;
+            let stream = dial.tcp(dest, detour, until).await?;
             match self.kind.as_str() {
                 "udp" | "tcp" => framed(stream, packet).await?,
                 "tls" | "https" => {

@@ -616,7 +616,10 @@ pub(crate) async fn forward(
             }
         }
         "hysteria2" => {
-            let mut session = timeout(DEADLINE, flow.snapshot.hy_udp(&flow.context, out)).await??;
+            let until = tokio::time::Instant::now() + DEADLINE;
+            let mut session =
+                tokio::time::timeout_at(until, flow.snapshot.hy_udp(&flow.context, out, until))
+                    .await??;
             let destination = dst.parsed_authority()?;
             let mut pending = pin!(None);
             #[cfg(feature = "tun")]

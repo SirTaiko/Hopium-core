@@ -143,11 +143,21 @@ impl Pool {
         state.opening = Weak::new();
     }
 
-    pub async fn acquire(&self, ctx: &Context, out: &Outbound) -> io::Result<Client> {
-        Ok(self.primary(ctx, out).await?.client.clone())
+    pub async fn acquire(
+        &self,
+        ctx: &Context,
+        out: &Outbound,
+        until: Instant,
+    ) -> io::Result<Client> {
+        Ok(self.primary(ctx, out, until).await?.client.clone())
     }
 
-    async fn primary(&self, ctx: &Context, out: &Outbound) -> io::Result<Arc<Entry>> {
+    async fn primary(
+        &self,
+        ctx: &Context,
+        out: &Outbound,
+        until: Instant,
+    ) -> io::Result<Arc<Entry>> {
         let generation = self.requests.fetch_add(1, Ordering::Relaxed);
         let ips = ctx.endpoint_ips(out).await?;
         let egress = ctx.snapshot.egress;
@@ -178,7 +188,7 @@ impl Pool {
                 .opening
                 .upgrade()
                 .filter(|f| f.key == key)
-                .unwrap_or_else(|| self.start(key, egress, routes));
+                .unwrap_or_else(|| self.start(key, egress, routes, until));
             if generation >= state.generation {
                 state.generation = generation;
                 state.current = None;
@@ -208,8 +218,9 @@ impl Pool {
         out: &Outbound,
         destination: &str,
         fast_open: bool,
+        until: Instant,
     ) -> io::Result<Stream> {
-        let entry = self.primary(ctx, out).await?;
+        let entry = self.primary(ctx, out, until).await?;
         // Never multiply a configured bandwidth or a negotiated fixed rate.
         let allow_pool = ctx.snapshot.cfg.optimisation == Optimisation::Server
             && out.up_mbps == 0
@@ -231,7 +242,7 @@ impl Pool {
             Err(e) if e.kind() != io::ErrorKind::ConnectionRefused && entry.client.is_closed() => {
                 // A stale primary can disappear before opening. Never send
                 // caller payload twice or retry a destination rejection.
-                let next = self.primary(ctx, out).await?;
+                let next = self.primary(ctx, out, until).await?;
                 Client::open_tcp_on_any(std::slice::from_ref(&next.client), destination, fast_open)
                     .await
             }
@@ -289,7 +300,12 @@ impl Pool {
             if let Some(pending) = set.opening.upgrade() {
                 pending
             } else {
-                let pending = self.start(vec![primary.route], egress, vec![primary.route]);
+                let pending = self.start(
+                    vec![primary.route],
+                    egress,
+                    vec![primary.route],
+                    Instant::now() + BLOCKED_EXPANSION_TIMEOUT,
+                );
                 set.opening = Arc::downgrade(&pending);
                 pending
             }
@@ -312,12 +328,19 @@ impl Pool {
         }
     }
 
-    fn start(&self, key: Vec<Candidate>, egress: Egress, routes: Vec<Candidate>) -> Arc<Flight> {
+    fn start(
+        &self,
+        key: Vec<Candidate>,
+        egress: Egress,
+        routes: Vec<Candidate>,
+        until: Instant,
+    ) -> Arc<Flight> {
         let config = self.config.clone();
         let stop = self.stop.clone();
         let dial = async move {
-            let connect =
-                config.connect_candidates(routes, |peer, path| egress.udp_on_path(peer, *path));
+            let connect = config.connect_candidates_until(routes, until, |peer, path| {
+                egress.udp_on_path(peer, *path)
+            });
             let (client, peer, path) = tokio::select! {
                 _=stop.cancelled()=>return Err(Arc::new(invalid("Hysteria2 pool stopped"))),
                 result=connect=>result.map_err(Arc::new)?,

@@ -54,6 +54,7 @@ impl DnsDial for Egress {
         destination: SocketAddr,
         detour: Option<&'a str>,
         request: &'a [u8],
+        _: tokio::time::Instant,
     ) -> io::Result<Vec<u8>> {
         self.calls
             .lock()
@@ -91,6 +92,7 @@ impl DnsDial for Egress {
         &'a self,
         destination: SocketAddr,
         detour: Option<&'a str>,
+        _: tokio::time::Instant,
     ) -> io::Result<Stream> {
         self.calls
             .lock()
@@ -127,6 +129,7 @@ impl DnsDial for MultiAddress {
         dest: SocketAddr,
         detour: Option<&str>,
         packet: &[u8],
+        _: tokio::time::Instant,
     ) -> io::Result<Vec<u8>> {
         assert_eq!(detour, Some("vpn"));
         self.calls.lock().unwrap().push(("udp", dest));
@@ -152,7 +155,12 @@ impl DnsDial for MultiAddress {
         Ok(answer(packet, Ipv4Addr::LOCALHOST))
     }
 
-    async fn tcp(&self, dest: SocketAddr, detour: Option<&str>) -> io::Result<Stream> {
+    async fn tcp(
+        &self,
+        dest: SocketAddr,
+        detour: Option<&str>,
+        _: tokio::time::Instant,
+    ) -> io::Result<Stream> {
         assert_eq!(detour, Some("vpn"));
         self.calls.lock().unwrap().push(("tcp", dest));
         let (client, mut server) = tokio::io::duplex(1024);

@@ -139,7 +139,14 @@ impl Context {
     ) -> io::Result<Stream> {
         let out = self.selected_egress(detour, "tcp")?;
         if let Some(out) = out.filter(|out| out.kind != "direct") {
-            return dial_proxy(self, out, target, false).await;
+            return dial_proxy(
+                self,
+                out,
+                target,
+                false,
+                tokio::time::Instant::now() + crate::engine::DEADLINE,
+            )
+            .await;
         }
         let peers = self
             .direct_ips(out, &target.host)
@@ -214,18 +221,22 @@ pub(crate) async fn dial_proxy_resolved(
     deadline: tokio::time::Instant,
 ) -> io::Result<Stream> {
     if addresses.is_empty() {
-        return dial_proxy(ctx, out, target, allow_fast_open).await;
+        return dial_proxy(ctx, out, target, allow_fast_open, deadline).await;
     }
     // Fail over only while establishing the carrier. Once a stream is
     // returned, a later error must never cause a replay of caller data.
     if let [ip] = addresses {
         let concrete = Target::from_socket(SocketAddr::new(*ip, target.port))?;
-        return dial_proxy(ctx, out, &concrete, allow_fast_open).await;
+        return dial_proxy(ctx, out, &concrete, allow_fast_open, deadline).await;
     }
-    crate::platform::try_addresses(addresses.iter().copied(), deadline, |ip| async move {
-        let concrete = Target::from_socket(SocketAddr::new(ip, target.port))?;
-        dial_proxy(ctx, out, &concrete, false).await
-    })
+    crate::platform::try_addresses(
+        addresses.iter().copied(),
+        deadline,
+        |ip, until| async move {
+            let concrete = Target::from_socket(SocketAddr::new(ip, target.port))?;
+            dial_proxy(ctx, out, &concrete, false, until).await
+        },
+    )
     .await
 }
 
@@ -234,6 +245,7 @@ async fn dial_proxy(
     out: &Outbound,
     target: &Target,
     allow_fast_open: bool,
+    until: tokio::time::Instant,
 ) -> io::Result<Stream> {
     match out.kind.as_str() {
         "socks" => {
@@ -245,7 +257,7 @@ async fn dial_proxy(
         "vless" => out.dial_vless(ctx, target, vless::Command::Tcp).await,
         "hysteria2" => Ok(Box::new(
             ctx.snapshot
-                .hy_tcp(ctx, out, target, allow_fast_open && out.fast_open)
+                .hy_tcp(ctx, out, target, allow_fast_open && out.fast_open, until)
                 .await?,
         )),
         _ => Err(invalid("unsupported TCP outbound")),
@@ -300,7 +312,12 @@ impl DnsDial for Context {
                 .await
         })
     }
-    async fn tcp(&self, destination: SocketAddr, detour: Option<&str>) -> io::Result<Stream> {
+    async fn tcp(
+        &self,
+        destination: SocketAddr,
+        detour: Option<&str>,
+        until: tokio::time::Instant,
+    ) -> io::Result<Stream> {
         match self.egress(detour, "tcp")? {
             None => Ok(Box::new(
                 self.snapshot
@@ -308,7 +325,9 @@ impl DnsDial for Context {
                     .tcp([destination], Default::default())
                     .await?,
             )),
-            Some(out) => dial_proxy(self, out, &Target::from_socket(destination)?, false).await,
+            Some(out) => {
+                dial_proxy(self, out, &Target::from_socket(destination)?, false, until).await
+            }
         }
     }
     async fn udp(
@@ -316,6 +335,7 @@ impl DnsDial for Context {
         destination: SocketAddr,
         detour: Option<&str>,
         request: &[u8],
+        until: tokio::time::Instant,
     ) -> io::Result<Vec<u8>> {
         let Some(out) = self.egress(detour, "udp")? else {
             return self
@@ -345,7 +365,7 @@ impl DnsDial for Context {
                 }
             }
             "hysteria2" => {
-                let mut udp = self.snapshot.hy_udp(self, out).await?;
+                let mut udp = self.snapshot.hy_udp(self, out, until).await?;
                 udp.send(&dst.authority(), request)?;
                 let (source, reply) = udp.recv().await?;
                 if source.parse::<SocketAddr>().ok() != Some(destination) {

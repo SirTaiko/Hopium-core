@@ -212,10 +212,90 @@ async fn wrap_overlap_reordering_and_early_fin_are_exactly_once() {
         p.idle();
         assert_eq!(p.tcp.active, 0);
         assert_eq!(p.tcp.budget.load(Ordering::Relaxed), 64 * 1024 * 1024);
-        p.seq = p.seq.wrapping_sub(1);
+        assert!(p.tcp.entries.is_empty());
+        assert!(p.tcp.timers.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn passive_close_releases_the_tuple_only_after_the_last_ack() {
+    for v6 in [false, true] {
+        let mut p = Peer::new(v6);
+        let old_syn = p.seq;
+        p.connect();
+        p.now += Duration::from_secs(73);
         p.send(ACK | FIN, &[]);
+        p.seq = p.seq.wrapping_add(1);
+        assert_eq!(wire::u32be(&p.take()[8..]), p.seq);
+        let mut stream = p.stream.take().unwrap();
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        stream.shutdown().await.unwrap();
+        drop(stream);
+        let fin = p.take();
+        assert_eq!(fin[13], ACK | FIN);
+        // A missing ACK must still trigger a retransmit while in LAST-ACK.
+        p.now += Duration::from_secs(2);
+        assert_eq!(p.take(), fin);
+        assert_eq!(p.tcp.active, 1);
+        p.ack = p.ack.wrapping_add(1);
+        p.send(ACK, &[]);
+        p.idle();
+        assert_eq!(p.tcp.active, 0);
+
+        // The application's next ISN can lie on the other side of the
+        // serial-number half range. The previous LAST-ACK is over.
+        p.now += Duration::from_secs(77);
+        p.seq = old_syn.wrapping_add(2_375_000_000);
+        p.ack = 0;
+        p.connect();
+        p.send(ACK, b"new");
+        let mut data = [0; 3];
+        p.stream
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut data)
+            .await
+            .unwrap();
+        assert_eq!(&data, b"new");
+    }
+}
+
+#[tokio::test]
+async fn active_and_simultaneous_close_keep_time_wait_and_ack_duplicate_fin() {
+    for (v6, simultaneous) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut p = Peer::new(v6);
+        p.connect();
+        let mut stream = p.stream.take().unwrap();
+        stream.shutdown().await.unwrap();
+        assert_eq!(p.take()[13], ACK | FIN);
+        if !simultaneous {
+            p.ack = p.ack.wrapping_add(1);
+            p.send(ACK, &[]);
+            p.idle();
+        }
+        let last = p.seq;
+        p.send(ACK | FIN, &[]);
+        let end = last.wrapping_add(1);
         assert_eq!(wire::u32be(&p.take()[8..]), end);
-        p.now += TIME_WAIT;
+        if simultaneous {
+            p.ack = p.ack.wrapping_add(1);
+            p.seq = end;
+            p.send(ACK, &[]);
+        }
+        drop(stream);
+        p.idle();
+        assert_eq!(p.tcp.active, 0);
+        assert!(matches!(p.tcp.entries[&p.key].state, State::Wait { .. }));
+        p.now += TIME_WAIT / 2;
+        p.seq = last;
+        p.send(ACK | FIN, &[]);
+        let reply = p.take();
+        assert_eq!(reply[13], ACK);
+        assert_eq!(wire::u32be(&reply[8..]), end);
+        p.now += TIME_WAIT / 2;
+        p.idle();
+        assert_eq!(p.tcp.entries.len(), 1);
+        p.now += TIME_WAIT / 2;
         p.idle();
         assert!(p.tcp.entries.is_empty());
         assert!(p.tcp.timers.is_empty());

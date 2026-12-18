@@ -89,6 +89,7 @@ struct Connection {
     ack: bool,
     queued: bool,
     orphan: bool,
+    passive_close: bool,
 }
 
 impl Connection {
@@ -114,6 +115,7 @@ impl Connection {
             ack: false,
             queued: false,
             orphan: false,
+            passive_close: false,
         }
     }
     fn expiry(&self) -> Instant {
@@ -171,6 +173,11 @@ impl Connection {
                     out.empty(k, self.send.next, 0, RST);
                     return Transition::Remove;
                 }
+                // Only an in-order FIN reaches EOF. Remember who closed
+                // first even if the relay still has a response to write.
+                if b.eof && !b.shutdown {
+                    self.passive_close = true;
+                }
                 self.ack = true;
             }
         }
@@ -178,7 +185,14 @@ impl Connection {
             if self.ack {
                 out.empty(k, self.send.next, self.recv.next, ACK);
             }
-            return Transition::Wait;
+            // RFC 9293 §3.10.7.4: a valid ACK of our FIN in LAST-ACK
+            // closes the connection. TIME-WAIT belongs to the active
+            // closer (both endpoints in a simultaneous close).
+            return if self.passive_close {
+                Transition::Remove
+            } else {
+                Transition::Wait
+            };
         }
         self.send.arm(&b, now);
         let pending = self.ack || self.send.ready(&b) || self.recv.update_due(&b);

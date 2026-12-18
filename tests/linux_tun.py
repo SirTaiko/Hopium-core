@@ -51,6 +51,46 @@ def echo_stream(c):
             c.sendall(data)
 
 
+def check_port_reuse(port):
+    """Reopen identical local TCP tuples after real Linux active closes."""
+    start = time.monotonic()
+
+    def wait_until(seconds):
+        time.sleep(max(0, start + seconds - time.monotonic()))
+
+    def exchange(local_port, hold, reopen, direct=False):
+        source, target = ("127.0.0.1", "127.0.0.1") if direct else ("192.0.2.1", "198.51.100.40")
+        for attempt in range(2):
+            with socket.socket() as app:
+                app.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                app.settimeout(8)
+                app.bind((source, local_port))
+                app.connect((target, port))
+                for t in (range(0, hold, 15) if not attempt else [reopen]):
+                    wait_until(t)
+                    marker = bytes([t])
+                    app.sendall(marker)
+                    assert app.recv(1) == marker
+                if not attempt:
+                    wait_until(hold)
+                # The application closes first. The echo service waits for
+                # EOF, so the stack on the TUN side closes passively.
+                app.shutdown(socket.SHUT_WR)
+                assert app.recv(1) == b""
+            if not attempt:
+                wait_until(reopen)
+
+    # Leave over a minute between close and reuse in every case. The last
+    # two have a long first transfer and a new ISN unlike the old FIN.
+    cases = [(31870, 73, 152, True), (31871, 10, 152), (31872, 17, 100),
+             (31873, 73, 152), (31874, 74, 153)]
+    with ThreadPoolExecutor(max_workers=len(cases)) as pool:
+        jobs = [pool.submit(exchange, *case) for case in cases]
+        for job in jobs:
+            job.result(timeout=175)
+    print("TCP port reuse passed for all five pairs")
+
+
 def check_upload_only():
     # The origin sends its first reply only after more than one idle window.
     # Losing the forwarding association mid-upload changes its source endpoint.
@@ -153,7 +193,7 @@ def hysteria2_pair(tmp, port):
 
 
 def test(native, reference, mtu=None, upload_only=False, optimisation=None, backpressure=False,
-         protocol="vless"):
+         protocol="vless", port_reuse=False):
     interfaces = {name for _, name in socket.if_nameindex()}
     if interfaces != {"lo"} or os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"):
         raise RuntimeError("requires a fresh network namespace")
@@ -259,6 +299,8 @@ def test(native, reference, mtu=None, upload_only=False, optimisation=None, back
                 check_live_mtu(proc, path, config, tcp.getsockname()[1], index, mtu)
             if backpressure:
                 check_backpressure(tcp.getsockname()[1])
+            if port_reuse:
+                check_port_reuse(tcp.getsockname()[1])
             if upload_only:
                 check_upload_only()
             config.setdefault("route", {"rules": []})["rules"].insert(0, {"port": 1, "action": "reject"})
@@ -282,6 +324,7 @@ if __name__ == "__main__":
     p.add_argument("--protocol", choices=["vless", "hysteria2"], default="vless")
     p.add_argument("--backpressure", action="store_true", help="Pause the IPv4 and IPv6 TCP readers during a simultaneous echo")
     p.add_argument("--upload-only", action="store_true", help="Check an active one-way UDP flow for 72 seconds")
+    p.add_argument("--port-reuse", action="store_true", help="Reopen five TCP tuples over 153 seconds")
     a = p.parse_args()
     test(a.native.resolve(), a.sing_box.resolve(), a.mtu, a.upload_only, a.optimisation, a.backpressure,
-         a.protocol)
+         a.protocol, a.port_reuse)

@@ -777,12 +777,22 @@ fn spawn_tcp(
         return;
     };
     let Some(slot) = owner.try_slot() else {
+        tracing::debug!("TUN TCP admission unavailable");
         return;
     };
     let ctx = owner.clone();
     let tag = tag.to_owned();
     owner.tasks.spawn(async move {
         let _slot = slot;
+        // Distinguish an exhausted connection deadline from an interrupted
+        // transfer without logging addresses, destinations or packet data.
+        let started = tracing::enabled!(tracing::Level::DEBUG).then(std::time::Instant::now);
+        let failed = |stage: &'static str, error: &io::Error| {
+            if let Some(started) = started {
+                tracing::debug!(stage, kind = ?error.kind(),
+                    elapsed_ms = started.elapsed().as_millis() as u64, "TUN TCP ended");
+            }
+        };
         let mut payload = crate::sniff::TcpSource::new(async { Ok(stream) });
         if let Ok(flow) = ctx
             .flow_with(
@@ -794,13 +804,16 @@ fn spawn_tcp(
                 &mut payload,
             )
             .await
-            && let Ok(remote) = flow.open_tcp().await
-            && let Ok(stream) = payload.replay().await
+            .inspect_err(|e| failed("route", e))
+            && let Ok(remote) = flow.open_tcp().await.inspect_err(|e| failed("connect", e))
+            && let Ok(stream) = payload.replay().await.inspect_err(|e| failed("replay", e))
         {
             let (stream, prefix) = stream.into_parts();
             tokio::select! {
                 _=flow.cancel.cancelled()=>{},
-                _=stream.relay(remote,prefix)=>{},
+                result=stream.relay(remote,prefix)=>{
+                    if let Err(e) = result { failed("relay", &e); }
+                },
             }
         }
     });

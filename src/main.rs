@@ -231,11 +231,22 @@ async fn run(
         use tokio::signal::unix::{SignalKind, signal};
         let mut hup = signal(SignalKind::hangup())?;
         let mut term = signal(SignalKind::terminate())?;
+        let mut sample = tokio::time::interval(std::time::Duration::from_secs(30));
+        sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _=engine.wait_stopped()=>return Err("engine stopped unexpectedly".into()),
                 _=term.recv()=>break,
                 _=tokio::signal::ctrl_c()=>break,
+                _=sample.tick(), if tracing::enabled!(tracing::Level::DEBUG) => {
+                    let runtime = tokio::runtime::Handle::current().metrics();
+                    tracing::debug!(
+                        connections = engine.status().connections,
+                        tasks = runtime.num_alive_tasks(),
+                        global_queue = runtime.global_queue_depth(),
+                        "runtime sample"
+                    );
+                }
                 _=hup.recv()=>match read_plan(files, directories){
                     Err(e)=>eprintln!("reload rejected: {e}"),
                     Ok(next)=>{
@@ -252,6 +263,7 @@ async fn run(
                         match result {
                             Ok(mvpn_core::Apply::Applied(rev))=>tracing::info!(revision=rev,"configuration applied"),
                             Ok(mvpn_core::Apply::RestartRequired)=>eprintln!("reload needs a restart; previous revision active"),
+                            Err(_) if !engine.status().running => eprintln!("reload failed; engine stopped"),
                             Err(_)=>eprintln!("reload failed; previous revision active"),
                         }
                     }

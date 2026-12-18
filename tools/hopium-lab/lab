@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Offline by default. See README.md."""
+
+import sys
+
+sys.dont_write_bytecode = True
+import argparse
+import json
+import os
+import re
+import signal
+import tarfile
+from pathlib import Path
+
+os.umask(0o077)
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "lib"))
+from control import Link, inventory, pair_doctor, parallel, recollect, run_stage
+from local import smoke
+from node import signature
+from plans import CAP, plan, point
+from profiles import identity, make, require, save, validate_cli
+from reporting import write_report
+from validate import check, prepare, verify_files
+
+
+def pack(out):
+    verify_files()
+    out = out.resolve()
+    require(not out.exists() and not out.is_relative_to(ROOT), "use a new archive outside the kit")
+    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    names = [line.split("  ", 1)[1] for line in (ROOT / "SHA256SUMS").read_text().splitlines()] + [
+        "SHA256SUMS"
+    ]
+    with tarfile.open(out, "x:gz", compresslevel=5) as tf:
+        for name in names:
+            require(
+                not (ROOT / name).is_symlink() and (ROOT / name).resolve().is_relative_to(ROOT),
+                "unsafe member",
+            )
+            ti = tf.gettarinfo(str(ROOT / name), "hopium-lab/" + name)
+            ti.uid = ti.gid = 0
+            ti.uname = ti.gname = ""
+            ti.mode = 0o700 if name == "lab" or name.startswith(("bin/", "tools/")) else 0o600
+            with open(ROOT / name, "rb") as f:
+                tf.addfile(ti, f)
+    digest = signature(out)
+    with open(str(out) + ".sha256", "x") as f:
+        f.write(digest + "  " + out.name + "\n")
+    print(out, digest)
+
+
+def parser():
+    a = argparse.ArgumentParser(
+        prog="./lab",
+        description="Локальная подготовка и отдельные этапы на двух выделенных Linux-хостах. SSH требует --inventory и --execute.",
+    )
+    sub = a.add_subparsers(dest="command", required=True)
+    sub.add_parser(
+        "prepare",
+        help="Найти комплект, проверить контрольные суммы и версии, восстановить расписания",
+    )
+    sub.add_parser(
+        "check", help="Все конфигурации без подключения и проверка анализатора"
+    ).add_argument("--local", action="store_true", required=True)
+    s = sub.add_parser("smoke", help="Только миниатюры, без сценариев аренды")
+    s.add_argument("--local", action="store_true", required=True)
+    s.add_argument(
+        "--case", choices=["all", "matrix", "mini", "interrupt", "watchdog", "plain"], default="all"
+    )
+    s.add_argument("--output", type=Path, required=False)
+    t = sub.add_parser(
+        "generate", help="Создать одноразовые файлы ролей локально. Не включать в архив"
+    )
+    t.add_argument("--output", required=True, type=Path)
+    t.add_argument("--profiles", type=int, choices=[1, 2, 8, 10, 100, 500, 1000], default=1000)
+    t.add_argument(
+        "--server", choices=["hopium-core", "sing-box", "xray", "hysteria"], default="hopium-core"
+    )
+    t.add_argument("--path", choices=["tun", "socks"], default="socks")
+    t.add_argument("--proto", choices=["hy2", "vless"], default="hy2")
+    t.add_argument("--limit", type=int, choices=[1024, 2048], default=2048)
+    t = sub.add_parser("pack", help="Записать архив только по списку файлов и внешний SHA-256")
+    t.add_argument("--output", type=Path, default=ROOT.parent / "hopium-lab.tar.gz")
+    t = sub.add_parser("report", help="Повторить анализ сохранённого каталога, без SSH")
+    t.add_argument("--input", required=True, type=Path)
+    t.add_argument("--baseline", type=Path, help="Каталог quick на тех же узлах")
+    t = sub.add_parser("plan", help="Показать расписание без SSH")
+    t.add_argument("--stage", choices=CAP, required=True)
+    t.add_argument("--case")
+    for op, desc in [
+        ("doctor", "Проверить CPU, NIC, часы, маршрут и доступность"),
+        ("deploy", "Проверить и развернуть по ролям"),
+        ("run", "Один выбранный этап"),
+        ("status", "Состояние точек запуска"),
+        ("collect", "Забрать материалы запуска"),
+        ("stop", "Остановить только этот запуск"),
+        ("cleanup", "Собрать и удалить ресурсы только этого запуска"),
+    ]:
+        t = sub.add_parser(op, help=desc)
+        t.add_argument("--execute", action="store_true")
+        t.add_argument("--inventory", type=Path)
+        t.add_argument("--results", type=Path, default=Path("results"))
+        if op == "run":
+            t.add_argument("--stage", required=True, choices=CAP)
+            t.add_argument("--case")
+        if op in ("status", "collect", "stop", "cleanup"):
+            t.add_argument("--id", required=True)
+    return a
+
+
+def allow(a):
+    if not (a.inventory and a.execute):
+        if a.execute:
+            raise ValueError("explicit inventory required")
+        print("PLAN ONLY. SSH отключён. Для исполнения нужны --inventory и --execute.")
+        if a.command == "run":
+            plan(a.stage, a.case)
+        else:
+            print(a.command, "A, B", getattr(a, "id", ""))
+        return False
+    return True
+
+
+def main():
+    a = parser().parse_args()
+    op = a.command
+    if op == "plan":
+        return plan(a.stage, a.case)
+    if op == "prepare":
+        return prepare()
+    if op == "check":
+        return check()
+    if op == "report":
+        ok = write_report(a.input, a.baseline)
+        print(a.input / "report.html", "OK" if ok else "INCOMPLETE")
+        return 0 if ok else 1
+    if op == "pack":
+        return pack(a.output)
+    if op == "generate":
+        verify_files()
+        require(
+            not a.output.resolve().is_relative_to(ROOT), "separate directory outside kit required"
+        )
+        a.output.mkdir(parents=True, mode=0o700, exist_ok=False)
+        p = point(a.proto, a.server, n=a.profiles, path=a.path, limit=a.limit)
+        make(a.output, p, identity(), "127.0.0.1", os.urandom(3).hex())
+        validate_cli(a.output, p)
+        print("private local templates:", a.output)
+        return
+    if op == "smoke":
+        verify_files()
+        out = a.output or Path("results") / ("mini-" + os.urandom(5).hex())
+        require(not out.resolve().is_relative_to(ROOT / "bin"), "invalid output")
+        return smoke(out, a.case)
+    if not allow(a):
+        return
+    if op in ("doctor", "deploy", "run"):
+        verify_files()
+    if hasattr(a, "id"):
+        require(re.fullmatch("h[0-9a-f]{16}", a.id), "invalid run ID")
+    inv = inventory(a.inventory)
+    links = {r: Link(r, inv) for r in "AB"}
+    if op in ("doctor", "deploy"):
+        info = pair_doctor(links, 1500)
+        dest = a.results / (op + "-" + os.urandom(5).hex())
+        dest.mkdir(mode=0o700, parents=True, exist_ok=False)
+        save(dest / "doctor.json", info)
+        if op == "deploy":
+            save(dest / "deployed.json", parallel(links, lambda n: n.deploy()))
+        print(op, "OK", dest)
+    elif op == "run":
+
+        def abort(*_):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, abort)
+        print("complete", run_stage(links, inv, a.stage, a.case, a.results))
+    elif op in ("status", "stop"):
+        reply = parallel(links, lambda n: n.rpc(op, a.id), soft=True)
+        print(json.dumps(reply, ensure_ascii=False, indent=2))
+        require(not any("error" in x for x in reply.values()), "one or more nodes unavailable")
+    else:
+        folder = a.results / a.id
+        if op == "cleanup":
+            parallel(links, lambda n: n.rpc("stop", a.id))
+        collected = recollect(links, a.id, folder, cleanup=op == "cleanup")
+        valid = write_report(folder)
+        if op == "cleanup":
+            parallel(links, lambda n: n.rpc("cleanup", a.id))
+            print("cleanup OK", folder, "report", "OK" if valid else "INCOMPLETE")
+            return
+        print(op, folder, "OK" if collected and valid else "INCOMPLETE")
+        return 0 if collected and valid else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        sys.exit(130)
+    except Exception as e:
+        msg = (
+            str(e)
+            if isinstance(e, (RuntimeError, ValueError, FileNotFoundError))
+            and not isinstance(e, json.JSONDecodeError)
+            else type(e).__name__
+        )
+        print("ERROR", msg[:420], file=sys.stderr)
+        sys.exit(1)

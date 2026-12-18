@@ -1,0 +1,14 @@
+/bin/
+/inventory*.json
+!/inventory.example.json
+/results/
+/configs/
+/proof*/
+/*.tar.gz*
+/*.zip
+/src/*.patch
+/src/Cargo.lock
+/licenses/
+/preflight.md
+*.key
+*.pem

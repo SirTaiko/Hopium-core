@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "git_head": "a18fa334b9a1ef18179be4cd8f74d2052f6eb44b966d8f07d14d839fd60305e3",
+  "git_branch": "codex/native-core",
+  "diff_sha256": "78afdc4a37cf183dc06009658f37105eb1ad7da68ba7e7d6604a78ba65311041",
+  "cargo_lock_sha256": "e570928428dc5671673fe20c5fb5d49b1992abd43e6dfcab95de0574ee704958",
+  "rust_toolchain": "rustc 1.97.1 (8bab26f4f 2026-07-14)\nbinary: rustc\ncommit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452\ncommit-date: 2026-07-14\nhost: x86_64-unknown-linux-gnu\nrelease: 1.97.1\nLLVM version: 22.1.6",
+  "cargo_version": "cargo 1.97.1 (c980f4866 2026-06-30)",
+  "release_command": "env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo build --release --locked --bin hopium-core",
+  "rustflags": [],
+  "cpu": "x86_64-unknown-linux-gnu, portable default",
+  "binaries": {
+    "hysteria": {
+      "version": "app/v2.14.1",
+      "url": "https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-amd64",
+      "sha256": "365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115",
+      "archive_sha256": "365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115",
+      "validation": "GitHub release asset digest",
+      "arch": "linux-x86_64",
+      "needed": [],
+      "glibc_symbol_max": null,
+      "cpu": "GOAMD64=v1"
+    },
+    "sing-box": {
+      "version": "v1.14.10",
+      "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-linux-amd64.tar.gz",
+      "sha256": "ad30edb02d7341fdadc7ec9d84e4a31206a001c6a6f99347bac3c3d1a18de39a",
+      "archive_sha256": "735c69efe07748af75f29ab5cb6c75b233980cc8591cb8439b037e2d1d1d00ef",
+      "validation": "GitHub release asset digest",
+      "arch": "linux-x86_64",
+      "needed": [
+        "libdl.so.2",
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "glibc_symbol_max": null,
+      "cpu": "GOAMD64=v1"
+    },
+    "xray": {
+      "version": "v26.3.27",
+      "url": "https://github.com/XTLS/Xray-core/releases/download/v26.3.27/Xray-linux-64.zip",
+      "sha256": "8255dd939c34cf966cc91517b6324dd3c8d0bcf49ffac8beca049a38c46845ed",
+      "archive_sha256": "23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae",
+      "validation": "GitHub release asset digest and Xray .dgst",
+      "arch": "linux-x86_64",
+      "needed": [],
+      "glibc_symbol_max": null,
+      "cpu": "GOAMD64=v1"
+    },
+    "hopium-core": {
+      "version": "0.1.0",
+      "url": "https://github.com/SirTaiko/Hopium-core",
+      "validation": "local release, hashed patch and lock, CLI and loopback",
+      "sha256": "e1d0f13ddc2d28a401e8105a9cf75c4eb6af33a127dae774d9e319d2dfb92f91",
+      "arch": "linux-x86_64",
+      "needed": [
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libc.so.6",
+        "ld-linux-x86-64.so.2"
+      ],
+      "glibc_symbol_max": "2.39"
+    },
+    "hbench": {
+      "version": "2",
+      "url": "src/stream.go",
+      "validation": "local build; TLS and marker, SHA256 and no-proxy control",
+      "sha256": "45de44ba82d03f1120ebc235639ae49d3b61c13cf31d5be8076f4075330445a9",
+      "source_sha256": "c4793420b1d34009e295808f68488fc0502515f0fec8618521f41623e5927379",
+      "toolchain": "go version go1.27.3 linux/amd64",
+      "flags": "CGO_ENABLED=0 GOAMD64=v1 go build -trimpath -buildvcs=false -ldflags=\"-s -w\" -o bin/hbench src/stream.go",
+      "arch": "linux-x86_64",
+      "needed": [],
+      "glibc_symbol_max": null,
+      "cpu": "GOAMD64=v1"
+    },
+    "iperf3": {
+      "version": "3.16",
+      "package": "iperf3=3.16-1build2",
+      "validation": "APT signed Ubuntu Noble index and package SHA256",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/i/iperf3/iperf3_3.16-1build2_amd64.deb",
+      "archive_sha256": "33659f1b60346439ae6ce808c567563c4a0be8a63a22e08ee12f0392e669d72f",
+      "sha256": "39ac8bc6433ea04531966469abea406c6992818dea14c801cdfb044a749cc4f0",
+      "arch": "linux-x86_64",
+      "needed": [
+        "libiperf.so.0",
+        "libc.so.6"
+      ],
+      "glibc_symbol_max": "2.34"
+    },
+    "libiperf.so.0": {
+      "version": "3.16",
+      "package": "libiperf0=3.16-1build2",
+      "validation": "APT signed Ubuntu Noble index and package SHA256",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/universe/i/iperf3/libiperf0_3.16-1build2_amd64.deb",
+      "archive_sha256": "75b5cdbeb48fa7798b1d3e5c80f74b0d4ea42b4c5bfa7c8129f808336bf173f9",
+      "sha256": "094ab4c9049101e5c75be7aaf936e1eff023037764e6ce77d6e699fd2e626a89",
+      "arch": "linux-x86_64",
+      "needed": [
+        "libcrypto.so.3",
+        "libsctp.so.1",
+        "libm.so.6",
+        "libc.so.6"
+      ],
+      "glibc_symbol_max": "2.38"
+    },
+    "libsctp.so.1": {
+      "version": "1.0.19+dfsg",
+      "package": "libsctp1=1.0.19+dfsg-2build1",
+      "validation": "APT signed Ubuntu Noble index and package SHA256",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/lksctp-tools/libsctp1_1.0.19+dfsg-2build1_amd64.deb",
+      "archive_sha256": "744b9178739db560cc7eb8da41ac58798443b4ec9227bc3ccea66d8b527f69b9",
+      "sha256": "fb4aa76ab5f2a115cfada1da0f3cfcfd17ee037ea08f3a00fd397f761e4ae2c9",
+      "arch": "linux-x86_64",
+      "needed": [
+        "libc.so.6"
+      ],
+      "glibc_symbol_max": "2.4"
+    }
+  },
+  "os_test": "Ubuntu Base 24.04.5 amd64, verified signed SHA256SUMS, glibc 2.39, versions and check",
+  "base_image_sha256": "e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86",
+  "evidence_schema": 2,
+  "source_equivalent_commit": "58ae5190a195062a156e45e2d9622c5245aafbad6efb45f69481e05ae0ab2293"
+}

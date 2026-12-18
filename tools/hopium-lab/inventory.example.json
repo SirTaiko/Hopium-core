@@ -1,0 +1,5 @@
+{
+  "A":{"alias":"REPLACE_SSH_A","ip":"REPLACE_PRIVATE_A","iface":""},
+  "B":{"alias":"REPLACE_SSH_B","ip":"REPLACE_PRIVATE_B","iface":""},
+  "memory_mib":6144, "tasks_max":8192
+}

@@ -1265,11 +1265,21 @@ impl Engine {
                         None => entry.hy_server()?,
                     };
                     #[cfg(target_os = "linux")]
-                    let server = if cfg.optimisation == Optimisation::Server {
-                        let workers = tokio::runtime::Handle::current().metrics().num_workers();
-                        server.with_udp_sockets(workers.clamp(1, 4))?
-                    } else {
-                        server
+                    let server = {
+                        let count = entry.udp_sockets.unwrap_or_else(|| {
+                            if cfg.optimisation == Optimisation::Server {
+                                tokio::runtime::Handle::current()
+                                    .metrics()
+                                    .num_workers()
+                                    .clamp(1, 4)
+                            } else {
+                                1
+                            }
+                        });
+                        server.with_udp_sockets(count)?.with_udp_buffers(
+                            entry.udp_receive_buffer_size,
+                            entry.udp_send_buffer_size,
+                        )?
                     };
                     let current = limit.clone();
                     let s = hy::Server::bind_with_limits(entry.addr(), server, move || {

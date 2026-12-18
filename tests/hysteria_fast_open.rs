@@ -973,3 +973,51 @@ async fn quic_fallback_after_two_silent_peers_releases_losing_sockets() -> io::R
     .await?;
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Result<()> {
+    use mvpn_core::Apply;
+    let (cert, key, password) = credentials();
+    let mut raw = json!({"optimisation":"server", "inbounds":[{
+        "type":"hysteria2","listen":"127.0.0.1","listen_port":0,
+        "users":[{"password":password}],
+        "tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()},
+        "udp_sockets":2,"udp_receive_buffer_size":65536,"udp_send_buffer_size":131072
+    }]});
+    let engine = Engine::start(Config::parse(&raw.to_string()).unwrap()).await?;
+    assert_eq!(
+        engine
+            .apply(Config::parse(&raw.to_string()).unwrap())
+            .await?,
+        Apply::Applied(2)
+    );
+    raw["inbounds"][0]["udp_sockets"] = json!(1);
+    assert_eq!(
+        engine
+            .apply(Config::parse(&raw.to_string()).unwrap())
+            .await?,
+        Apply::RestartRequired
+    );
+    raw["inbounds"][0]["udp_sockets"] = json!(2);
+    raw["inbounds"][0]["udp_receive_buffer_size"] = json!(32768);
+    assert_eq!(
+        engine
+            .apply(Config::parse(&raw.to_string()).unwrap())
+            .await?,
+        Apply::RestartRequired
+    );
+    assert_eq!(engine.status().revision, 2);
+    engine.shutdown().await;
+    for (field, value) in [
+        ("udp_sockets", 0),
+        ("udp_sockets", 17),
+        ("udp_receive_buffer_size", 0),
+        ("udp_send_buffer_size", 1_073_741_824),
+    ] {
+        let mut invalid = raw.clone();
+        invalid["inbounds"][0][field] = json!(value);
+        assert!(Config::parse(&invalid.to_string()).is_err());
+    }
+    Ok(())
+}

@@ -21,21 +21,83 @@ use std::{
 
 type SocketRef = Arc<dyn AsyncUdpSocket>;
 
-fn wrap(s: UdpSocket, runtime: &dyn Runtime) -> io::Result<SocketRef> {
+#[derive(Clone, Copy, Default)]
+pub(super) struct Buffers {
+    pub receive: Option<usize>,
+    pub send: Option<usize>,
+}
+
+fn configure(
+    queue: usize,
+    direction: &'static str,
+    requested: Option<usize>,
+    get: impl Fn() -> io::Result<usize>,
+    set: impl FnOnce(usize) -> io::Result<()>,
+) {
+    const DEFAULT: usize = 256 * 1024;
+    let before = get().ok();
+    let request = requested.or_else(|| before.is_none_or(|n| n < DEFAULT).then_some(DEFAULT));
+    if let Some(bytes) = request
+        && let Err(error) = set(bytes)
+    {
+        tracing::warn!(queue, direction, bytes, %error, "Hysteria2 UDP buffer request failed");
+    }
+    match get() {
+        Ok(actual) => {
+            if let Some(bytes) = requested
+                && actual < bytes.saturating_mul(2)
+            {
+                tracing::warn!(
+                    queue,
+                    direction,
+                    bytes,
+                    actual,
+                    "Hysteria2 UDP buffer limited by OS"
+                );
+            }
+            tracing::info!(queue, direction, requested = ?request, inherited = ?before, actual,
+                "Hysteria2 UDP buffer");
+        }
+        Err(error) => tracing::warn!(queue, direction, requested = ?request, %error,
+            "Hysteria2 UDP buffer size unavailable"),
+    }
+}
+
+fn wrap(
+    s: UdpSocket,
+    runtime: &dyn Runtime,
+    buffers: Buffers,
+    queue: usize,
+) -> io::Result<SocketRef> {
     let sock = socket2::SockRef::from(&s);
-    // Keep the existing per-socket limits for UDP/GSO bursts.
-    const BUFFER: usize = 256 * 1024;
-    if sock.recv_buffer_size().is_ok_and(|size| size < BUFFER) {
-        let _ = sock.set_recv_buffer_size(BUFFER);
-    }
-    if sock.send_buffer_size().is_ok_and(|size| size < BUFFER) {
-        let _ = sock.set_send_buffer_size(BUFFER);
-    }
+    configure(
+        queue,
+        "rx",
+        buffers.receive,
+        || sock.recv_buffer_size(),
+        |n| sock.set_recv_buffer_size(n),
+    );
+    configure(
+        queue,
+        "tx",
+        buffers.send,
+        || sock.send_buffer_size(),
+        |n| sock.set_send_buffer_size(n),
+    );
     runtime.wrap_udp_socket(s)
 }
 
-pub(super) fn bind(addr: SocketAddr, count: usize, runtime: &dyn Runtime) -> io::Result<SocketRef> {
-    let single = || wrap(UdpSocket::bind(addr)?, runtime);
+pub(super) fn bind(
+    addr: SocketAddr,
+    count: usize,
+    buffers: Buffers,
+    runtime: &dyn Runtime,
+) -> io::Result<SocketRef> {
+    let single = || {
+        let socket = wrap(UdpSocket::bind(addr)?, runtime, buffers, 0)?;
+        tracing::info!(requested = count, sockets = 1, "Hysteria2 UDP listener");
+        Ok(socket)
+    };
     if count <= 1 {
         return single();
     }
@@ -45,7 +107,7 @@ pub(super) fn bind(addr: SocketAddr, count: usize, runtime: &dyn Runtime) -> io:
     if addr.port() != 0 {
         drop(UdpSocket::bind(addr)?);
     }
-    match group(addr, count, runtime) {
+    match group(addr, count, buffers, runtime) {
         Ok(v) => Ok(v),
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => Err(e),
         Err(error) => {
@@ -55,17 +117,22 @@ pub(super) fn bind(addr: SocketAddr, count: usize, runtime: &dyn Runtime) -> io:
     }
 }
 
-fn group(mut addr: SocketAddr, count: usize, runtime: &dyn Runtime) -> io::Result<SocketRef> {
+fn group(
+    mut addr: SocketAddr,
+    count: usize,
+    buffers: Buffers,
+    runtime: &dyn Runtime,
+) -> io::Result<SocketRef> {
     let mut sockets = Vec::with_capacity(count);
-    for _ in 0..count {
+    for queue in 0..count {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
         socket.set_reuse_port(true)?;
         socket.bind(&addr.into())?;
-        let socket = wrap(socket.into(), runtime)?;
+        let socket = wrap(socket.into(), runtime, buffers, queue)?;
         addr = socket.local_addr()?;
         sockets.push(socket);
     }
-    tracing::debug!(sockets = count, "Hysteria2 UDP listener");
+    tracing::info!(requested = count, sockets = count, "Hysteria2 UDP listener");
     Ok(Arc::new(Group {
         sockets,
         cursor: AtomicUsize::new(0),
@@ -158,17 +225,84 @@ mod tests {
     use std::{future::poll_fn, time::Duration};
     use tokio::time::timeout;
 
+    #[test]
+    fn explicit_requests_can_shrink_inherited_buffers_and_set_failures_are_nonfatal() {
+        use std::cell::Cell;
+        let size = Cell::new(32 * 1024 * 1024);
+        configure(
+            0,
+            "rx",
+            None,
+            || Ok(size.get()),
+            |_| panic!("larger default must survive"),
+        );
+        configure(
+            0,
+            "rx",
+            Some(65536),
+            || Ok(size.get()),
+            |requested| {
+                size.set(requested * 2);
+                Ok(())
+            },
+        );
+        assert_eq!(size.get(), 131072);
+        let attempts = Cell::new(0);
+        configure(
+            1,
+            "tx",
+            None,
+            || Ok(size.get()),
+            |request| {
+                attempts.set(attempts.get() + 1);
+                assert_eq!(request, 256 * 1024);
+                Err(io::ErrorKind::PermissionDenied.into())
+            },
+        );
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(size.get(), 131072);
+    }
+
+    #[tokio::test]
+    async fn runtime_keeps_explicit_rx_and_tx_on_the_real_socket() -> io::Result<()> {
+        let runtime = quinn::default_runtime().unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0")?;
+        let probe = udp.try_clone()?;
+        let actual = socket2::SockRef::from(&probe);
+        // Compare with direct requests under the same kernel limits, including
+        // environments where the operating system clamps one of the values.
+        let other = UdpSocket::bind("127.0.0.1:0")?;
+        let expected = socket2::SockRef::from(&other);
+        expected.set_recv_buffer_size(65536)?;
+        expected.set_send_buffer_size(32768)?;
+        let endpoint = wrap(
+            udp,
+            runtime.as_ref(),
+            Buffers {
+                receive: Some(65536),
+                send: Some(32768),
+            },
+            0,
+        )?;
+        assert_eq!(actual.recv_buffer_size()?, expected.recv_buffer_size()?);
+        assert_eq!(actual.send_buffer_size()?, expected.send_buffer_size()?);
+        assert_eq!(endpoint.local_addr()?, probe.local_addr()?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn port_zero_shares_one_address_and_releases_the_whole_group() {
         let runtime = quinn::default_runtime().unwrap();
         for loopback in ["127.0.0.1:0", "[::1]:0"] {
             let addr = loopback.parse().unwrap();
-            let socket = group(addr, 3, runtime.as_ref()).unwrap();
+            let socket = group(addr, 3, Buffers::default(), runtime.as_ref()).unwrap();
             let local = socket.local_addr().unwrap();
             assert_ne!(local.port(), 0);
             assert_eq!(local.ip(), addr.ip());
             assert_eq!(
-                bind(local, 2, runtime.as_ref()).unwrap_err().kind(),
+                bind(local, 2, Buffers::default(), runtime.as_ref())
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::AddrInUse
             );
             assert!(UdpSocket::bind(local).is_err());

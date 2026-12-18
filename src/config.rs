@@ -172,6 +172,12 @@ pub(crate) struct Inbound {
     #[serde(default)]
     pub ignore_client_bandwidth: bool,
     #[serde(default)]
+    pub udp_sockets: Option<usize>,
+    #[serde(default)]
+    pub udp_receive_buffer_size: Option<usize>,
+    #[serde(default)]
+    pub udp_send_buffer_size: Option<usize>,
+    #[serde(default)]
     pub users: Vec<User>,
     #[cfg(feature = "vless-inbound")]
     #[serde(skip)]
@@ -703,6 +709,14 @@ impl Config {
                 continue;
             }
             let udp = listener.kind == "hysteria2";
+            #[cfg(not(target_os = "linux"))]
+            if udp
+                && (listener.udp_sockets.is_some()
+                    || listener.udp_receive_buffer_size.is_some()
+                    || listener.udp_send_buffer_size.is_some())
+            {
+                return Err(error(&p, "Hysteria2 UDP socket options require Linux"));
+            }
             if udp && !cfg!(feature = "hysteria2-inbound") {
                 return Err(error(
                     format!("{p}/type"),

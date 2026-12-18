@@ -24,6 +24,8 @@ pub struct ServerConfig {
     crypto: quinn::ServerConfig,
     #[cfg(target_os = "linux")]
     udp_sockets: usize,
+    #[cfg(target_os = "linux")]
+    udp_buffers: sockets::Buffers,
     passwords: Arc<Vec<String>>,
 }
 
@@ -58,6 +60,8 @@ impl ServerConfig {
             crypto,
             #[cfg(target_os = "linux")]
             udp_sockets: 1,
+            #[cfg(target_os = "linux")]
+            udp_buffers: Default::default(),
             passwords: Arc::new(passwords),
         })
     }
@@ -70,6 +74,25 @@ impl ServerConfig {
             return Err(invalid("expected 1 to 16 UDP sockets"));
         }
         self.udp_sockets = count;
+        Ok(self)
+    }
+
+    /// Per-socket Linux requests in bytes, before kernel doubling/clamping.
+    /// None preserves larger inherited values and the normal burst minimum.
+    #[cfg(target_os = "linux")]
+    pub fn with_udp_buffers(
+        mut self,
+        receive: Option<usize>,
+        send: Option<usize>,
+    ) -> io::Result<Self> {
+        if [receive, send]
+            .into_iter()
+            .flatten()
+            .any(|n| !(1..=i32::MAX as usize / 2).contains(&n))
+        {
+            return Err(invalid("invalid Linux UDP buffer size"));
+        }
+        self.udp_buffers = sockets::Buffers { receive, send };
         Ok(self)
     }
 
@@ -181,7 +204,12 @@ impl Server {
         let endpoint = {
             let runtime = quinn::default_runtime()
                 .ok_or_else(|| io::Error::other("no async runtime found"))?;
-            let socket = sockets::bind(addr, config.udp_sockets, runtime.as_ref())?;
+            let socket = sockets::bind(
+                addr,
+                config.udp_sockets,
+                config.udp_buffers,
+                runtime.as_ref(),
+            )?;
             Endpoint::new_with_abstract_socket(
                 Default::default(),
                 Some(config.crypto.clone()),

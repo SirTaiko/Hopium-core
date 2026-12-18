@@ -106,6 +106,14 @@ pub struct Stream {
 }
 
 impl Stream {
+    fn prepare_fin(credit: &mut Option<credit::Writer>, _client: Option<&client::Lifetime>) {
+        // A cancelled pending write may still be queued on the group. The
+        // read half can outlive FIN. Sent payload keeps its own permits.
+        *credit = None;
+        #[cfg(any(target_os = "linux", windows))]
+        Self::writer_waiting(_client, None, false);
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     fn writer_waiting(
         client: Option<&client::Lifetime>,
@@ -237,12 +245,9 @@ impl AsyncWrite for Stream {
         AsyncWrite::poll_flush(Pin::new(&mut self.send), cx)
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        // A cancelled pending write may still be queued on the group. The
-        // read half can outlive FIN. Sent payload keeps its own permits.
-        self.credit = None;
-        #[cfg(any(target_os = "linux", windows))]
-        Self::writer_waiting(self._client.as_deref(), None, false);
-        AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx)
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Self::prepare_fin(&mut this.credit, this._client.as_deref());
+        AsyncWrite::poll_shutdown(Pin::new(&mut this.send), cx)
     }
 }

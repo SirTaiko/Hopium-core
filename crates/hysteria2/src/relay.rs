@@ -111,6 +111,7 @@ impl Stream {
                 }
                 let n = input.read_buf(&mut buf).await?;
                 if n == 0 {
+                    Self::prepare_fin(&mut self.credit, self._client.as_deref());
                     return self.send.shutdown().await;
                 }
                 #[cfg(feature = "server")]

@@ -337,6 +337,53 @@ mod tests {
         Ok((pool, config, server))
     }
 
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
+    async fn relay_eof_releases_queued_credit_before_reverse_fin() -> io::Result<()> {
+        use crate::Request;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (pool, config, server) = loopback(512, crate::STREAM_RECEIVE_WINDOW)?;
+            let client = config.connect().await?;
+            let mut stream = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let Request::Tcp(req) = server.accept().await? else {
+                panic!("expected TCP");
+            };
+            let mut peer = req.accept().await?;
+            let held = pool.0.clone().acquire_many_owned(448).await.unwrap();
+            {
+                let mut write = std::pin::pin!(stream.write(&[9; 128]));
+                assert!(futures_util::poll!(write.as_mut()).is_pending());
+            }
+            assert!(stream.credit.as_ref().unwrap().waiting_for_credit());
+            let (out, mut reader) = tokio::io::duplex(16);
+            let relay = stream.relay_tcp(tokio::io::empty(), out, |_| {}, |_| {});
+            let observe = async {
+                assert_eq!(peer.read(&mut [0u8; 1]).await?, 0);
+                let free = pool
+                    .0
+                    .clone()
+                    .try_acquire_many_owned(64)
+                    .expect("relay sent FIN but still holds the cancelled reservation");
+                assert_eq!(pool.0.available_permits(), 0);
+                drop(free);
+                peer.write_all(b"r").await?;
+                peer.shutdown().await?;
+                assert_eq!(reader.read_u8().await?, b'r');
+                assert_eq!(reader.read(&mut [0u8; 1]).await?, 0);
+                Ok::<(), io::Error>(())
+            };
+            tokio::try_join!(relay, observe)?;
+            assert_eq!(pool.0.available_permits(), 64);
+            drop(held);
+            assert_eq!(pool.0.available_permits(), 512);
+            Ok::<(), io::Error>(())
+        })
+        .await?
+    }
+
     #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
     #[tokio::test]
     async fn partial_quic_write_keeps_the_block_charged_until_ack() -> io::Result<()> {

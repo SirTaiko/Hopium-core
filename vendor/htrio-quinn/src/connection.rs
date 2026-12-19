@@ -57,11 +57,10 @@ impl Connecting {
             conn_events,
             on_handshake_data_send,
             on_connected_send,
-            socket,
             runtime.clone(),
         );
 
-        let driver = ConnectionDriver::new(conn.clone());
+        let driver = ConnectionDriver::new(conn.clone(), socket);
         runtime.spawn(Box::pin(
             async {
                 if let Err(e) = driver.await {
@@ -239,16 +238,38 @@ impl Future for ZeroRttAccepted {
 struct ConnectionDriver {
     conn: ConnectionRef,
     span: Span,
+    io: DriverIo,
+}
+
+// A user can retain a closed stream indefinitely. Its connection state
+// must not pin the endpoint's UDP socket or the poller's socket clones.
+#[derive(Debug)]
+struct DriverIo {
+    socket: Arc<dyn AsyncUdpSocket>,
+    poller: Pin<Box<dyn UdpPoller>>,
+}
+
+impl DriverIo {
+    fn new(socket: Arc<dyn AsyncUdpSocket>) -> Self {
+        Self {
+            poller: socket.clone().create_io_poller(),
+            socket,
+        }
+    }
 }
 
 impl ConnectionDriver {
-    fn new(conn: ConnectionRef) -> Self {
+    fn new(conn: ConnectionRef, socket: Arc<dyn AsyncUdpSocket>) -> Self {
         let span = {
             let conn = &mut conn.state.lock("poll");
             debug_span!("drive", id = conn.handle.0)
         };
 
-        Self { conn, span }
+        Self {
+            conn,
+            span,
+            io: DriverIo::new(socket),
+        }
     }
 }
 
@@ -256,19 +277,20 @@ impl Future for ConnectionDriver {
     type Output = Result<(), io::Error>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let conn = &mut *self.conn.state.lock("poll");
-        let _guard = self.span.enter();
+        let driver = self.get_mut();
+        let conn = &mut *driver.conn.state.lock("poll");
+        let _guard = driver.span.enter();
 
-        if let Err(e) = conn.process_conn_events(&self.conn.shared, cx) {
-            conn.terminate(e, &self.conn.shared);
+        if let Err(e) = conn.process_conn_events(&driver.conn.shared, cx, &mut driver.io) {
+            conn.terminate(e, &driver.conn.shared);
             return Poll::Ready(Ok(()));
         }
-        let mut keep_going = conn.drive_transmit(cx)?;
+        let mut keep_going = conn.drive_transmit(cx, &mut driver.io)?;
         // If a timer expires, there might be more to transmit. When we transmit something, we
         // might need to reset a timer. Hence, we must loop until neither happens.
         keep_going |= conn.drive_timer(cx);
         conn.forward_endpoint_events();
-        conn.forward_app_events(&self.conn.shared);
+        conn.forward_app_events(&driver.conn.shared);
 
         if !conn.inner.is_drained() {
             if keep_going {
@@ -920,7 +942,6 @@ impl ConnectionRef {
         conn_events: mpsc::UnboundedReceiver<ConnectionEvent>,
         on_handshake_data: oneshot::Sender<()>,
         on_connected: oneshot::Sender<bool>,
-        socket: Arc<dyn AsyncUdpSocket>,
         runtime: Arc<dyn Runtime>,
     ) -> Self {
         Self(Arc::new(ConnectionInner {
@@ -939,8 +960,6 @@ impl ConnectionRef {
                 blocked_readers: FxHashMap::default(),
                 stopped: FxHashMap::default(),
                 error: None,
-                io_poller: socket.clone().create_io_poller(),
-                socket,
                 runtime,
                 send_buffer: Vec::new(),
                 buffered_transmit: None,
@@ -1022,8 +1041,6 @@ pub(crate) struct State {
     pub(crate) stopped: FxHashMap<StreamId, Arc<Notify>>,
     /// Always set to Some before the connection becomes drained
     pub(crate) error: Option<ConnectionError>,
-    socket: Arc<dyn AsyncUdpSocket>,
-    io_poller: Pin<Box<dyn UdpPoller>>,
     runtime: Arc<dyn Runtime>,
     send_buffer: Vec<u8>,
     /// We buffer a transmit when the underlying I/O would block
@@ -1031,11 +1048,11 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn drive_transmit(&mut self, cx: &mut Context) -> io::Result<bool> {
+    fn drive_transmit(&mut self, cx: &mut Context, io: &mut DriverIo) -> io::Result<bool> {
         let now = self.runtime.now();
         let mut transmits = 0;
 
-        let max_datagrams = self
+        let max_datagrams = io
             .socket
             .max_transmit_segments()
             .min(transmit_segments(self.inner.current_mtu()));
@@ -1063,14 +1080,14 @@ impl State {
                 }
             };
 
-            if self.io_poller.as_mut().poll_writable(cx)?.is_pending() {
+            if io.poller.as_mut().poll_writable(cx)?.is_pending() {
                 // Retry after a future wakeup
                 self.buffered_transmit = Some(t);
                 return Ok(false);
             }
 
             let len = t.size;
-            let retry = match self
+            let retry = match io
                 .socket
                 .try_send(&udp_transmit(&t, &self.send_buffer[..len]))
             {
@@ -1111,12 +1128,12 @@ impl State {
         &mut self,
         shared: &Shared,
         cx: &mut Context,
+        io: &mut DriverIo,
     ) -> Result<(), ConnectionError> {
         loop {
             match self.conn_events.poll_recv(cx) {
                 Poll::Ready(Some(ConnectionEvent::Rebind(socket))) => {
-                    self.socket = socket;
-                    self.io_poller = self.socket.clone().create_io_poller();
+                    *io = DriverIo::new(socket);
                     self.inner.local_address_changed();
                 }
                 Poll::Ready(Some(ConnectionEvent::Proto(event))) => {

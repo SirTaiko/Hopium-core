@@ -1689,3 +1689,36 @@ async fn fallback_reports_the_unmet_prerequisite() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closed_stream_handle_does_not_pin_server_udp_descriptors() -> io::Result<()> {
+    let f = Fixture::with_server(|cfg| {
+        let cfg = cfg
+            .with_udp_sockets(2)
+            .unwrap()
+            .with_parallel_intake(true)
+            .with_udp_receiver(std::sync::Arc::new(
+                hopium_hysteria2::UdpReceiver::new().unwrap(),
+            ));
+        Server::bind(([127, 0, 0, 1], 0).into(), cfg).unwrap()
+    });
+    let mode = f.server.udp_intake().clone();
+    assert_eq!(mode.readers(), 2);
+    let addr = f.server.local_addr()?;
+    let client = f.client().await;
+    let (a, b) = tokio::join!(client.open_tcp("127.0.0.1:8080"), async {
+        f.request().await.accept().await
+    });
+    let (a, b) = (a?, b?);
+    drop(f.server);
+    timeout(Duration::from_secs(2), async {
+        while mode.readers() > 0 || std::net::UdpSocket::bind(addr).is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    assert_eq!(mode.failure(), None);
+    drop((a, b));
+    Ok(())
+}

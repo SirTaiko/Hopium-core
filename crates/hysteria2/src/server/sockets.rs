@@ -2,7 +2,7 @@
 //!
 //! The kernel hashes the network tuple, which can change during migration.
 //! Feeding all queues to the same endpoint keeps connection IDs, handshakes
-//! and the peer limit global. No second application-level packet queue.
+//! and the peer limit global. The optional parallel intake has a fixed queue limit.
 use crate::socket_buffer::configure;
 use quinn::{
     AsyncUdpSocket, Runtime, UdpPoller,
@@ -86,6 +86,7 @@ pub(super) fn bind(
     count: usize,
     buffers: Buffers,
     runtime: &dyn Runtime,
+    readers: Option<&tokio::runtime::Handle>,
 ) -> io::Result<SocketRef> {
     let single = || {
         let socket = wrap(UdpSocket::bind(addr)?, runtime, buffers, 0)?;
@@ -101,7 +102,7 @@ pub(super) fn bind(
     if addr.port() != 0 {
         drop(UdpSocket::bind(addr)?);
     }
-    match group(addr, count, buffers, runtime) {
+    match group(addr, count, buffers, runtime, readers) {
         Ok(v) => Ok(v),
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => Err(e),
         Err(error) => {
@@ -116,6 +117,7 @@ fn group(
     count: usize,
     buffers: Buffers,
     runtime: &dyn Runtime,
+    readers: Option<&tokio::runtime::Handle>,
 ) -> io::Result<SocketRef> {
     let mut sockets = Vec::with_capacity(count);
     for queue in 0..count {
@@ -127,7 +129,18 @@ fn group(
         sockets.push(socket);
     }
     tracing::info!(requested = count, sockets = count, "Hysteria2 UDP listener");
+    let intake = readers
+        .filter(|r| {
+            r.metrics().num_workers() >= 4
+                && (2..=4).contains(&count)
+                && sockets
+                    .iter()
+                    .all(|s| (1..=64).contains(&s.max_receive_segments()))
+        })
+        .map(|r| Intake::new(&sockets, r));
+    tracing::info!(parallel_readers = intake.is_some(), "Hysteria2 UDP intake");
     Ok(Arc::new(Group {
+        intake,
         sockets,
         cursor: AtomicUsize::new(0),
         addr,
@@ -136,6 +149,7 @@ fn group(
 
 #[derive(Debug)]
 struct Group {
+    intake: Option<Intake>,
     sockets: Vec<SocketRef>,
     cursor: AtomicUsize,
     addr: SocketAddr,
@@ -155,7 +169,95 @@ impl UdpPoller for Writable {
     }
 }
 
+type Prepared = Vec<(RecvMeta, bytes::BytesMut)>;
+
+/// Only the UDP read and the existing buffer copy move to the main pool.
+/// The one Endpoint still examines every datagram and owns every CID.
+#[derive(Debug)]
+struct Intake {
+    batches: std::sync::Mutex<tokio::sync::mpsc::Receiver<io::Result<Prepared>>>,
+    workers: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Intake {
+    fn new(sockets: &[SocketRef], pool: &tokio::runtime::Handle) -> Self {
+        // A bounded queue, plus at most one pending batch per reader.
+        // Waiting for space pauses new reads on just this descriptor.
+        let (send, receive) = tokio::sync::mpsc::channel(2 * sockets.len());
+        let workers = sockets
+            .iter()
+            .map(|socket| {
+                let tx = send.clone();
+                let socket = socket.clone();
+                pool.spawn(async move {
+                    const N: usize = quinn::udp::BATCH_SIZE;
+                    // Server::bind_with_limits always uses EndpointConfig::default.
+                    let unit = quinn::EndpointConfig::default().get_max_udp_payload_size() as usize;
+                    let stride = unit * socket.max_receive_segments();
+                    let mut data = vec![0u8; N * stride];
+                    loop {
+                        let mut meta = [RecvMeta::default(); N];
+                        let result = {
+                            let mut parts = data.chunks_exact_mut(stride);
+                            let mut io: [IoSliceMut<'_>; N] =
+                                std::array::from_fn(|_| IoSliceMut::new(parts.next().unwrap()));
+                            std::future::poll_fn(|cx| socket.poll_recv(cx, &mut io, &mut meta))
+                                .await
+                        };
+                        let count = match result {
+                            Ok(0) => {
+                                tokio::task::yield_now().await;
+                                continue;
+                            }
+                            Ok(n) => n,
+                            Err(err) if err.kind() == io::ErrorKind::ConnectionReset => continue,
+                            Err(err) => {
+                                let _ = tx.send(Err(err)).await;
+                                break;
+                            }
+                        };
+                        let batch = meta
+                            .into_iter()
+                            .zip(data.chunks_exact(stride))
+                            .take(count)
+                            .map(|(m, bytes)| (m, bytes::BytesMut::from(&bytes[..m.len])))
+                            .collect();
+                        if tx.send(Ok(batch)).await.is_err() {
+                            break;
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self {
+            batches: std::sync::Mutex::new(receive),
+            workers,
+        }
+    }
+}
+
+impl Drop for Intake {
+    fn drop(&mut self) {
+        for worker in &self.workers {
+            worker.abort();
+        }
+    }
+}
+
 impl AsyncUdpSocket for Group {
+    fn poll_prepared(&self, cx: &mut Context<'_>) -> Option<Poll<io::Result<Prepared>>> {
+        let q = self.intake.as_ref()?;
+        let mut reader = q.batches.lock().unwrap();
+        Some(match reader.poll_recv(cx) {
+            Poll::Ready(Some(batch)) => Poll::Ready(batch),
+            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "UDP readers stopped",
+            ))),
+            Poll::Pending => Poll::Pending,
+        })
+    }
+
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
         Box::pin(Writable(
             self.sockets
@@ -289,12 +391,12 @@ mod tests {
         let runtime = quinn::default_runtime().unwrap();
         for loopback in ["127.0.0.1:0", "[::1]:0"] {
             let addr = loopback.parse().unwrap();
-            let socket = group(addr, 3, Buffers::default(), runtime.as_ref()).unwrap();
+            let socket = group(addr, 3, Buffers::default(), runtime.as_ref(), None).unwrap();
             let local = socket.local_addr().unwrap();
             assert_ne!(local.port(), 0);
             assert_eq!(local.ip(), addr.ip());
             assert_eq!(
-                bind(local, 2, Buffers::default(), runtime.as_ref())
+                bind(local, 2, Buffers::default(), runtime.as_ref(), None)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::AddrInUse

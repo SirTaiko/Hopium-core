@@ -796,10 +796,38 @@ impl RecvState {
             std::array::from_fn(|_| bufs.next().expect("BATCH_SIZE elements"))
         };
         loop {
-            match socket.poll_recv(cx, &mut iovs, &mut metas) {
+            #[cfg(target_os = "linux")]
+            let mut ready = None;
+            #[cfg(target_os = "linux")]
+            let result = match socket.poll_prepared(cx) {
+                Some(Poll::Ready(Ok(packets))) => {
+                    let count = packets.len();
+                    if count > BATCH_SIZE {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "oversized batch",
+                        ));
+                    }
+                    ready = Some(packets.into_iter());
+                    Poll::Ready(Ok(count))
+                }
+                Some(Poll::Ready(Err(e))) => Poll::Ready(Err(e)),
+                Some(Poll::Pending) => Poll::Pending,
+                None => socket.poll_recv(cx, &mut iovs, &mut metas),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let result = socket.poll_recv(cx, &mut iovs, &mut metas);
+            match result {
                 Poll::Ready(Ok(msgs)) => {
                     self.recv_limiter.record_work(msgs);
                     for (meta, buf) in metas.iter().zip(iovs.iter()).take(msgs) {
+                        #[cfg(target_os = "linux")]
+                        let (meta, mut data) = if let Some(iter) = ready.as_mut() {
+                            iter.next().expect("count checked above")
+                        } else {
+                            (*meta, BytesMut::from(&buf[..meta.len]))
+                        };
+                        #[cfg(not(target_os = "linux"))]
                         let mut data: BytesMut = buf[0..meta.len].into();
                         while !data.is_empty() {
                             let buf = data.split_to(meta.stride.min(data.len()));

@@ -66,6 +66,17 @@ pub trait AsyncUdpSocket: Send + Sync + Debug + 'static {
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>>;
 
+    /// Optional Linux path for bounded, independently read UDP queues.
+    /// Each buffer is equivalent to one unmodified UDP receive message.
+    /// A default socket keeps using the normal poll_recv implementation.
+    #[cfg(target_os = "linux")]
+    fn poll_prepared(
+        &self,
+        _cx: &mut Context<'_>,
+    ) -> Option<Poll<io::Result<Vec<(RecvMeta, bytes::BytesMut)>>>> {
+        None
+    }
+
     /// Look up the local IP address and port used by this socket
     fn local_addr(&self) -> io::Result<SocketAddr>;
 

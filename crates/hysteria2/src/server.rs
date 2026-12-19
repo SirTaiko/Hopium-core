@@ -241,9 +241,12 @@ impl Server {
         let endpoint = {
             let runtime = quinn::default_runtime()
                 .ok_or_else(|| io::Error::other("no async runtime found"))?;
-            // Only register the sockets and spawn the shared endpoint here.
-            // accept_with below still spawns each connection driver on the
-            // caller's runtime. No extra forwarding queue or CID routing.
+            // Read individual sockets on the caller's pool. The shared
+            // endpoint and all CID decisions stay on the dedicated runtime.
+            let pool = config
+                .udp_receiver
+                .as_ref()
+                .map(|_| tokio::runtime::Handle::current());
             let _context = config.udp_receiver.as_ref().map(|r| r.enter());
             tracing::info!(dedicated = _context.is_some(), "Hysteria2 UDP receiver");
             let socket = sockets::bind(
@@ -251,6 +254,7 @@ impl Server {
                 config.udp_sockets,
                 config.udp_buffers,
                 runtime.as_ref(),
+                pool.as_ref(),
             )?;
             Endpoint::new_with_abstract_socket(
                 Default::default(),

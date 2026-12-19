@@ -1509,3 +1509,85 @@ async fn check_peer_reload() -> io::Result<()> {
     engine.shutdown().await;
     Ok(())
 }
+
+// Check a live HY2 stream across a source port change. The loopback relay
+// forwards opaque datagrams only. The client and the listener stay open.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grouped_server_keeps_stream_across_udp_rebinding() -> io::Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    timeout(Duration::from_secs(12), async {
+        let fixture = Fixture::with_server(|cfg| {
+            Server::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                cfg.with_udp_sockets(4)
+                    .unwrap()
+                    .with_udp_receiver(Arc::new(hopium_hysteria2::UdpReceiver::new().unwrap())),
+            )
+            .unwrap()
+        });
+        let destination = fixture.server.local_addr()?;
+        let source = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        source.set_nonblocking(true)?;
+        let front = UdpSocket::bind("127.0.0.1:0").await?;
+        front.connect(source.local_addr()?).await?;
+        let front_addr = front.local_addr()?;
+        let first = UdpSocket::bind("127.0.0.1:0").await?;
+        let next = UdpSocket::bind("127.0.0.1:0").await?;
+        assert_ne!(first.local_addr()?.port(), next.local_addr()?.port());
+        first.connect(destination).await?;
+        next.connect(destination).await?;
+        let switched = Arc::new(AtomicBool::new(false));
+        let change = switched.clone();
+        let reply_seen = Arc::new(AtomicBool::new(false));
+        let received = reply_seen.clone();
+        let relay = tokio::spawn(async move {
+            let mut up = vec![0; 65536];
+            let mut old = vec![0; 65536];
+            let mut new = vec![0; 65536];
+            loop {
+                tokio::select! {
+                    Ok(n) = front.recv(&mut up) => {
+                        let socket = if change.load(Ordering::Acquire) {&next} else {&first};
+                        socket.send(&up[..n]).await.unwrap();
+                    }
+                    Ok(n) = first.recv(&mut old) => {
+                        front.send(&old[..n]).await.unwrap();
+                    }
+                    Ok(n) = next.recv(&mut new) => {
+                        received.store(true,Ordering::Release);
+                        front.send(&new[..n]).await.unwrap();
+                    }
+                }
+            }
+        });
+        let client = fixture
+            .client_config()
+            .connect_on(front_addr, source)
+            .await?;
+        let (local, remote) = tokio::join!(client.open_tcp("127.0.0.1:8080"), async {
+            fixture.request().await.accept().await
+        });
+        let (mut local, mut remote) = (local?, remote?);
+        for round in 0..6u8 {
+            if round == 2 {
+                switched.store(true, Ordering::Release);
+            }
+            let bytes = vec![round; 65536];
+            let mut copy = vec![0; bytes.len()];
+            tokio::try_join!(local.write_all(&bytes), remote.read_exact(&mut copy))?;
+            assert!(bytes == copy);
+            copy.fill(255);
+            tokio::try_join!(remote.write_all(&bytes), local.read_exact(&mut copy))?;
+            assert!(bytes == copy);
+        }
+        assert!(reply_seen.load(Ordering::Acquire));
+        assert!(!client.is_closed());
+        relay.abort();
+        Ok::<(), io::Error>(())
+    })
+    .await?
+}

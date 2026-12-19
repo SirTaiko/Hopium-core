@@ -213,3 +213,181 @@ async fn idle_and_backpressured_readers_release_all_references_on_drop() {
         assert_eq!(monitor.failure(), None);
     }
 }
+
+#[tokio::test]
+async fn one_lost_reader_terminates_the_quinn_endpoint() {
+    let pair = Pair::new();
+    let abort = pair.group.intake.as_ref().unwrap().workers[1].clone();
+    let runtime = quinn::default_runtime().unwrap();
+    let endpoint = quinn::Endpoint::new_with_abstract_socket(
+        Default::default(),
+        None,
+        Arc::new(pair.group),
+        runtime,
+    )
+    .unwrap();
+    tokio::task::yield_now().await;
+    abort.abort();
+    assert!(
+        timeout(Duration::from_secs(1), endpoint.accept())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(pair.mode.failure(), Some(io::ErrorKind::BrokenPipe));
+    drop(endpoint);
+    pair.mode.tasks.close();
+    timeout(Duration::from_secs(1), pair.mode.tasks.wait())
+        .await
+        .unwrap();
+    assert_eq!(pair.mode.readers(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_dual_stack_readers_preserve_addresses_ecn_and_datagram_boundaries() -> io::Result<()>
+{
+    let runtime = quinn::default_runtime().unwrap();
+    let pool = tokio::runtime::Handle::current();
+    for host in ["127.0.0.1:0", "[::1]:0"] {
+        let local: SocketAddr = host.parse().unwrap();
+        let (socket, mode) = group(
+            local,
+            4,
+            Buffers::default(),
+            runtime.as_ref(),
+            Some(&pool),
+            true,
+        )?;
+        assert_eq!((mode.sockets(), mode.readers()), (4, 4));
+        let peer = UdpSocket::bind(local)?;
+        let raw = socket2::SockRef::from(&peer);
+        if local.is_ipv4() {
+            raw.set_tos_v4(0x02)?;
+        } else {
+            raw.set_tclass_v6(0x02)?;
+        }
+        let expected = [vec![1; 73], vec![2; 73], vec![3; 21]];
+        for bytes in &expected {
+            peer.send_to(bytes, socket.local_addr()?)?;
+        }
+        let mut got = Vec::new();
+        while got.len() < expected.len() {
+            let batch = timeout(
+                Duration::from_secs(1),
+                poll_fn(|cx| socket.poll_prepared(cx).unwrap()),
+            )
+            .await??;
+            for (meta, data) in batch {
+                assert_eq!(meta.addr, peer.local_addr()?);
+                assert_eq!(meta.dst_ip, Some(local.ip()));
+                assert_eq!(meta.ecn, Some(quinn::udp::EcnCodepoint::Ect0));
+                assert_eq!(meta.len, data.len());
+                got.extend(data.chunks(meta.stride).map(<[u8]>::to_vec));
+            }
+        }
+        assert_eq!(got, expected);
+        let addr = socket.local_addr()?;
+        drop(socket);
+        mode.tasks.close();
+        timeout(Duration::from_secs(1), mode.tasks.wait()).await?;
+        assert_eq!(mode.readers(), 0);
+        drop(UdpSocket::bind(addr)?);
+    }
+    Ok(())
+}
+
+// The kernel does not promise that rebinding the source changes the
+// SO_REUSEPORT hash. Force a switch between two real receive descriptors
+// by addressing them individually behind a single opaque UDP relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_quic_stream_crosses_two_selected_receive_descriptors() {
+    timeout(Duration::from_secs(5), async {
+        let runtime = quinn::default_runtime().unwrap();
+        let pool = tokio::runtime::Handle::current();
+        let local: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let sockets: Vec<_> = (0..2)
+            .map(|id| {
+                wrap(
+                    UdpSocket::bind(local).unwrap(),
+                    runtime.as_ref(),
+                    Buffers::default(),
+                    id,
+                )
+                .unwrap()
+            })
+            .collect();
+        let ports = [
+            sockets[0].local_addr().unwrap(),
+            sockets[1].local_addr().unwrap(),
+        ];
+        assert_ne!(ports[0], ports[1]);
+        let mode = UdpIntake::select(&sockets, Some(&pool), true);
+        let group = Group {
+            intake: Some(Intake::new(&sockets, &pool, &mode)),
+            sockets,
+            cursor: AtomicUsize::new(0),
+            addr: ports[0],
+        };
+        assert_eq!(mode.readers(), 2);
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let cert = rustls::pki_types::CertificateDer::from(cert.cert);
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.clone()).unwrap();
+        let cfg = quinn::ServerConfig::with_single_cert(vec![cert], key.into()).unwrap();
+        let server = quinn::Endpoint::new_with_abstract_socket(
+            Default::default(),
+            Some(cfg),
+            Arc::new(group),
+            runtime,
+        )
+        .unwrap();
+        let mut client = quinn::Endpoint::client(local).unwrap();
+        client.set_default_client_config(
+            quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap(),
+        );
+        let source = client.local_addr().unwrap();
+        let relay = tokio::net::UdpSocket::bind(local).await.unwrap();
+        let front = relay.local_addr().unwrap();
+        let select = Arc::new(AtomicUsize::new(0));
+        let route = select.clone();
+        let forwarding = tokio::spawn(async move {
+            let mut packet = vec![0; 65536];
+            loop {
+                let (size, from) = relay.recv_from(&mut packet).await.unwrap();
+                let dst = if from == source {
+                    ports[route.load(Ordering::Acquire)]
+                } else {
+                    assert!(ports.contains(&from));
+                    source
+                };
+                relay.send_to(&packet[..size], dst).await.unwrap();
+            }
+        });
+        let (a, b) = tokio::join!(client.connect(front, "localhost").unwrap(), async {
+            server.accept().await.unwrap().await
+        });
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let (mut send, mut reply) = a.open_bi().await.unwrap();
+        send.write_all(&[0]).await.unwrap();
+        let (mut back, mut receive) = b.accept_bi().await.unwrap();
+        receive.read_exact(&mut [0]).await.unwrap();
+        for i in [0, 1, 0, 1] {
+            select.store(i, Ordering::Release);
+            let bytes = vec![i as u8; 32768];
+            let mut data = vec![0; bytes.len()];
+            send.write_all(&bytes).await.unwrap();
+            receive.read_exact(&mut data).await.unwrap();
+            assert_eq!(data, bytes);
+            back.write_all(&data).await.unwrap();
+            data.fill(99);
+            reply.read_exact(&mut data).await.unwrap();
+            assert_eq!(data, bytes);
+        }
+        assert_eq!(server.stats().accepted_handshakes, 1);
+        assert!(a.close_reason().is_none() && b.close_reason().is_none());
+        forwarding.abort();
+    })
+    .await
+    .unwrap();
+}

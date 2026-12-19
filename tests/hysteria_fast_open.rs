@@ -1321,11 +1321,23 @@ async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Resu
 #[tokio::test]
 async fn one_receive_thread_serves_independent_listeners_and_stops_after_the_last() -> io::Result<()>
 {
+    check_shared_receiver(false).await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_one_parallel_group_leaves_the_other_running() -> io::Result<()> {
+    check_shared_receiver(true).await
+}
+
+#[cfg(target_os = "linux")]
+async fn check_shared_receiver(parallel: bool) -> io::Result<()> {
     use std::sync::Arc;
     let receiver = Arc::new(hopium_hysteria2::UdpReceiver::new()?);
     let weak = Arc::downgrade(&receiver);
     let bind = |config: ServerConfig| {
         let config = config
+            .with_parallel_intake(parallel)
             .with_udp_sockets(4)
             .unwrap()
             .with_udp_receiver(receiver.clone());
@@ -1363,10 +1375,20 @@ async fn one_receive_thread_serves_independent_listeners_and_stops_after_the_las
     }
     timeout(Duration::from_secs(8), async {
         tokio::try_join!(exchange(&a), exchange(&b))?;
-        drop(a);
+        let mode = a.server.udp_intake().clone();
+        assert_eq!(mode.readers(), if parallel { 4 } else { 0 });
+        a.server.shutdown().await;
+        assert_eq!(mode.readers(), 0);
+        assert_eq!(mode.failure(), None);
+        drop(std::net::UdpSocket::bind(addrs[0])?);
         assert!(weak.upgrade().is_some());
+        assert_eq!(
+            b.server.udp_intake().readers(),
+            if parallel { 4 } else { 0 }
+        );
         exchange(&b).await?;
-        drop(b);
+        b.server.shutdown().await;
+        drop(std::net::UdpSocket::bind(addrs[1])?);
         while weak.upgrade().is_some()
             || addrs
                 .iter()

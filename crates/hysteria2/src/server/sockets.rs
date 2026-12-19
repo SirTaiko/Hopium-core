@@ -89,6 +89,8 @@ pub struct UdpIntake {
     dedicated: bool,
     fallback: Option<&'static str>,
     active: Arc<AtomicUsize>,
+    pub(super) tasks: tokio_util::task::TaskTracker,
+    failure: Arc<std::sync::OnceLock<io::ErrorKind>>,
 }
 
 impl UdpIntake {
@@ -121,7 +123,14 @@ impl UdpIntake {
             requested,
             fallback,
             active: Arc::default(),
+            tasks: tokio_util::task::TaskTracker::new(),
+            failure: Arc::default(),
         }
+    }
+
+    /// First reader error. Normal cancellation during shutdown leaves this empty.
+    pub fn failure(&self) -> Option<io::ErrorKind> {
+        self.failure.get().copied()
     }
 
     pub fn sockets(&self) -> usize {
@@ -243,94 +252,139 @@ impl UdpPoller for Writable {
 
 type Prepared = Vec<(RecvMeta, bytes::BytesMut)>;
 
-/// Only the UDP read and the existing buffer copy move to the main pool.
-/// The one Endpoint still examines every datagram and owns every CID.
+/// Only the UDP read and copy move to the main pool. Reader completion
+/// must wake the endpoint independently of space in the batch channel.
 #[derive(Debug)]
 struct Intake {
-    batches: std::sync::Mutex<tokio::sync::mpsc::Receiver<io::Result<Prepared>>>,
-    workers: Vec<tokio::task::JoinHandle<()>>,
+    queue: std::sync::Mutex<Queue>,
+    #[cfg(test)]
+    workers: Vec<tokio::task::AbortHandle>,
+}
+
+#[derive(Debug)]
+struct Queue {
+    batches: tokio::sync::mpsc::Receiver<Prepared>,
+    jobs: tokio::task::JoinSet<io::Result<()>>,
+    failure: Arc<std::sync::OnceLock<io::ErrorKind>>,
 }
 
 impl Intake {
     fn new(sockets: &[SocketRef], pool: &tokio::runtime::Handle, mode: &UdpIntake) -> Self {
-        // A bounded queue, plus at most one pending batch per reader.
-        // Waiting for space pauses new reads on just this descriptor.
-        let (send, receive) = tokio::sync::mpsc::channel(2 * sockets.len());
-        let workers = sockets
-            .iter()
-            .map(|socket| {
-                let tx = send.clone();
-                let socket = socket.clone();
-                let reader = Reader(mode.active.clone());
-                reader.0.fetch_add(1, Ordering::Relaxed);
-                pool.spawn(async move {
-                    let _reader = reader;
-                    const N: usize = quinn::udp::BATCH_SIZE;
-                    // Server::bind_with_limits always uses EndpointConfig::default.
-                    let unit = quinn::EndpointConfig::default().get_max_udp_payload_size() as usize;
-                    let stride = unit * socket.max_receive_segments();
-                    let mut data = vec![0u8; N * stride];
-                    loop {
-                        let mut meta = [RecvMeta::default(); N];
-                        let result = {
-                            let mut parts = data.chunks_exact_mut(stride);
-                            let mut io: [IoSliceMut<'_>; N] =
-                                std::array::from_fn(|_| IoSliceMut::new(parts.next().unwrap()));
-                            std::future::poll_fn(|cx| socket.poll_recv(cx, &mut io, &mut meta))
-                                .await
-                        };
-                        let count = match result {
-                            Ok(0) => {
-                                tokio::task::yield_now().await;
-                                continue;
-                            }
-                            Ok(n) => n,
-                            Err(err) if err.kind() == io::ErrorKind::ConnectionReset => continue,
-                            Err(err) => {
-                                let _ = tx.send(Err(err)).await;
-                                break;
-                            }
-                        };
-                        let batch = meta
-                            .into_iter()
-                            .zip(data.chunks_exact(stride))
-                            .take(count)
-                            .map(|(m, bytes)| (m, bytes::BytesMut::from(&bytes[..m.len])))
-                            .collect();
-                        if tx.send(Ok(batch)).await.is_err() {
-                            break;
-                        }
-                    }
-                })
-            })
-            .collect();
+        // One shared channel, plus at most one waiting batch per descriptor.
+        let (send, batches) = tokio::sync::mpsc::channel(2 * sockets.len());
+        let mut jobs = tokio::task::JoinSet::new();
+        #[cfg(test)]
+        let mut workers = Vec::new();
+        for socket in sockets {
+            // Own the guard before spawning so cancelling an unpolled task counts too.
+            let reader = Reader(mode.active.clone());
+            reader.0.fetch_add(1, Ordering::Relaxed);
+            let task = read_batches(socket.clone(), send.clone(), reader);
+            let _handle = jobs.spawn_on(mode.tasks.track_future(task), pool);
+            #[cfg(test)]
+            workers.push(_handle);
+        }
         Self {
-            batches: std::sync::Mutex::new(receive),
+            queue: std::sync::Mutex::new(Queue {
+                batches,
+                jobs,
+                failure: mode.failure.clone(),
+            }),
+            #[cfg(test)]
             workers,
+        }
+    }
+
+    fn poll(&self, cx: &mut Context<'_>) -> Poll<io::Result<Prepared>> {
+        let mut queue = self.queue.lock().unwrap();
+        if let Some(&kind) = queue.failure.get() {
+            return Poll::Ready(Err(kind.into()));
+        }
+        // JoinSet registers the owner's waker even when a sibling is
+        // parked in poll_recv or send. Dropping the set aborts all jobs
+        // without polling them again during intentional shutdown.
+        if let Poll::Ready(result) = queue.jobs.poll_join_next(cx) {
+            let error = match result {
+                Some(Ok(Err(e))) => e,
+                Some(Err(e)) if e.is_panic() => io::Error::other("UDP reader panicked"),
+                _ => io::Error::new(io::ErrorKind::BrokenPipe, "UDP reader stopped"),
+            };
+            let _ = queue.failure.set(error.kind());
+            queue.jobs.abort_all();
+            queue.batches.close();
+            return Poll::Ready(Err(error));
+        }
+        match queue.batches.poll_recv(cx) {
+            Poll::Ready(Some(batch)) => Poll::Ready(Ok(batch)),
+            // A sender may be dropped just before JoinSet publishes its
+            // result. Preserve the actual error, including unwind.
+            Poll::Ready(None) | Poll::Pending => Poll::Pending,
         }
     }
 }
 
-impl Drop for Intake {
-    fn drop(&mut self) {
-        for worker in &self.workers {
-            worker.abort();
+async fn read_batches(
+    socket: SocketRef,
+    tx: tokio::sync::mpsc::Sender<Prepared>,
+    _reader: Reader,
+) -> io::Result<()> {
+    const N: usize = quinn::udp::BATCH_SIZE;
+    // Server::bind_with_limits always uses EndpointConfig::default.
+    let unit = quinn::EndpointConfig::default().get_max_udp_payload_size() as usize;
+    let stride = unit * socket.max_receive_segments();
+    let mut data = vec![0u8; N * stride];
+    loop {
+        let mut meta = [RecvMeta::default(); N];
+        let result = {
+            let mut parts = data.chunks_exact_mut(stride);
+            let mut io: [IoSliceMut<'_>; N] =
+                std::array::from_fn(|_| IoSliceMut::new(parts.next().unwrap()));
+            std::future::poll_fn(|cx| socket.poll_recv(cx, &mut io, &mut meta)).await
+        };
+        let count = match result {
+            Ok(0) => {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            Ok(n) => n,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::Interrupted
+                        | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        if count > N
+            || meta[..count]
+                .iter()
+                .any(|m| m.len > stride || (m.len > 0 && m.stride == 0))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid UDP batch",
+            ));
+        }
+        let batch = meta
+            .into_iter()
+            .zip(data.chunks_exact(stride))
+            .take(count)
+            .map(|(m, bytes)| (m, bytes::BytesMut::from(&bytes[..m.len])))
+            .collect();
+        if tx.send(batch).await.is_err() {
+            return Ok(());
         }
     }
 }
 
 impl AsyncUdpSocket for Group {
     fn poll_prepared(&self, cx: &mut Context<'_>) -> Option<Poll<io::Result<Prepared>>> {
-        let q = self.intake.as_ref()?;
-        let mut reader = q.batches.lock().unwrap();
-        Some(match reader.poll_recv(cx) {
-            Poll::Ready(Some(batch)) => Poll::Ready(batch),
-            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "UDP readers stopped",
-            ))),
-            Poll::Pending => Poll::Pending,
-        })
+        self.intake.as_ref().map(|q| q.poll(cx))
     }
 
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
@@ -525,3 +579,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod intake_tests;

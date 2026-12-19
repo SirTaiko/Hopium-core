@@ -217,6 +217,8 @@ fn admission_engine(cfg: Config) -> Engine {
     Engine {
         #[cfg(feature = "hysteria2-inbound")]
         peer_limits,
+        #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+        intake: HashMap::new(),
         shared,
         listeners: vec![],
         tun_names: vec![],

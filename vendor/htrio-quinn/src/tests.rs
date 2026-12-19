@@ -1270,3 +1270,72 @@ async fn prepared_batch_rejects_mismatched_metadata_and_excess_messages() {
             .is_none());
     }
 }
+
+#[cfg(target_os = "linux")]
+fn fail_receive(endpoint: &Endpoint) {
+    // An invalid prepared batch takes the same terminal path as a lost reader.
+    let meta = udp::RecvMeta {
+        len: 1,
+        stride: 0,
+        ..Default::default()
+    };
+    endpoint
+        .rebind_abstract(Arc::new(PreparedSocket(std::sync::Mutex::new(Some(vec![
+            (meta, bytes::BytesMut::from(&[0u8][..])),
+        ])))))
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn lost_driver_wakes_existing_idle_waiters() {
+    let endpoints = EndpointFactory::new();
+    let server = endpoints.endpoint();
+    let client = endpoints.endpoint();
+    let (_local, _remote) = join!(
+        client
+            .connect(server.local_addr().unwrap(), "localhost")
+            .unwrap(),
+        async { server.accept().await.unwrap().await }
+    );
+    let (_local, _remote) = (_local.unwrap(), _remote.unwrap());
+    let mut idle = pin!(server.wait_idle());
+    std::future::poll_fn(|cx| {
+        assert!(idle.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    fail_receive(&server);
+    assert!(timeout(Duration::from_secs(1), server.accept())
+        .await
+        .unwrap()
+        .is_none());
+    timeout(Duration::from_secs(1), idle)
+        .await
+        .expect("wait_idle missed terminal driver failure");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn lost_driver_rejects_an_already_dequeued_initial() {
+    let endpoints = EndpointFactory::new();
+    let server = endpoints.endpoint();
+    let client = endpoints.endpoint();
+    let _local = client
+        .connect(server.local_addr().unwrap(), "localhost")
+        .unwrap();
+    let incoming = timeout(Duration::from_secs(1), server.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    fail_receive(&server);
+    assert!(timeout(Duration::from_secs(1), server.accept())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        incoming.accept(),
+        Err(crate::ConnectionError::LocallyClosed)
+    ));
+    assert_eq!(server.stats().accepted_handshakes, 0);
+}

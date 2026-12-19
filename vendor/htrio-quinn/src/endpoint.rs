@@ -421,6 +421,7 @@ impl Drop for EndpointDriver {
         // Drop all outgoing channels, signaling the termination of the endpoint to the associated
         // connections.
         endpoint.recv_state.connections.senders.clear();
+        self.0.shared.idle.notify_waiters();
     }
 }
 
@@ -439,6 +440,13 @@ impl EndpointInner {
         let timing =
             tracing::enabled!(target:"quinn::setup",tracing::Level::DEBUG).then(Instant::now);
         let mut state = self.state.lock().unwrap();
+        // A task can hold a dequeued Initial past terminal receive failure.
+        // Never install a sender that no endpoint driver can drain.
+        if state.driver_lost {
+            state.stats.ignored_handshakes += 1;
+            state.inner.ignore(incoming);
+            return Err(ConnectionError::LocallyClosed);
+        }
         let acquired = timing.map(|_| Instant::now());
         let mut response_buffer = Vec::new();
         let now = state.runtime.now();

@@ -9,7 +9,7 @@ use subtle::ConstantTimeEq;
 #[cfg(target_os = "linux")]
 mod sockets;
 #[cfg(target_os = "linux")]
-pub use sockets::UdpReceiver;
+pub use sockets::{UdpIntake, UdpReceiver};
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::{JoinHandle, JoinSet},
@@ -28,6 +28,8 @@ pub struct ServerConfig {
     crypto: quinn::ServerConfig,
     #[cfg(target_os = "linux")]
     udp_sockets: usize,
+    #[cfg(target_os = "linux")]
+    parallel_intake: bool,
     #[cfg(target_os = "linux")]
     udp_buffers: sockets::Buffers,
     #[cfg(target_os = "linux")]
@@ -68,6 +70,8 @@ impl ServerConfig {
             crypto,
             #[cfg(target_os = "linux")]
             udp_sockets: 1,
+            #[cfg(target_os = "linux")]
+            parallel_intake: false,
             #[cfg(target_os = "linux")]
             udp_buffers: Default::default(),
             #[cfg(target_os = "linux")]
@@ -125,6 +129,14 @@ impl ServerConfig {
     #[cfg(target_os = "linux")]
     pub fn with_udp_receiver(mut self, receiver: Arc<UdpReceiver>) -> Self {
         self.udp_receiver = Some(receiver);
+        self
+    }
+
+    /// Opt into independent reads on a 2–4 socket group. This never changes
+    /// the thread, socket or peer settings. Inspect [`Server::udp_intake`] after bind.
+    #[cfg(target_os = "linux")]
+    pub fn with_parallel_intake(mut self, enabled: bool) -> Self {
+        self.parallel_intake = enabled;
         self
     }
 
@@ -200,6 +212,8 @@ pub struct ServerLimits {
 
 pub struct Server {
     endpoint: Endpoint,
+    #[cfg(target_os = "linux")]
+    intake: UdpIntake,
     requests: Mutex<mpsc::Receiver<Request>>,
     driver: JoinHandle<()>,
 }
@@ -238,7 +252,7 @@ impl Server {
         #[cfg(not(target_os = "linux"))]
         let endpoint = Endpoint::server(config.crypto.clone(), addr)?;
         #[cfg(target_os = "linux")]
-        let endpoint = {
+        let (endpoint, intake) = {
             let runtime = quinn::default_runtime()
                 .ok_or_else(|| io::Error::other("no async runtime found"))?;
             // Read individual sockets on the caller's pool. The shared
@@ -249,19 +263,26 @@ impl Server {
                 .map(|_| tokio::runtime::Handle::current());
             let _context = config.udp_receiver.as_ref().map(|r| r.enter());
             tracing::info!(dedicated = _context.is_some(), "Hysteria2 UDP receiver");
-            let socket = sockets::bind(
+            let (socket, intake) = sockets::bind(
                 addr,
                 config.udp_sockets,
                 config.udp_buffers,
                 runtime.as_ref(),
                 pool.as_ref(),
+                config.parallel_intake,
             )?;
-            Endpoint::new_with_abstract_socket(
+            tracing::info!(
+                requested = intake.requested(), sockets = intake.sockets(),
+                parallel_readers = intake.readers(), fallback = ?intake.fallback(),
+                "Hysteria2 UDP intake"
+            );
+            let endpoint = Endpoint::new_with_abstract_socket(
                 Default::default(),
                 Some(config.crypto.clone()),
                 socket,
                 runtime,
-            )?
+            )?;
+            (endpoint, intake)
         };
         let (sender, receiver) = mpsc::channel(64);
         let incoming = endpoint.clone();
@@ -296,9 +317,17 @@ impl Server {
         });
         Ok(Self {
             endpoint,
+            #[cfg(target_os = "linux")]
+            intake,
             requests: Mutex::new(receiver),
             driver,
         })
+    }
+
+    /// Actual UDP intake selected at bind. The monitor does not own any socket.
+    #[cfg(target_os = "linux")]
+    pub fn udp_intake(&self) -> &UdpIntake {
+        &self.intake
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {

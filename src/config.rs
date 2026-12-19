@@ -163,6 +163,36 @@ impl Config {
         ConfigBuilder::default()
     }
 
+    /// Opt a validated Hysteria2 listener into parallel UDP reads on Linux.
+    /// The tag is the effective inbound tag (its decimal index if omitted).
+    /// This does not change the socket count, receiver thread or peer limit.
+    /// Changing this setting requires a restart. See [`crate::options::Hysteria2ListenerOptions`].
+    pub fn with_hysteria2_parallel_intake(
+        self,
+        tag: &str,
+        enabled: bool,
+    ) -> Result<Self, ConfigError> {
+        #[cfg(not(all(feature = "hysteria2-inbound", target_os = "linux")))]
+        {
+            let _ = (tag, enabled);
+            Err(error(
+                "$/inbounds",
+                "parallel UDP intake requires a Linux Hysteria2 listener",
+            ))
+        }
+        #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+        {
+            let mut cfg = self;
+            let inbound = cfg
+                .inbounds
+                .iter_mut()
+                .find(|i| i.tag == tag && i.kind == InboundKind::Hysteria2)
+                .ok_or_else(|| error("$/inbounds", "unknown Hysteria2 listener"))?;
+            inbound.parallel_intake = enabled;
+            Ok(cfg)
+        }
+    }
+
     pub(crate) fn prepare(input: ConfigBuilder, base: &Path) -> Result<Self, ConfigError> {
         check_count("$/inbounds", input.inbounds.len(), 128)?;
         check_count("$/outbounds", input.outbounds.len(), 1024)?;

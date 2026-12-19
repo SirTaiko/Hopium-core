@@ -1382,10 +1382,16 @@ async fn one_receive_thread_serves_independent_listeners_and_stops_after_the_las
 
 #[tokio::test]
 async fn quic_peer_limit_reloads_independent_listeners() -> io::Result<()> {
-    timeout(Duration::from_secs(10), Box::pin(check_peer_reload())).await?
+    timeout(Duration::from_secs(10), Box::pin(check_peer_reload(false))).await?
 }
 
-async fn check_peer_reload() -> io::Result<()> {
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_intake_keeps_established_peers_across_admission_updates() -> io::Result<()> {
+    timeout(Duration::from_secs(10), Box::pin(check_peer_reload(true))).await?
+}
+
+async fn check_peer_reload(parallel: bool) -> io::Result<()> {
     use hopium_core::{Apply, Control};
     async fn eventually(c: &ClientConfig) -> io::Result<Client> {
         timeout(Duration::from_secs(2), async {
@@ -1403,6 +1409,7 @@ async fn check_peer_reload() -> io::Result<()> {
     let mut server = listener(&cert, &key, &password);
     if cfg!(target_os = "linux") {
         server.options.udp_sockets = Some(2);
+        server.options.udp_receive_thread = Some(true);
     }
     let build = |profile, first, second, window| {
         let mut a = server.clone();
@@ -1410,16 +1417,31 @@ async fn check_peer_reload() -> io::Result<()> {
         a.options.quic_peer_limit = first;
         b.options.quic_peer_limit = Some(second);
         b.options.transport.quic_stream_receive_window = window;
-        Config::builder()
+        let cfg = Config::builder()
             .optimisation(profile)
             .inbound("first", Inbound::Hysteria2(a))
             .inbound("middle", Inbound::socks(([127, 0, 0, 1], 0)))
             .inbound("second", Inbound::Hysteria2(b))
             .outbound("local", Outbound::direct())
             .build()
-            .unwrap()
+            .unwrap();
+        if parallel {
+            cfg.with_hysteria2_parallel_intake("first", true)
+                .unwrap()
+                .with_hysteria2_parallel_intake("second", true)
+                .unwrap()
+        } else {
+            cfg
+        }
     };
     let engine = Engine::start(build(Optimisation::Client, Some(1), 2, None)).await?;
+    #[cfg(target_os = "linux")]
+    for tag in ["first", "second"] {
+        assert_eq!(
+            engine.hysteria2_intake(tag).unwrap().readers(),
+            if parallel { 2 } else { 0 }
+        );
+    }
     let original = engine.listeners().to_vec();
     let client = |i: usize, auth: String| {
         ClientConfig::new(
@@ -1525,10 +1547,16 @@ async fn grouped_server_keeps_stream_across_udp_rebinding() -> io::Result<()> {
                 "127.0.0.1:0".parse().unwrap(),
                 cfg.with_udp_sockets(4)
                     .unwrap()
+                    .with_parallel_intake(true)
                     .with_udp_receiver(Arc::new(hopium_hysteria2::UdpReceiver::new().unwrap())),
             )
             .unwrap()
         });
+        let mode = fixture.server.udp_intake();
+        assert_eq!(
+            (mode.sockets(), mode.readers(), mode.fallback()),
+            (4, 4, None)
+        );
         let destination = fixture.server.local_addr()?;
         let source = std::net::UdpSocket::bind("127.0.0.1:0")?;
         source.set_nonblocking(true)?;
@@ -1590,4 +1618,74 @@ async fn grouped_server_keeps_stream_across_udp_rebinding() -> io::Result<()> {
         Ok::<(), io::Error>(())
     })
     .await?
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn intake_is_explicit_independent_and_requires_restart() -> io::Result<()> {
+    use hopium_core::Apply;
+    let (cert, key, password) = credentials();
+    let mut entry = listener(&cert, &key, &password);
+    entry.options.udp_sockets = Some(4);
+    entry.options.udp_receive_thread = Some(true);
+    let base = Config::builder()
+        .optimisation(Optimisation::Server)
+        .inbound("hy", Inbound::Hysteria2(entry))
+        .inbound("tcp", Inbound::socks(([127, 0, 0, 1], 0)))
+        .build()
+        .unwrap();
+    for tag in ["tcp", "absent"] {
+        assert!(
+            base.clone()
+                .with_hysteria2_parallel_intake(tag, true)
+                .is_err()
+        );
+    }
+    let parallel = base
+        .clone()
+        .with_hysteria2_parallel_intake("hy", true)
+        .unwrap();
+    for (current, next, count) in [(base.clone(), parallel.clone(), 0), (parallel, base, 4)] {
+        let engine = Engine::start(current).await?;
+        let mode = engine.hysteria2_intake("hy").unwrap();
+        assert!(mode.dedicated());
+        assert_eq!(
+            (mode.sockets(), mode.readers(), mode.fallback()),
+            (4, count, None)
+        );
+        assert_eq!(engine.apply(next).await?, Apply::RestartRequired);
+        assert_eq!(engine.status().revision, 1);
+        assert_eq!(mode.readers(), count);
+        engine.shutdown().await;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn fallback_reports_the_unmet_prerequisite() -> io::Result<()> {
+    use std::sync::Arc;
+    let rx = Arc::new(hopium_hysteria2::UdpReceiver::new()?);
+    for (count, dedicated, reason) in [
+        (1, true, "sockets"),
+        (5, true, "sockets"),
+        (2, false, "dedicated"),
+        (2, true, "workers"),
+    ] {
+        let f = Fixture::with_server(|cfg| {
+            let mut cfg = cfg
+                .with_udp_sockets(count)
+                .unwrap()
+                .with_parallel_intake(true);
+            if dedicated {
+                cfg = cfg.with_udp_receiver(rx.clone());
+            }
+            Server::bind(([127, 0, 0, 1], 0).into(), cfg).unwrap()
+        });
+        let mode = f.server.udp_intake();
+        assert!(mode.requested() && mode.fallback().unwrap().contains(reason));
+        assert_eq!((mode.sockets(), mode.readers()), (count, 0));
+        assert!(!f.client().await.is_closed());
+    }
+    Ok(())
 }

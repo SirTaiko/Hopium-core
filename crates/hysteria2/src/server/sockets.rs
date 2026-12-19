@@ -81,17 +81,91 @@ fn wrap(
     runtime.wrap_udp_socket(s)
 }
 
+/// A live, socket-independent view of one Linux listener.
+#[derive(Clone, Debug)]
+pub struct UdpIntake {
+    sockets: usize,
+    requested: bool,
+    dedicated: bool,
+    fallback: Option<&'static str>,
+    active: Arc<AtomicUsize>,
+}
+
+impl UdpIntake {
+    fn select(
+        sockets: &[SocketRef],
+        pool: Option<&tokio::runtime::Handle>,
+        requested: bool,
+    ) -> Self {
+        let fallback = if !requested {
+            None
+        } else if !(2..=4).contains(&sockets.len()) {
+            Some("requires two to four sockets")
+        } else if let Some(pool) = pool {
+            if pool.metrics().num_workers() < 4 {
+                Some("requires four runtime workers")
+            } else if sockets
+                .iter()
+                .any(|s| !(1..=64).contains(&s.max_receive_segments()))
+            {
+                Some("unsupported GRO segment count")
+            } else {
+                None
+            }
+        } else {
+            Some("requires a dedicated UDP receiver")
+        };
+        Self {
+            sockets: sockets.len(),
+            dedicated: pool.is_some(),
+            requested,
+            fallback,
+            active: Arc::default(),
+        }
+    }
+
+    pub fn sockets(&self) -> usize {
+        self.sockets
+    }
+    pub fn dedicated(&self) -> bool {
+        self.dedicated
+    }
+    pub fn requested(&self) -> bool {
+        self.requested
+    }
+    pub fn fallback(&self) -> Option<&'static str> {
+        self.fallback
+    }
+    /// Number of live reader tasks, including tasks scheduled but not yet polled.
+    pub fn readers(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+}
+
+struct Reader(Arc<AtomicUsize>);
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 pub(super) fn bind(
     addr: SocketAddr,
     count: usize,
     buffers: Buffers,
     runtime: &dyn Runtime,
     readers: Option<&tokio::runtime::Handle>,
-) -> io::Result<SocketRef> {
+    requested: bool,
+) -> io::Result<(SocketRef, UdpIntake)> {
     let single = || {
         let socket = wrap(UdpSocket::bind(addr)?, runtime, buffers, 0)?;
         tracing::info!(requested = count, sockets = 1, "Hysteria2 UDP listener");
-        Ok(socket)
+        let mut mode = UdpIntake::select(std::slice::from_ref(&socket), readers, requested);
+        if requested && count > 1 {
+            mode.fallback = Some("SO_REUSEPORT group unavailable");
+        }
+        Ok((socket, mode))
     };
     if count <= 1 {
         return single();
@@ -102,7 +176,7 @@ pub(super) fn bind(
     if addr.port() != 0 {
         drop(UdpSocket::bind(addr)?);
     }
-    match group(addr, count, buffers, runtime, readers) {
+    match group(addr, count, buffers, runtime, readers, requested) {
         Ok(v) => Ok(v),
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => Err(e),
         Err(error) => {
@@ -118,7 +192,8 @@ fn group(
     buffers: Buffers,
     runtime: &dyn Runtime,
     readers: Option<&tokio::runtime::Handle>,
-) -> io::Result<SocketRef> {
+    requested: bool,
+) -> io::Result<(SocketRef, UdpIntake)> {
     let mut sockets = Vec::with_capacity(count);
     for queue in 0..count {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
@@ -129,22 +204,19 @@ fn group(
         sockets.push(socket);
     }
     tracing::info!(requested = count, sockets = count, "Hysteria2 UDP listener");
+    let mode = UdpIntake::select(&sockets, readers, requested);
     let intake = readers
-        .filter(|r| {
-            r.metrics().num_workers() >= 4
-                && (2..=4).contains(&count)
-                && sockets
-                    .iter()
-                    .all(|s| (1..=64).contains(&s.max_receive_segments()))
-        })
-        .map(|r| Intake::new(&sockets, r));
-    tracing::info!(parallel_readers = intake.is_some(), "Hysteria2 UDP intake");
-    Ok(Arc::new(Group {
-        intake,
-        sockets,
-        cursor: AtomicUsize::new(0),
-        addr,
-    }))
+        .filter(|_| requested && mode.fallback.is_none())
+        .map(|r| Intake::new(&sockets, r, &mode));
+    Ok((
+        Arc::new(Group {
+            intake,
+            sockets,
+            cursor: AtomicUsize::new(0),
+            addr,
+        }),
+        mode,
+    ))
 }
 
 #[derive(Debug)]
@@ -180,7 +252,7 @@ struct Intake {
 }
 
 impl Intake {
-    fn new(sockets: &[SocketRef], pool: &tokio::runtime::Handle) -> Self {
+    fn new(sockets: &[SocketRef], pool: &tokio::runtime::Handle, mode: &UdpIntake) -> Self {
         // A bounded queue, plus at most one pending batch per reader.
         // Waiting for space pauses new reads on just this descriptor.
         let (send, receive) = tokio::sync::mpsc::channel(2 * sockets.len());
@@ -189,7 +261,10 @@ impl Intake {
             .map(|socket| {
                 let tx = send.clone();
                 let socket = socket.clone();
+                let reader = Reader(mode.active.clone());
+                reader.0.fetch_add(1, Ordering::Relaxed);
                 pool.spawn(async move {
+                    let _reader = reader;
                     const N: usize = quinn::udp::BATCH_SIZE;
                     // Server::bind_with_limits always uses EndpointConfig::default.
                     let unit = quinn::EndpointConfig::default().get_max_udp_payload_size() as usize;
@@ -391,12 +466,13 @@ mod tests {
         let runtime = quinn::default_runtime().unwrap();
         for loopback in ["127.0.0.1:0", "[::1]:0"] {
             let addr = loopback.parse().unwrap();
-            let socket = group(addr, 3, Buffers::default(), runtime.as_ref(), None).unwrap();
+            let (socket, _) =
+                group(addr, 3, Buffers::default(), runtime.as_ref(), None, false).unwrap();
             let local = socket.local_addr().unwrap();
             assert_ne!(local.port(), 0);
             assert_eq!(local.ip(), addr.ip());
             assert_eq!(
-                bind(local, 2, Buffers::default(), runtime.as_ref(), None)
+                bind(local, 2, Buffers::default(), runtime.as_ref(), None, false)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::AddrInUse

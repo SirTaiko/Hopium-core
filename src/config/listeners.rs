@@ -46,6 +46,8 @@ pub(crate) struct Inbound {
     pub vless_reality: Option<Arc<hopium_reality_server::Server>>,
     #[cfg(feature = "hysteria2-inbound")]
     pub quic_peer_limit: Option<u16>,
+    #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+    pub parallel_intake: bool,
     #[cfg(feature = "hysteria2-inbound")]
     hysteria: Option<Arc<HysteriaBinding>>,
 }
@@ -223,6 +225,8 @@ impl Inbound {
             vless_reality,
             #[cfg(feature = "hysteria2-inbound")]
             quic_peer_limit,
+            #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+            parallel_intake: false,
             #[cfg(feature = "hysteria2-inbound")]
             hysteria,
         })

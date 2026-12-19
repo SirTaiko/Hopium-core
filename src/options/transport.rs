@@ -163,6 +163,8 @@ pub struct Hysteria2ListenerOptions {
     pub quic_peer_limit: Option<u16>,
     /// Number of Linux UDP sockets sharing the listener, from 1 through 16.
     pub udp_sockets: Option<usize>,
+    /// Separate UDP dispatch from connection work. To opt in to parallel
+    /// reads as well, use [`crate::Config::with_hysteria2_parallel_intake`].
     pub udp_receive_thread: Option<bool>,
     pub udp_send_buffer_size: Option<usize>,
 }

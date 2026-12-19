@@ -1157,6 +1157,8 @@ pub struct Engine {
     listeners: Vec<(String, SocketAddr)>,
     #[cfg(feature = "hysteria2-inbound")]
     peer_limits: watch::Sender<PeerLimits>,
+    #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+    intake: HashMap<String, hy::UdpIntake>,
     tun_names: Vec<(String, String)>,
     #[cfg(feature = "tun")]
     tuns: HashMap<String, std::sync::Weak<crate::tun::Control>>,
@@ -1268,6 +1270,8 @@ impl Engine {
         } else {
             None
         };
+        #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+        let mut intake = HashMap::new();
         let mut bound = vec![];
         #[cfg(feature = "tun")]
         let mut tuns = vec![];
@@ -1309,7 +1313,9 @@ impl Engine {
                     let server = {
                         let (count, dedicated) = socket_plan(entry)
                             .ok_or_else(|| invalid("missing Hysteria2 binding"))?;
-                        let server = server.with_udp_sockets(count)?;
+                        let server = server
+                            .with_udp_sockets(count)?
+                            .with_parallel_intake(entry.parallel_intake);
                         match &udp_receiver {
                             Some(rx) if dedicated => server.with_udp_receiver(rx.clone()),
                             _ => server,
@@ -1320,6 +1326,8 @@ impl Engine {
                         current.borrow().at(index)
                     })?;
                     let addr = s.local_addr()?;
+                    #[cfg(target_os = "linux")]
+                    intake.insert(entry.tag.clone(), s.udp_intake().clone());
                     (Listener::Hy(s), addr)
                 }
                 _ => {
@@ -1391,6 +1399,8 @@ impl Engine {
             listeners,
             #[cfg(feature = "hysteria2-inbound")]
             peer_limits,
+            #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+            intake,
             tun_names,
             #[cfg(feature = "tun")]
             tuns: tun_controls,
@@ -1422,6 +1432,12 @@ impl Engine {
                 std::net::IpAddr::V6(_) => None,
             })
             .collect())
+    }
+
+    /// Actual Linux receive mode and live reader count for a bound HY2 listener.
+    #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+    pub fn hysteria2_intake(&self, tag: &str) -> Option<&hy::UdpIntake> {
+        self.intake.get(tag)
     }
 
     pub fn tun_interfaces(&self) -> &[(String, String)] {

@@ -10,11 +10,10 @@
 | BBR | Измерение доставки, окно, pacing и три профиля | Адаптированные модули apernet/hysteria сохраняют MIT, для алгоритмов QUICHE включено BSD-уведомление. [Исходники, commit и изменения](../crates/hysteria2/src/bbr/NOTICE.md) |
 | [htrio-quinn 0.11.19](../vendor/htrio-quinn/UPSTREAM.md) | Передача Hysteria2 в Linux и Windows | Локальная копия с изменением предела сегментации UDP. Сохранены [MIT](../vendor/htrio-quinn/LICENSE-MIT) и [Apache-2.0](../vendor/htrio-quinn/LICENSE-APACHE). |
 | htrio (H3 и Quinn) | HTTP/3, QUIC datagrams, управление скоростью | MIT или MIT OR Apache-2.0 в зависимости от пакета. Собственные обработчики Hysteria2 используют API этих crates. [Версии, commit и состав](hysteria2.md) |
-| Tonic и Prost | Локальный API отдельного CLI | MIT и Apache-2.0. Rust-обработчики и минимальные типы сообщений написаны в репозитории. GPL-схема sing-box и сгенерированный из неё код отсутствуют. |
 | Встроенный стек Rust, tun-rs | Обработка IP и TCP, Linux TUN, Windows Wintun API | Реализация TCP в этом репозитории поставляется под MIT OR Apache-2.0. Для tun-rs применяется Apache-2.0. Windows требует отдельного системного драйвера/DLL. Репозиторий не включает DLL. [Условия поставщика Wintun](https://www.wintun.net/) |
 | libloading | Получение функций из уже загруженной Wintun DLL на Windows | Версия 0.9.1, ISC. Используется только при включённой возможности `tun`. [Перечень зависимостей](dependencies.tsv) |
 | Hickory Proto, rusqlite | DNS wire, SQLite-сопоставления FakeIP | MIT OR Apache-2.0 и MIT. Cargo feature bundled включает SQLite. |
-| Tokio, hyper, serde, jsonschema, tracing | Runtime, HTTP, JSON, диагностика | Конкретные лицензии и версии перечислены в таблице зависимостей. |
+| Tokio, hyper, serde, tracing | Runtime, HTTP, ответы системных утилит Linux, диагностика | Конкретные лицензии и версии перечислены в таблице зависимостей. |
 | AWS-LC, ring, SQLite, системные библиотеки | Нативный код внутри процесса | Cargo-пакеты могут включать исходники с отдельными условиями. Их LICENSE, NOTICE и сведения о вложенных компонентах сопровождают соответствующие зависимости. |
 
 [Таблица зависимостей](dependencies.tsv) содержит метаданные всех пакетов графа Cargo.lock, включая dev-зависимости и другие target platforms. Её поля — имя, версия, выражение лицензии из пакета, upstream и адрес закреплённого исходника. Контрольные суммы архивов crates.io и Git commits находятся в [Cargo.lock](../Cargo.lock). Для конкретной сборки состав уточняется командами:

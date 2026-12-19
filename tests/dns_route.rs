@@ -3,8 +3,8 @@ use hickory_proto::{
     op::{Message, MessageType, Query},
     rr::{Name, RData, Record, RecordType, rdata::A},
 };
+use hopium_core::options::*;
 use hopium_core::{Config, Engine};
-use serde_json::json;
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
@@ -48,22 +48,42 @@ impl Drop for DbFile {
 async fn persistent_dns_tcp_and_udp_use_the_new_urltest_route_and_cache() -> io::Result<()> {
     let web = TcpListener::bind("127.0.0.1:0").await?;
     let upstream = TcpListener::bind("127.0.0.1:0").await?;
-    let proxy_config = json!({
-        "inbounds":[{"type":"socks"}],
-        "route":{"rules":[{"port":web.local_addr()?.port(),"action":"reject"}]}
-    });
-    let proxy = Engine::start(Config::parse(&proxy_config.to_string()).unwrap()).await?;
-    let cfg = json!({
-        "inbounds":[{"type":"socks"}],
-        "outbounds":[
-            {"type":"urltest","tag":"auto","outbounds":["via","direct"],"url":format!("http://{}/",web.local_addr()?)},
-            {"type":"socks","tag":"via","server":"127.0.0.1","server_port":proxy.listeners()[0].1.port(),"network":"tcp"},
-            {"type":"direct","tag":"direct"}
-        ],
-        "dns":{"servers":[{"type":"tcp","server":"127.0.0.1","server_port":upstream.local_addr()?.port(),"detour":"auto"}]},
-        "route":{"rules":[{"port":53,"action":"hijack-dns"}]}
-    });
-    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    let at_port = |port| Traffic {
+        ports: vec![port],
+        ..Default::default()
+    };
+    let proxy_config = Config::builder()
+        .inbound("local", Inbound::socks(([127, 0, 0, 1], 0)))
+        .routing(Routing {
+            rules: vec![Rule::new(at_port(web.local_addr()?.port()), Action::Reject)],
+            ..Default::default()
+        });
+    let proxy = Engine::start(proxy_config.build().unwrap()).await?;
+    let cfg = Config::builder()
+        .inbound("local", Inbound::socks(([127, 0, 0, 1], 0)))
+        .outbound(
+            "auto",
+            Outbound::UrlTest(UrlTest {
+                members: vec!["via".into(), "direct".into()],
+                url: format!("http://{}/", web.local_addr()?),
+                ..Default::default()
+            }),
+        )
+        .outbound("via", Outbound::socks(proxy.listeners()[0].1))
+        .outbound("direct", Outbound::direct())
+        .dns(Dns::default().server(
+            "upstream",
+            DnsServer::Tcp(DnsEndpoint {
+                endpoint: upstream.local_addr()?.into(),
+                detour: Some("auto".into()),
+                resolver: None,
+            }),
+        ))
+        .routing(Routing {
+            rules: vec![Rule::new(at_port(53), Action::HijackDns)],
+            ..Default::default()
+        });
+    let engine = Engine::start(cfg.build().unwrap()).await?;
     let replies = tokio::spawn(async move {
         for last in 1..=2 {
             let (mut client, _) = upstream.accept().await?;
@@ -155,41 +175,163 @@ async fn persistent_dns_tcp_and_udp_use_the_new_urltest_route_and_cache() -> io:
 
 #[tokio::test]
 async fn fakeip_reverse_and_named_resolve_feed_the_cidr_route() {
-    timeout(Duration::from_secs(8),async{
-        let origin=TcpListener::bind("127.0.0.1:0").await.unwrap();let port=origin.local_addr().unwrap().port();
-        let echo=tokio::spawn(async move{
-            for _ in 0..2 {let (mut s,_)=origin.accept().await.unwrap();let mut b=[0;7];s.read_exact(&mut b).await.unwrap();assert_eq!(&b,b"payload");s.write_all(b"echo").await.unwrap();}
-        });
-        let dns=UdpSocket::bind("127.0.0.1:0").await.unwrap();let dns_port=dns.local_addr().unwrap().port();
-        let nameserver=tokio::spawn(async move {
+    timeout(Duration::from_secs(8), async {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = origin.local_addr().unwrap().port();
+        let echo = tokio::spawn(async move {
             for _ in 0..2 {
-                let mut packet=[0;512];let(n,client)=dns.recv_from(&mut packet).await.unwrap();let mut reply=Message::from_vec(&packet[..n]).unwrap();let q=reply.query().unwrap().clone();
-                assert_eq!(q.name(),&Name::from_ascii("allowed.example.invalid.").unwrap());assert_eq!(q.query_type(),RecordType::A);
-                reply.set_message_type(MessageType::Response).add_answer(Record::from_rdata(q.name().clone(),0,RData::A(A(Ipv4Addr::LOCALHOST))));
-                dns.send_to(&reply.to_vec().unwrap(),client).await.unwrap();
+                let (mut s, _) = origin.accept().await.unwrap();
+                let mut b = [0; 7];
+                s.read_exact(&mut b).await.unwrap();
+                assert_eq!(&b, b"payload");
+                s.write_all(b"echo").await.unwrap();
             }
         });
-        let cache=std::env::temp_dir().join(format!("hopium-test-route-{:016x}.db",getrandom::u64().unwrap()));
-        let mut path=cache.as_os_str().to_owned();path.push(".hopium-fakeip.sqlite3");let _cleanup=DbFile(path.into());
-        let conf=json!({"inbounds":[{"type":"socks","tag":"app","listen":"127.0.0.1","listen_port":0}],
-            "outbounds":[{"type":"direct","tag":"allowed"},{"type":"block","tag":"denied"}],
-            "experimental":{"cache_file":{"enabled":true,"store_fakeip":true,"path":cache}},
-            "dns":{"strategy":"prefer_ipv6","servers":[{"type":"udp","tag":"unused","server":"192.0.2.100","detour":"denied"},{"type":"udp","tag":"internal","server":"127.0.0.1","server_port":dns_port},{"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/29"}],"rules":[{"query_type":"A","server":"fake"}]},
-            "route":{"final":"denied","rules":[{"port":53,"action":"hijack-dns"},{"action":"resolve","domain":"allowed.example.invalid","server":"internal","strategy":"ipv4_only"},{"ip_cidr":"127.0.0.1/32","outbound":"allowed"}]}});
-        let mut fake=None;
-        for _ in 0..2{
-            let engine=Engine::start(Config::parse(&conf.to_string()).unwrap()).await.unwrap();let proxy=engine.listeners()[0].1;
-            if fake.is_none(){
-                let mut tcp=socks(proxy,"192.0.2.53".parse().unwrap(),53).await.unwrap();
-                let mut msg=Message::new();msg.set_id(73).add_query(Query::query(Name::from_ascii("allowed.example.invalid.").unwrap(),RecordType::A));let wire=msg.to_vec().unwrap();
-                tcp.write_u16(wire.len() as u16).await.unwrap();tcp.write_all(&wire).await.unwrap();let n=tcp.read_u16().await.unwrap();let mut reply=vec![0;usize::from(n)];tcp.read_exact(&mut reply).await.unwrap();
-                let parsed=Message::from_vec(&reply).unwrap();assert_eq!(parsed.id(),73);let RData::A(ip)=parsed.answers()[0].data() else{panic!("expected FakeIP")};assert_eq!(ip.0,Ipv4Addr::new(198,18,0,2));fake=Some(ip.0);
+        let dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dns_port = dns.local_addr().unwrap().port();
+        let nameserver = tokio::spawn(async move {
+            for _ in 0..2 {
+                let mut packet = [0; 512];
+                let (n, client) = dns.recv_from(&mut packet).await.unwrap();
+                let mut reply = Message::from_vec(&packet[..n]).unwrap();
+                let q = reply.query().unwrap().clone();
+                assert_eq!(
+                    q.name(),
+                    &Name::from_ascii("allowed.example.invalid.").unwrap()
+                );
+                assert_eq!(q.query_type(), RecordType::A);
+                reply
+                    .set_message_type(MessageType::Response)
+                    .add_answer(Record::from_rdata(
+                        q.name().clone(),
+                        0,
+                        RData::A(A(Ipv4Addr::LOCALHOST)),
+                    ));
+                dns.send_to(&reply.to_vec().unwrap(), client).await.unwrap();
+            }
+        });
+        let cache = std::env::temp_dir().join(format!(
+            "hopium-test-route-{:016x}.db",
+            getrandom::u64().unwrap()
+        ));
+        let mut path = cache.as_os_str().to_owned();
+        path.push(".hopium-fakeip.sqlite3");
+        let _cleanup = DbFile(path.into());
+        let conf = Config::builder()
+            .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
+            .outbound("allowed", Outbound::direct())
+            .outbound("denied", Outbound::Block)
+            .cache(Cache {
+                path: cache.clone(),
+                store_fakeip: true,
+            })
+            .dns(
+                Dns {
+                    strategy: Strategy::PreferIpv6,
+                    rules: vec![DnsRule::new(
+                        DnsMatch {
+                            query_types: vec![RecordType::A],
+                            ..Default::default()
+                        },
+                        DnsAction::Route("fake".into()),
+                    )],
+                    ..Default::default()
+                }
+                .server(
+                    "unused",
+                    DnsServer::Udp(DnsEndpoint {
+                        endpoint: Endpoint::new("192.0.2.100", 0),
+                        detour: Some("denied".into()),
+                        resolver: None,
+                    }),
+                )
+                .server(
+                    "internal",
+                    DnsServer::Udp(DnsEndpoint::new(Endpoint::new("127.0.0.1", dns_port))),
+                )
+                .server(
+                    "fake",
+                    DnsServer::FakeIp {
+                        range: "198.18.0.0/29".parse().unwrap(),
+                        migration: Default::default(),
+                    },
+                ),
+            )
+            .routing(Routing {
+                default: "denied".into(),
+                rules: vec![
+                    Rule::new(
+                        Traffic {
+                            ports: vec![53],
+                            ..Default::default()
+                        },
+                        Action::HijackDns,
+                    ),
+                    Rule::new(
+                        Traffic {
+                            domains: vec!["allowed.example.invalid".into()],
+                            ..Default::default()
+                        },
+                        Action::Resolve {
+                            server: Some("internal".into()),
+                            strategy: Strategy::Ipv4Only,
+                        },
+                    ),
+                    Rule::new(
+                        Traffic {
+                            prefixes: vec!["127.0.0.1/32".parse().unwrap()],
+                            ..Default::default()
+                        },
+                        Action::Route("allowed".into()),
+                    ),
+                ],
+                ..Default::default()
+            });
+        let mut fake = None;
+        for _ in 0..2 {
+            let engine = Engine::start(conf.clone().build().unwrap()).await.unwrap();
+            let proxy = engine.listeners()[0].1;
+            if fake.is_none() {
+                let mut tcp = socks(proxy, "192.0.2.53".parse().unwrap(), 53)
+                    .await
+                    .unwrap();
+                let mut msg = Message::new();
+                msg.set_id(73).add_query(Query::query(
+                    Name::from_ascii("allowed.example.invalid.").unwrap(),
+                    RecordType::A,
+                ));
+                let wire = msg.to_vec().unwrap();
+                tcp.write_u16(wire.len() as u16).await.unwrap();
+                tcp.write_all(&wire).await.unwrap();
+                let n = tcp.read_u16().await.unwrap();
+                let mut reply = vec![0; usize::from(n)];
+                tcp.read_exact(&mut reply).await.unwrap();
+                let parsed = Message::from_vec(&reply).unwrap();
+                assert_eq!(parsed.id(), 73);
+                let RData::A(ip) = parsed.answers()[0].data() else {
+                    panic!("expected FakeIP")
+                };
+                assert_eq!(ip.0, Ipv4Addr::new(198, 18, 0, 2));
+                fake = Some(ip.0);
             }
             // An unissued address from the pool cannot take a direct route.
-            assert!(socks(proxy,Ipv4Addr::new(198,18,0,6),port).await.is_err());
-            let mut connection=socks(proxy,fake.unwrap(),port).await.unwrap();connection.write_all(b"payload").await.unwrap();let mut data=[0;4];connection.read_exact(&mut data).await.unwrap();assert_eq!(&data,b"echo");drop(connection);
+            assert!(
+                socks(proxy, Ipv4Addr::new(198, 18, 0, 6), port)
+                    .await
+                    .is_err()
+            );
+            let mut connection = socks(proxy, fake.unwrap(), port).await.unwrap();
+            connection.write_all(b"payload").await.unwrap();
+            let mut data = [0; 4];
+            connection.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"echo");
+            drop(connection);
             engine.shutdown().await;
         }
-        echo.await.unwrap();nameserver.await.unwrap();assert!(!cache.exists());
-    }).await.unwrap();
+        echo.await.unwrap();
+        nameserver.await.unwrap();
+        assert!(!cache.exists());
+    })
+    .await
+    .unwrap();
 }

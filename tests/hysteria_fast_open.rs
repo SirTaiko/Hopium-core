@@ -1,14 +1,33 @@
 #![cfg(feature = "hysteria2-inbound")]
 
+use hopium_core::options::*;
 use hopium_core::{Config, Engine};
 use hopium_hysteria2::{Client, ClientConfig, Request, Server, ServerConfig, TcpRequest};
-use serde_json::json;
 use std::{io, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpStream, UdpSocket},
     time::timeout,
 };
+
+fn listener(cert: &str, key: &rcgen::KeyPair, password: &str) -> Hysteria2Server {
+    Hysteria2Server {
+        listen: ([127, 0, 0, 1], 0).into(),
+        passwords: vec![password.into()],
+        certificate: Pem::Inline(cert.into()),
+        key: Pem::Inline(key.serialize_pem()),
+        options: Default::default(),
+    }
+}
+
+fn outbound(addr: std::net::SocketAddr, cert: &str, password: &str) -> Hysteria2Client {
+    let mut client = Hysteria2Client::new(addr, password);
+    client.tls = ClientTls {
+        server_name: "localhost".into(),
+        certificate: Some(Pem::Inline(cert.into())),
+    };
+    client
+}
 
 struct Fixture {
     server: Server,
@@ -68,18 +87,24 @@ impl Fixture {
     }
 
     async fn proxy(&self, protocol: &str, fast: bool) -> Engine {
-        let mut config = json!({
-            "inbounds":[{"type":protocol,"listen":"127.0.0.1","listen_port":0}],
-            "outbounds":[{"type":"hysteria2","tag":"hy","server":"127.0.0.1",
-                "server_port":self.server.local_addr().unwrap().port(),"password":self.password,
-                "tls":{"enabled":true,"server_name":"localhost","certificate":self.cert}}]
-        });
-        if fast {
-            config["outbounds"][0]["fast_open"] = json!(true);
-        }
-        Engine::start(Config::parse(&config.to_string()).unwrap())
-            .await
-            .unwrap()
+        let local = ([127, 0, 0, 1], 0);
+        let proxy = match protocol {
+            "socks" => Inbound::socks(local),
+            "http" => Inbound::http(local),
+            _ => panic!("unexpected test protocol"),
+        };
+        let mut client = outbound(
+            self.server.local_addr().unwrap(),
+            &self.cert,
+            &self.password,
+        );
+        client.fast_open = fast;
+        let config = Config::builder()
+            .inbound("local", proxy)
+            .outbound("hy", Outbound::Hysteria2(client))
+            .build()
+            .unwrap();
+        Engine::start(config).await.unwrap()
     }
 }
 
@@ -88,18 +113,12 @@ async fn one_server_listener_accepts_the_last_user_at_capacity() -> io::Result<(
     let (cert, key, prefix) = credentials();
     let mut passwords: Vec<_> = (0..1024).map(|i| format!("{prefix}-{i}")).collect();
     let inbound = |passwords: &[String]| {
-        let users: Vec<_> = passwords.iter().map(|p| json!({"password":p})).collect();
-        Config::parse(
-            &json!({
-                "optimisation":"server",
-                "inbounds":[{
-                    "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
-                    "users":users,
-                    "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()}
-                }]
-            })
-            .to_string(),
-        )
+        let mut server = listener(&cert, &key, &prefix);
+        server.passwords = passwords.to_vec();
+        Config::builder()
+            .optimisation(Optimisation::Server)
+            .inbound("hy", Inbound::Hysteria2(server))
+            .build()
     };
     let engine = Engine::start(inbound(&passwords).unwrap()).await?;
     let port = engine.listeners()[0].1.port();
@@ -125,23 +144,21 @@ async fn one_server_listener_accepts_the_last_user_at_capacity() -> io::Result<(
 #[tokio::test]
 async fn cloned_configs_start_independent_hysteria_clients_and_listeners() -> io::Result<()> {
     let (cert, key, password) = credentials();
-    let parse = |value: serde_json::Value| Config::parse(&value.to_string()).unwrap();
-    let servers = parse(json!({"inbounds":[{
-        "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
-        "users":[{"password":password}],
-        "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()}
-    }]}));
+    let servers = Config::builder()
+        .inbound("hy", Inbound::Hysteria2(listener(&cert, &key, &password)))
+        .build()
+        .unwrap();
     timeout(Duration::from_secs(10), async {
         let (one, two) = tokio::try_join!(Engine::start(servers.clone()), Engine::start(servers))?;
         assert_ne!(one.listeners()[0].1, two.listeners()[0].1);
-        let outbound = |engine: &Engine, tag: &str| {
-            json!({
-                "type":"hysteria2", "tag":tag, "server":"127.0.0.1",
-                "server_port":engine.listeners()[0].1.port(), "password":password,
-                "tls":{"enabled":true,"server_name":"localhost","certificate":cert}
-            })
+        let remote = |engine: &Engine| {
+            Outbound::Hysteria2(outbound(engine.listeners()[0].1, &cert, &password))
         };
-        let clients = parse(json!({"outbounds":[outbound(&one, "a"),outbound(&two, "b")]}));
+        let clients = Config::builder()
+            .outbound("a", remote(&one))
+            .outbound("b", remote(&two))
+            .build()
+            .unwrap();
         let (first, second) =
             tokio::try_join!(Engine::start(clients.clone()), Engine::start(clients))?;
         let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -383,19 +400,6 @@ async fn owned_write_keeps_the_unsent_tail_until_the_peer_reads() {
     .unwrap();
 }
 
-#[test]
-fn fast_open_is_a_boolean_hysteria_outbound_option_only() {
-    let mut cfg = json!({"outbounds":[{"type":"direct"}]});
-    assert!(Config::parse(&cfg.to_string()).is_ok());
-    cfg["outbounds"][0]["fast_open"] = json!(true);
-    assert!(Config::parse(&cfg.to_string()).is_err());
-    let mut hy = json!({"outbounds":[{"type":"hysteria2","server":"127.0.0.1",
-        "server_port":8443,"password":"test","tls":{"enabled":true,"server_name":"localhost"}}]});
-    assert!(Config::parse(&hy.to_string()).is_ok());
-    hy["outbounds"][0]["fast_open"] = json!("true");
-    assert!(Config::parse(&hy.to_string()).is_err());
-}
-
 #[tokio::test]
 async fn probe_never_sends_before_confirmation() {
     timeout(Duration::from_secs(10), async {
@@ -490,14 +494,11 @@ async fn parallel_streams_make_progress_across_half_close_and_backpressure() {
 async fn udp_replies_follow_the_source_across_ports_and_address_families() {
     timeout(Duration::from_secs(10), async {
         let (cert, key, password) = credentials();
-        let config = json!({
-            "inbounds":[{"type":"hysteria2","listen":"127.0.0.1","listen_port":0,
-                "users":[{"password":password}],
-                "tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()}}]
-        });
-        let server = Engine::start(Config::parse(&config.to_string()).unwrap())
-            .await
+        let config = Config::builder()
+            .inbound("hy", Inbound::Hysteria2(listener(&cert, &key, &password)))
+            .build()
             .unwrap();
+        let server = Engine::start(config).await.unwrap();
         let client = ClientConfig::new(
             "127.0.0.1".into(),
             server.listeners()[0].1.port(),
@@ -906,34 +907,45 @@ async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
 
     timeout(Duration::from_secs(30), async {
         for (profile, limit, bandwidth, requests, expected, wait_for_credit) in [
-            ("client", 8, 0, 66, 1, true),
-            ("server", 8, 0, 8, 1, false),
-            ("server", 8, 0, 66, 2, false),
-            ("server", 8, 32, 66, 1, true),
-            ("server", 1, 0, 66, 2, true),
+            (Optimisation::Client, 8, 0, 66, 1, true),
+            (Optimisation::Server, 8, 0, 8, 1, false),
+            (Optimisation::Server, 8, 0, 66, 2, false),
+            (Optimisation::Server, 8, 32, 66, 1, true),
+            (Optimisation::Server, 1, 0, 66, 2, true),
         ] {
             let count = Arc::new(AtomicUsize::new(0));
             let attempts = count.clone();
             let fixture = Fixture::with_server(|config| {
                 Server::bind_with_limits("127.0.0.1:0".parse().unwrap(), config, move || {
                     let extra = attempts.fetch_add(1, Ordering::Relaxed) != 0;
-                    ServerLimits { peers: limit, udp_burst: extra }
-                }).unwrap()
+                    ServerLimits {
+                        peers: limit,
+                        udp_burst: extra,
+                    }
+                })
+                .unwrap()
             });
-            let config = json!({
-                "optimisation":profile,
-                "inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":0}],
-                "outbounds":[{"type":"hysteria2","tag":"hy","server":"127.0.0.1",
-                    "server_port":fixture.server.local_addr().unwrap().port(),"password":fixture.password,
-                    "up_mbps":bandwidth,
-                    "tls":{"enabled":true,"server_name":"localhost","certificate":fixture.cert}}]
-            });
-            let engine = Engine::start(Config::parse(&config.to_string()).unwrap()).await.unwrap();
+            let mut client = outbound(
+                fixture.server.local_addr().unwrap(),
+                &fixture.cert,
+                &fixture.password,
+            );
+            client.transport.up_mbps = bandwidth;
+            let config = Config::builder()
+                .optimisation(profile)
+                .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
+                .outbound("hy", Outbound::Hysteria2(client))
+                .build()
+                .unwrap();
+            let engine = Engine::start(config).await.unwrap();
             let mut active = Vec::new();
             let mut waited = false;
             for index in 0..requests {
                 let mut socket = TcpStream::connect(engine.listeners()[0].1).await.unwrap();
-                socket.write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 144]).await.unwrap();
+                socket
+                    .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 144])
+                    .await
+                    .unwrap();
                 let request = if wait_for_credit && index >= 62 && !waited {
                     match timeout(Duration::from_millis(250), fixture.request()).await {
                         Ok(req) => req,
@@ -962,20 +974,30 @@ async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
                 active.push((socket, peer));
             }
             assert_eq!(waited, wait_for_credit);
-            check_primary_udp(&engine,&fixture).await;
+            check_primary_udp(&engine, &fixture).await;
             if waited {
-                assert!(timeout(Duration::from_millis(100),fixture.server.accept()).await.is_err());
+                assert!(
+                    timeout(Duration::from_millis(100), fixture.server.accept())
+                        .await
+                        .is_err()
+                );
             }
             // Even a four-worker runtime should not open spare connections
             // for ordinary concurrency when the peer still has credit.
-            assert_eq!(count.load(Ordering::Relaxed), expected, "{profile}/{limit}/{bandwidth}");
+            assert_eq!(
+                count.load(Ordering::Relaxed),
+                expected,
+                "{profile:?}/{limit}/{bandwidth}"
+            );
             for (index, (mut socket, mut peer)) in active.into_iter().enumerate() {
                 socket.write_u8(index as u8).await.unwrap();
                 assert_eq!(peer.read_u8().await.unwrap(), index as u8);
             }
             engine.shutdown().await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -1037,23 +1059,28 @@ fn receive_window_bounds_match_for_profiles_and_library_builders() -> io::Result
         (32 * 1024 * 1024, true),
         (32 * 1024 * 1024 + 1, false),
     ] {
-        let inbound = json!({"inbounds":[{
-            "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
-            "users":[{"password":password}],
-            "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()},
-            "quic_stream_receive_window":bytes
-        }]});
-        assert_eq!(Config::parse(&inbound.to_string()).is_ok(), valid);
-        for field in ["quic_receive_window", "quic_stream_receive_window"] {
-            let outbound = json!({"outbounds":[{
-                "type":"hysteria2", "server":"127.0.0.1", "server_port":443,
-                "password":password, "tls":{"enabled":true, "server_name":"localhost"},
-                (field):bytes
-            }]});
+        let mut inbound = listener(&cert, &key, &password);
+        inbound.options.transport.quic_stream_receive_window = Some(bytes);
+        assert_eq!(
+            Config::builder()
+                .inbound("hy", Inbound::Hysteria2(inbound))
+                .build()
+                .is_ok(),
+            valid
+        );
+        for connection in [true, false] {
+            let mut out = outbound(([127, 0, 0, 1], 443).into(), &cert, &password);
+            if connection {
+                out.quic_receive_window = Some(bytes)
+            } else {
+                out.transport.quic_stream_receive_window = Some(bytes)
+            }
             assert_eq!(
-                Config::parse(&outbound.to_string()).is_ok(),
-                valid,
-                "{field}"
+                Config::builder()
+                    .outbound("hy", Outbound::Hysteria2(out))
+                    .build()
+                    .is_ok(),
+                valid
             );
         }
         assert_eq!(
@@ -1075,8 +1102,6 @@ fn receive_window_bounds_match_for_profiles_and_library_builders() -> io::Result
             valid
         );
     }
-    let direct = json!({"outbounds":[{"type":"direct", "quic_stream_receive_window":262144}]});
-    assert!(Config::parse(&direct.to_string()).is_err());
     Ok(())
 }
 
@@ -1155,21 +1180,18 @@ async fn handshake_limits_unread_data_in_each_direction() -> io::Result<()> {
 
 #[test]
 fn receive_buffer_is_a_linux_only_hysteria_outbound_option() {
-    let mut profile = json!({"outbounds":[{
-        "type":"hysteria2", "server":"127.0.0.1", "server_port":443,
-        "password":"fixture", "tls":{"enabled":true, "server_name":"localhost"},
-        "udp_receive_buffer_size":1048576
-    }]});
-    assert_eq!(
-        Config::parse(&profile.to_string()).is_ok(),
-        cfg!(target_os = "linux")
-    );
+    let build = |size| {
+        let mut client = Hysteria2Client::new(Endpoint::new("127.0.0.1", 443), "fixture");
+        client.tls.server_name = "localhost".into();
+        client.transport.udp_receive_buffer_size = Some(size);
+        Config::builder()
+            .outbound("hy", Outbound::Hysteria2(client))
+            .build()
+    };
+    assert_eq!(build(1048576).is_ok(), cfg!(target_os = "linux"));
     for rejected in [0, 1_073_741_824] {
-        profile["outbounds"][0]["udp_receive_buffer_size"] = json!(rejected);
-        assert!(Config::parse(&profile.to_string()).is_err());
+        assert!(build(rejected).is_err());
     }
-    profile["outbounds"][0] = json!({"type":"direct", "udp_receive_buffer_size":65536});
-    assert!(Config::parse(&profile.to_string()).is_err());
 }
 
 #[cfg(target_os = "linux")]
@@ -1214,16 +1236,13 @@ async fn listener_stream_budget_is_bounded_and_only_changes_on_restart() -> io::
     use hopium_core::Apply;
     const MIB: usize = 1024 * 1024;
     let (cert, key, password) = credentials();
-    let make = |bytes, window| {
-        Config::parse(
-            &json!({"inbounds":[{
-                "type":"hysteria2", "listen":"127.0.0.1", "listen_port":0,
-                "users":[{"password":password}],
-                "tls":{"enabled":true, "certificate":cert, "key":key.serialize_pem()},
-                "stream_send_budget":bytes, "quic_stream_receive_window":window
-            }]})
-            .to_string(),
-        )
+    let make = |bytes, window: usize| {
+        let mut server = listener(&cert, &key, &password);
+        server.options.stream_send_budget = Some(bytes);
+        server.options.transport.quic_stream_receive_window = Some(window.try_into().unwrap());
+        Config::builder()
+            .inbound("hy", Inbound::Hysteria2(server))
+            .build()
     };
     for rejected in [0, 16 * MIB, 32 * MIB - 1, 256 * MIB + 1] {
         assert!(make(rejected, 8 * MIB).is_err());
@@ -1254,55 +1273,46 @@ async fn listener_stream_budget_is_bounded_and_only_changes_on_restart() -> io::
 async fn explicit_udp_listener_options_validate_and_need_a_restart() -> io::Result<()> {
     use hopium_core::Apply;
     let (cert, key, password) = credentials();
-    let mut raw = json!({"optimisation":"server", "inbounds":[{
-        "type":"hysteria2","listen":"127.0.0.1","listen_port":0,
-        "users":[{"password":password}],
-        "tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()},
-        "udp_sockets":2,"udp_receive_buffer_size":65536,"udp_send_buffer_size":131072,
-        "udp_receive_thread":true
-    }]});
-    let engine = Engine::start(Config::parse(&raw.to_string()).unwrap()).await?;
+    let mut server = listener(&cert, &key, &password);
+    server.options.udp_sockets = Some(2);
+    server.options.transport.udp_receive_buffer_size = Some(65536);
+    server.options.udp_send_buffer_size = Some(131072);
+    server.options.udp_receive_thread = Some(true);
+    let build = |server: &Hysteria2Server| {
+        Config::builder()
+            .optimisation(Optimisation::Server)
+            .inbound("hy", Inbound::Hysteria2(server.clone()))
+            .build()
+    };
+    let engine = Engine::start(build(&server).unwrap()).await?;
     assert_eq!(
-        engine
-            .apply(Config::parse(&raw.to_string()).unwrap())
-            .await?,
+        engine.apply(build(&server).unwrap()).await?,
         Apply::Applied(2)
     );
-    raw["inbounds"][0]["udp_sockets"] = json!(1);
+    server.options.udp_sockets = Some(1);
     assert_eq!(
-        engine
-            .apply(Config::parse(&raw.to_string()).unwrap())
-            .await?,
+        engine.apply(build(&server).unwrap()).await?,
         Apply::RestartRequired
     );
-    raw["inbounds"][0]["udp_sockets"] = json!(2);
-    raw["inbounds"][0]["udp_receive_buffer_size"] = json!(32768);
+    server.options.udp_sockets = Some(2);
+    server.options.transport.udp_receive_buffer_size = Some(32768);
     assert_eq!(
-        engine
-            .apply(Config::parse(&raw.to_string()).unwrap())
-            .await?,
+        engine.apply(build(&server).unwrap()).await?,
         Apply::RestartRequired
     );
-    raw["inbounds"][0]["udp_receive_buffer_size"] = json!(65536);
-    raw["inbounds"][0]["udp_receive_thread"] = json!(false);
+    server.options.transport.udp_receive_buffer_size = Some(65536);
+    server.options.udp_receive_thread = Some(false);
     assert_eq!(
-        engine
-            .apply(Config::parse(&raw.to_string()).unwrap())
-            .await?,
+        engine.apply(build(&server).unwrap()).await?,
         Apply::RestartRequired
     );
     assert_eq!(engine.status().revision, 2);
     engine.shutdown().await;
-    for (field, value) in [
-        ("udp_sockets", 0),
-        ("udp_sockets", 17),
-        ("udp_receive_buffer_size", 0),
-        ("udp_send_buffer_size", 1_073_741_824),
-        ("udp_receive_thread", 1),
-    ] {
-        let mut invalid = raw.clone();
-        invalid["inbounds"][0][field] = json!(value);
-        assert!(Config::parse(&invalid.to_string()).is_err());
+    for (count, rx, tx) in [(0, 1, 1), (17, 1, 1), (2, 0, 1), (2, 1, 1_073_741_824)] {
+        server.options.udp_sockets = Some(count);
+        server.options.transport.udp_receive_buffer_size = Some(rx);
+        server.options.udp_send_buffer_size = Some(tx);
+        assert!(build(&server).is_err());
     }
     Ok(())
 }
@@ -1390,19 +1400,26 @@ async fn check_peer_reload() -> io::Result<()> {
     }
 
     let (cert, key, password) = credentials();
-    let listener = |tag: &str, n: usize| {
-        let mut item = json!({"type":"hysteria2","listen":"127.0.0.1","listen_port":0,"tag":tag,
-                "users":[{"password":password}],"tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()},
-                "quic_peer_limit":n});
-        if cfg!(target_os = "linux") {
-            item["udp_sockets"] = json!(2);
-        }
-        item
+    let mut server = listener(&cert, &key, &password);
+    if cfg!(target_os = "linux") {
+        server.options.udp_sockets = Some(2);
+    }
+    let build = |profile, first, second, window| {
+        let mut a = server.clone();
+        let mut b = server.clone();
+        a.options.quic_peer_limit = first;
+        b.options.quic_peer_limit = Some(second);
+        b.options.transport.quic_stream_receive_window = window;
+        Config::builder()
+            .optimisation(profile)
+            .inbound("first", Inbound::Hysteria2(a))
+            .inbound("middle", Inbound::socks(([127, 0, 0, 1], 0)))
+            .inbound("second", Inbound::Hysteria2(b))
+            .outbound("local", Outbound::direct())
+            .build()
+            .unwrap()
     };
-    let mut doc = json!({"inbounds":[listener("first",1),{"type":"socks","tag":"middle","listen_port":0},listener("second",2)],
-            "outbounds":[{"type":"direct","tag":"local"}],"route":{"final":"local"}});
-    let parse = |v: &serde_json::Value| Config::parse(&v.to_string()).unwrap();
-    let engine = Engine::start(parse(&doc)).await?;
+    let engine = Engine::start(build(Optimisation::Client, Some(1), 2, None)).await?;
     let original = engine.listeners().to_vec();
     let client = |i: usize, auth: String| {
         ClientConfig::new(
@@ -1431,16 +1448,20 @@ async fn check_peer_reload() -> io::Result<()> {
     let (mut origin, _) = target.accept().await?;
     let _same_connection = first.open_tcp(&addr).await?;
     let _second_origin = target.accept().await?;
-    doc["inbounds"][0]["quic_peer_limit"] = json!(2);
     assert_eq!(
-        engine.apply_revision(parse(&doc), Some(1)).await?,
+        engine
+            .apply_revision(build(Optimisation::Client, Some(2), 2, None), Some(1))
+            .await?,
         Apply::Applied(2)
     );
     let added = a.connect().await?;
     assert!(a.connect().await.is_err());
-    doc["optimisation"] = json!("server");
-    doc["inbounds"][0]["quic_peer_limit"] = json!(1);
-    assert_eq!(engine.apply(parse(&doc)).await?, Apply::Applied(3));
+    assert_eq!(
+        engine
+            .apply(build(Optimisation::Server, Some(1), 2, None))
+            .await?,
+        Apply::Applied(3)
+    );
     assert!(a.connect().await.is_err());
     assert!(!added.is_closed() && !other.is_closed() && !other2.is_closed());
     origin.write_all(b"ok").await?;
@@ -1448,12 +1469,10 @@ async fn check_peer_reload() -> io::Result<()> {
     stream.read_exact(&mut reply).await?;
     assert_eq!(&reply, b"ok");
     drop(added);
-    let mut failed = doc.clone();
-    failed["inbounds"][0]["quic_peer_limit"] = json!(4);
-    failed["inbounds"][2]["quic_peer_limit"] = json!(4);
+    let failed = build(Optimisation::Server, Some(4), 4, None);
     assert!(
         engine
-            .apply_revision(parse(&failed), Some(2))
+            .apply_revision(failed.clone(), Some(2))
             .await
             .is_err()
     );
@@ -1463,22 +1482,27 @@ async fn check_peer_reload() -> io::Result<()> {
     };
     assert!(
         engine
-            .apply_controlled(parse(&failed), Some(3), invalid)
+            .apply_controlled(failed.clone(), Some(3), invalid)
             .await
             .is_err()
     );
-    failed["inbounds"][2]["quic_stream_receive_window"] = json!(262144);
-    assert_eq!(engine.apply(parse(&failed)).await?, Apply::RestartRequired);
+    assert_eq!(
+        engine
+            .apply(build(Optimisation::Server, Some(4), 4, Some(262144)))
+            .await?,
+        Apply::RestartRequired
+    );
     assert_eq!(engine.status().revision, 3);
     assert!(a.connect().await.is_err() && b.connect().await.is_err());
     drop((stream, _same_connection, first));
     let _admitted = eventually(&a).await?;
     assert!(a.connect().await.is_err());
-    doc["inbounds"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("quic_peer_limit");
-    assert_eq!(engine.apply(parse(&doc)).await?, Apply::Applied(4));
+    assert_eq!(
+        engine
+            .apply(build(Optimisation::Server, None, 2, None))
+            .await?,
+        Apply::Applied(4)
+    );
     let _extra = a.connect().await?;
     assert!(b.connect().await.is_err());
     assert_eq!(engine.listeners(), original);

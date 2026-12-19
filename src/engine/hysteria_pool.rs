@@ -223,8 +223,7 @@ impl Pool {
         let entry = self.primary(ctx, out, until).await?;
         // Never multiply a configured bandwidth or a negotiated fixed rate.
         let allow_pool = ctx.snapshot.cfg.optimisation == Optimisation::Server
-            && out.up_mbps == 0
-            && out.down_mbps == 0
+            && out.unlimited_bandwidth()
             && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_));
         let result = if allow_pool {
             let reservation = self.reserve(&entry, ctx.snapshot.egress).await;

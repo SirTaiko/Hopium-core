@@ -24,9 +24,10 @@
 
 ```bash
 cargo test --release --locked -p hopium-core --lib tun::
-cargo build --release --locked --bin hopium-core
-sudo unshare --net python3 tests/linux_pmtu.py target/release/hopium-core /path/to/sing-box
-sudo unshare --net python3 tests/linux_pmtu.py target/release/hopium-core /path/to/sing-box --impaired
+cd ../Hopium-CLI
+cargo build --release --locked --bin hopium-cli
+sudo unshare --net python3 tests/linux_pmtu.py target/release/hopium-cli /path/to/sing-box
+sudo unshare --net python3 tests/linux_pmtu.py target/release/hopium-cli /path/to/sing-box --impaired
 ```
 
 Сценарий требует Linux, iproute2, util-linux, ping и Python. Он отказывается работать в сетевом пространстве основного хоста. Все дополнительные netns исчезают при остановке их временных процессов.

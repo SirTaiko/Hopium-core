@@ -131,9 +131,14 @@ impl ClientConfig {
     }
 
     /// Select the adaptive sender used when the Hysteria bandwidth negotiation chooses BBR.
-    pub fn with_bbr_profile(mut self, name: &str) -> io::Result<Self> {
-        self.bbr_profile = crate::BbrProfile::parse(name)?;
-        Ok(self)
+    pub fn with_bbr(mut self, profile: crate::BbrProfile) -> Self {
+        self.bbr_profile = profile;
+        self
+    }
+
+    /// Convenience for callers that receive a profile name.
+    pub fn with_bbr_profile(self, name: &str) -> io::Result<Self> {
+        Ok(self.with_bbr(crate::BbrProfile::parse(name)?))
     }
 
     /// Announce the requested download rate to the server. Zero requests adaptive congestion control.

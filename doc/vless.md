@@ -79,9 +79,9 @@ VLESS без TLS передаёт заголовки и полезную наг�
 
 Обычный TLS-клиент, проверяющий сертификат цели, может пройти через прозрачный fallback при HRR. Контрольный тест с OpenSSL проверяет получение и повторное использование билета TLS для этого маршрута. Тестовый CA действует только внутри процесса. В авторизованном соединении REALITY клиент не предлагает PSK. По зашифрованным TLS-записям нельзя определить, выдал ли сервер билет после рукопожатия.
 
-Провайдер REALITY использует фиксированный X25519 для первого ClientHello и отключает resumption. При допустимом запросе другой ранее объявленной группы (P-256/P-384) локальная версия shaped-rustls сохраняет уже аутентифицированный session ID и делегирует генерацию свежего ключа штатному TLS provider. Проверка сертификата REALITY выполняется перед записью VLESS-запроса. Для передачи данных требуется совместимый cover с X25519 или X25519MLKEM768. [Локальные изменения](../vendor/shaped-rustls/UPSTREAM.md) · [Тест TLS](../tests/vless_vision_interop.py)
+Провайдер REALITY использует фиксированный X25519 для первого ClientHello и отключает resumption. При допустимом запросе другой ранее объявленной группы (P-256/P-384) локальная версия shaped-rustls сохраняет уже аутентифицированный session ID и делегирует генерацию свежего ключа штатному TLS provider. Проверка сертификата REALITY выполняется перед записью VLESS-запроса. Для передачи данных требуется совместимый cover с X25519 или X25519MLKEM768. [Локальные изменения](../vendor/shaped-rustls/UPSTREAM.md) · [Тест TLS](../../Hopium-CLI/tests/vless_vision_interop.py)
 
-Для VLESS/UDP и Vision/XUDP действует единый таймер простоя на оба направления. [Тест асимметричного UDP](../tests/vless_udp_idle.py) проверяет получение 72 датаграмм за период более 60 секунд после одного запроса. Активные ассоциации сохраняются, а простаивающие освобождаются по тайм-ауту.
+Для VLESS/UDP и Vision/XUDP действует единый таймер простоя на оба направления. [Тест асимметричного UDP](../../Hopium-CLI/tests/vless_udp_idle.py) проверяет получение 72 датаграмм за период более 60 секунд после одного запроса. Активные ассоциации сохраняются, а простаивающие освобождаются по тайм-ауту.
 
 ## Компоненты
 
@@ -91,14 +91,15 @@ VLESS без TLS передаёт заголовки и полезную наг�
 
 ## Воспроизведение
 
-Для проверки совместимости нужны Python 3.11 или выше, OpenSSL, собранный `hopium-core` и исполняемый файл sing-box. Скрипты используют loopback, временные ключи, локальный CA для тестовой цели и отдельные порты для TCP и UDP. Hopium-core по очереди выступает клиентом и сервером.
+Для проверки совместимости нужны Python 3.11 или выше, OpenSSL, собранный `hopium-cli` и исполняемый файл sing-box. Скрипты используют loopback, временные ключи, локальный CA для тестовой цели и отдельные порты для TCP и UDP. Hopium-core по очереди выступает клиентом и сервером.
 
 ```bash
-cargo build --locked -p hopium-core
 cargo test --locked --test vless_framing
-python3 tests/vless_plain_interop.py target/debug/hopium-core /path/to/sing-box
-python3 tests/vless_vision_interop.py target/debug/hopium-core /path/to/sing-box
-python3 tests/vless_udp_idle.py target/debug/hopium-core /path/to/sing-box --burst
+cd ../Hopium-CLI
+cargo build --locked --bin hopium-cli
+python3 tests/vless_plain_interop.py target/debug/hopium-cli /path/to/sing-box
+python3 tests/vless_vision_interop.py target/debug/hopium-cli /path/to/sing-box
+python3 tests/vless_udp_idle.py target/debug/hopium-cli /path/to/sing-box --burst
 ```
 
 Для VLESS без TLS тест запускает на loopback сначала восемь параллельных соединений, затем одно с отправкой FIN до получения ответа. В каждой роли сверяется SHA-256. Это проверка формата и завершения TCP-потока. Такой режим сам по себе не шифрует трафик.

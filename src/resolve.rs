@@ -1,3 +1,4 @@
+use crate::config::OutboundKind;
 use crate::{
     config::Outbound,
     dns::DnsDial,
@@ -31,7 +32,7 @@ impl Context {
         self.lookup_with_strategy(
             host,
             reference.map(|r| r.tag()),
-            reference.and_then(|r| r.strategy()),
+            reference.map(|r| r.strategy).unwrap_or_default(),
         )
         .await
     }
@@ -60,35 +61,20 @@ impl Context {
         self.snapshot.egress.tcp(peers, out.tcp_options).await
     }
     pub async fn lookup(&self, name: &str, server: Option<&str>) -> io::Result<Vec<IpAddr>> {
-        self.lookup_with_strategy(name, server, None).await
+        self.lookup_with_strategy(name, server, crate::options::Strategy::Default)
+            .await
     }
 
     pub async fn lookup_with_strategy(
         &self,
         name: &str,
         server: Option<&str>,
-        strategy: Option<&str>,
+        strategy: crate::options::Strategy,
     ) -> io::Result<Vec<IpAddr>> {
         if let Some(resolver) = &self.snapshot.resolver {
-            return match strategy {
-                None => {
-                    resolver
-                        .lookup(name, server, self.mode, self.epoch, self)
-                        .await
-                }
-                Some(strategy) => {
-                    resolver
-                        .lookup_with_strategy(
-                            name,
-                            server,
-                            self.mode,
-                            self.epoch,
-                            Some(strategy),
-                            self,
-                        )
-                        .await
-                }
-            };
+            return resolver
+                .lookup_with_strategy(name, server, self.mode, self.epoch, strategy, self)
+                .await;
         }
         if let Ok(ip) = name.parse() {
             return Ok(vec![ip]);
@@ -138,7 +124,7 @@ impl Context {
         detour: Option<&str>,
     ) -> io::Result<Stream> {
         let out = self.selected_egress(detour, "tcp")?;
-        if let Some(out) = out.filter(|out| out.kind != "direct") {
+        if let Some(out) = out.filter(|out| out.kind != OutboundKind::Direct) {
             return dial_proxy(
                 self,
                 out,
@@ -163,7 +149,7 @@ impl Context {
     fn egress(&self, detour: Option<&str>, network: &str) -> io::Result<Option<&Outbound>> {
         Ok(self
             .selected_egress(detour, network)?
-            .filter(|out| out.kind != "direct"))
+            .filter(|out| out.kind != OutboundKind::Direct))
     }
     fn selected_egress(
         &self,
@@ -177,12 +163,12 @@ impl Context {
             .snapshot
             .resolve_outbound(tag, network, &self.choices, |_| {})?;
         let out = &self.snapshot.cfg.outbounds[index];
-        match out.kind.as_str() {
-            "block" => Err(io::Error::new(
+        match out.kind {
+            OutboundKind::Block => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "DNS detour blocked",
             )),
-            _ if out.network.is_empty() || out.network == network => Ok(Some(out)),
+            _ if out.supports(network) => Ok(Some(out)),
             _ => Err(invalid("unsupported DNS network for detour")),
         }
     }
@@ -247,15 +233,15 @@ async fn dial_proxy(
     allow_fast_open: bool,
     until: tokio::time::Instant,
 ) -> io::Result<Stream> {
-    match out.kind.as_str() {
-        "socks" => {
+    match out.kind {
+        OutboundKind::Socks => {
             let s = ctx.endpoint_tcp(out).await?;
             Ok(Box::new(
                 crate::wire::socks_client(s, target, &out.username, &out.password).await?,
             ))
         }
-        "vless" => out.dial_vless(ctx, target, vless::Command::Tcp).await,
-        "hysteria2" => Ok(Box::new(
+        OutboundKind::Vless => out.dial_vless(ctx, target, vless::Command::Tcp).await,
+        OutboundKind::Hysteria2 => Ok(Box::new(
             ctx.snapshot
                 .hy_tcp(ctx, out, target, allow_fast_open && out.fast_open, until)
                 .await?,
@@ -301,14 +287,7 @@ impl DnsDial for Context {
                 .as_ref()
                 .ok_or_else(|| invalid("missing bootstrap DNS resolver"))?;
             resolver
-                .lookup_with_strategy(
-                    name,
-                    Some(r.tag()),
-                    self.mode,
-                    self.epoch,
-                    r.strategy(),
-                    self,
-                )
+                .lookup_with_strategy(name, Some(r.tag()), self.mode, self.epoch, r.strategy, self)
                 .await
         })
     }
@@ -345,10 +324,10 @@ impl DnsDial for Context {
                 .await;
         };
         let dst = Target::from_socket(destination)?;
-        match out.kind.as_str() {
-            "vless" => {
+        match out.kind {
+            OutboundKind::Vless => {
                 let mut stream = out.dial_vless(self, &dst, vless::Command::Udp).await?;
-                if out.tls.reality.is_some() {
+                if out.vision() {
                     vless::reality::write_xudp(&mut stream, &dst.host, dst.port, request, true)
                         .await?;
                     let (source, reply) = vless::reality::read_xudp_from(&mut stream).await?;
@@ -364,7 +343,7 @@ impl DnsDial for Context {
                     vless::read_packet(&mut stream).await
                 }
             }
-            "hysteria2" => {
+            OutboundKind::Hysteria2 => {
                 let mut udp = self.snapshot.hy_udp(self, out, until).await?;
                 udp.send(&dst.authority(), request)?;
                 let (source, reply) = udp.recv().await?;

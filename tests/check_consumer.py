@@ -29,10 +29,10 @@ incremental = false
 debug = 0
 """)
     (directory / "src/main.rs").write_text("""
-use hopium_core::{Config,Control,Engine,Mode};
+use hopium_core::{Config,Control,Engine,Inbound,Mode};
 #[tokio::main(flavor="current_thread")]
 async fn main() {
-    let c=Config::parse(r#"{"inbounds":[{"type":"socks","listen_port":0}]}"#).unwrap();
+    let c=Config::builder().inbound("proxy", Inbound::socks(([127,0,0,1],0))).build().unwrap();
     let engine=Engine::start_controlled(c,Control { mode: Some(Mode::Direct), ..Default::default() }).await.unwrap();
     assert_eq!(engine.status().mode,Mode::Direct);
     assert!(engine.listeners()[0].1.ip().is_loopback());
@@ -48,7 +48,14 @@ async fn main() {
     assert not any(p["name"].startswith("tonic") for p in metadata["packages"])
     names = {p["name"] for p in metadata["packages"]}
     assert {"tun-rs", "rusqlite"} <= names
-    assert names.isdisjoint({"netstack-smoltcp", "smoltcp"})
+    assert names.isdisjoint({"netstack-smoltcp", "smoltcp", "jsonschema", "hopium-cli"})
+    core = next(p for p in metadata["packages"] if p["name"] == "hopium-core")
+    # xray-transport still brings in prost via xray-proxy. The engine
+    # itself must not build the CLI protobuf services or their generator.
+    direct = {d["name"] for d in core["dependencies"]}
+    assert direct.isdisjoint({"prost", "tonic", "tonic-build", "jsonschema", "serde_path_to_error", "tracing-subscriber"})
+    assert "cli-api" not in core["features"]
+    assert all("bin" not in t["kind"] and "custom-build" not in t["kind"] for t in core["targets"])
     assert "hopium-reality-server" not in names
     hy = next(p for p in metadata["packages"] if p["name"] == "hopium-hysteria2")
     hy_node = next(n for n in metadata["resolve"]["nodes"] if n["id"] == hy["id"])

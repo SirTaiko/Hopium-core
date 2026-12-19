@@ -1,4 +1,5 @@
 use super::*;
+use crate::options::{Dns, DnsEndpoint, Endpoint, Strategy};
 use bytes::Bytes;
 use hickory_proto::rr::{
     Record,
@@ -6,7 +7,6 @@ use hickory_proto::rr::{
 };
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use serde_json::{Value, json};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,9 +19,22 @@ use tokio_rustls::{
     },
 };
 
-fn resolver(cfg: Value) -> Resolver {
-    let mut cfg: DnsConfig = serde_json::from_value(cfg).unwrap();
-    cfg.validate(&HashMap::from([("vpn".to_owned(), 0)]), Path::new("."))
+fn udp(port: u16, detour: bool) -> DnsServer {
+    let mut server = DnsEndpoint::new(Endpoint::new("127.0.0.1", port));
+    server.detour = detour.then(|| "vpn".into());
+    DnsServer::Udp(server)
+}
+
+fn ipv4() -> Dns {
+    Dns {
+        strategy: Strategy::Ipv4Only,
+        ..Dns::default()
+    }
+}
+
+fn resolver(cfg: Dns) -> Resolver {
+    let mut cfg = DnsConfig::prepare(cfg, Path::new(".")).unwrap();
+    cfg.validate(&HashMap::from([("vpn".to_owned(), 0)]))
         .unwrap();
     Resolver::new(cfg, Default::default()).unwrap()
 }
@@ -176,10 +189,16 @@ impl DnsDial for MultiAddress {
 }
 
 async fn check_multi_address(first: &'static str) -> io::Result<()> {
-    let resolver = resolver(json!({"servers":[
-        {"type":"udp","server":"resolver.test","domain_resolver":"bootstrap","detour":"vpn"},
-        {"type":"local","tag":"bootstrap"}
-    ], "strategy":"ipv4_only"}));
+    let remote = DnsEndpoint {
+        endpoint: Endpoint::new("resolver.test", 0),
+        detour: Some("vpn".into()),
+        resolver: Some(opt::Resolver::new("bootstrap")),
+    };
+    let resolver = resolver(
+        ipv4()
+            .server("remote", DnsServer::Udp(remote))
+            .server("bootstrap", DnsServer::Local),
+    );
     let dial = MultiAddress {
         first,
         bootstraps: Mutex::default(),
@@ -219,8 +238,7 @@ async fn truncated_dns_retries_the_responding_ip_without_a_second_bootstrap() ->
 async fn oversized_edns_options_respect_udp_limit_and_keep_cached_tcp_reply_intact() {
     use hickory_proto::op::Edns;
     for port in [5304, 5305] {
-        let r =
-            resolver(json!({"servers":[{"type":"udp","server":"127.0.0.1","server_port":port}]}));
+        let r = resolver(Dns::default().server("test", udp(port, false)));
         let dial = Egress::default();
         let mut query = Message::new();
         let mut edns = Edns::new();
@@ -258,21 +276,30 @@ async fn oversized_edns_options_respect_udp_limit_and_keep_cached_tcp_reply_inta
 }
 #[tokio::test]
 async fn dns_rules_and_lookups_reject_more_than_one_trailing_dot() {
-    let r =
-        resolver(json!({"servers":[{"type":"udp","server":"127.0.0.1"}],"strategy":"ipv4_only"}));
+    let r = resolver(ipv4().server("test", udp(0, false)));
     let d = Egress::default();
     assert!(r.lookup("extra.test..", None, "Rule", 0, &d).await.is_err());
     assert!(d.calls.lock().unwrap().is_empty());
-    for (field, name) in [("domain", "bad.test.."), ("domain_suffix", ".bad.test..")] {
-        let cfg = json!({"dns":{"servers":[{"type":"local","tag":"sys"}],
-            "rules":[{(field):name,"server":"sys"}]}});
-        assert!(crate::Config::parse(&cfg.to_string()).is_err());
+    for criteria in [
+        DnsMatch {
+            domains: vec!["bad.test..".into()],
+            ..Default::default()
+        },
+        DnsMatch {
+            domain_suffixes: vec![".bad.test..".into()],
+            ..Default::default()
+        },
+    ] {
+        let mut dns = Dns::default().server("sys", DnsServer::Local);
+        dns.rules
+            .push(opt::DnsRule::new(criteria, DnsAction::Route("sys".into())));
+        assert!(crate::Config::builder().dns(dns).build().is_err());
     }
 }
 
 #[tokio::test]
 async fn cached_lookups_share_the_message_but_wire_ids_and_ttls_are_private() -> io::Result<()> {
-    let resolver = resolver(json!({"servers":[{"type":"udp","server":"127.0.0.1"}]}));
+    let resolver = resolver(Dns::default().server("test", udp(0, false)));
     let dial = Egress::default();
     let mut query = Message::new();
     query.set_id(19).add_query(Query::query(
@@ -298,10 +325,13 @@ async fn cached_lookups_share_the_message_but_wire_ids_and_ttls_are_private() ->
 
 #[tokio::test]
 async fn direct_mode_only_overrides_known_resolvers() {
-    let r = resolver(json!({
-        "servers":[{"type":"udp","tag":"real","server":"127.0.0.1"}],
-        "strategy":"ipv4_only","direct_mode_server":"real"
-    }));
+    let r = resolver(
+        Dns {
+            direct_mode_server: "real".into(),
+            ..ipv4()
+        }
+        .server("real", udp(0, false)),
+    );
     let dial = Egress::default();
     assert!(
         r.lookup("host.test", Some("missing"), "Direct", 1, &dial)
@@ -314,7 +344,28 @@ async fn direct_mode_only_overrides_known_resolvers() {
 #[tokio::test]
 async fn domain_roles_cache_context_and_failed_detour() {
     let r = resolver(
-        json!({"servers":[{"type":"udp","tag":"public","server":"127.0.0.1","server_port":5301},{"type":"udp","tag":"private","server":"127.0.0.1","server_port":5302,"detour":"vpn"},{"type":"udp","tag":"down","server":"127.0.0.1","server_port":5303,"detour":"vpn"}],"rules":[{"domain_suffix":".private.test","server":"private"},{"domain":"failed.test","server":"down"}],"strategy":"ipv4_only"}),
+        Dns {
+            rules: vec![
+                opt::DnsRule::new(
+                    DnsMatch {
+                        domain_suffixes: vec![".private.test".into()],
+                        ..Default::default()
+                    },
+                    DnsAction::Route("private".into()),
+                ),
+                opt::DnsRule::new(
+                    DnsMatch {
+                        domains: vec!["failed.test".into()],
+                        ..Default::default()
+                    },
+                    DnsAction::Route("down".into()),
+                ),
+            ],
+            ..ipv4()
+        }
+        .server("public", udp(5301, false))
+        .server("private", udp(5302, true))
+        .server("down", udp(5303, true)),
     );
     let d = Egress::default();
     for (name, expected) in [
@@ -404,11 +455,30 @@ async fn dot_and_both_doh_versions_verify_tls_and_send_payloads() {
                 }
             }
         });
-        let mut cfg = json!({"type":if https{"https"}else{"tls"},"server":"127.0.0.1","server_port":port,"detour":"vpn","tls":{"enabled":true,"server_name":if protocol=="wrong-name"{"other.test"}else{"resolver.test"},"certificate":pair.cert.pem()}});
-        if https {
-            cfg["path"] = json!("/lookup");
-        }
-        let resolver = resolver(json!({"servers":[cfg],"strategy":"ipv4_only"}));
+        let endpoint = DnsEndpoint {
+            endpoint: Endpoint::new("127.0.0.1", port),
+            detour: Some("vpn".into()),
+            resolver: None,
+        };
+        let tls = opt::ClientTls {
+            server_name: if protocol == "wrong-name" {
+                "other.test"
+            } else {
+                "resolver.test"
+            }
+            .into(),
+            certificate: Some(opt::Pem::Inline(pair.cert.pem())),
+        };
+        let remote = if https {
+            DnsServer::Https {
+                server: endpoint,
+                tls,
+                path: "/lookup".into(),
+            }
+        } else {
+            DnsServer::Tls(endpoint, tls)
+        };
+        let resolver = resolver(ipv4().server("secure", remote));
         let d = Egress::default();
         for name in ["hello.test", "again.test"] {
             let result = resolver.lookup(name, None, "Rule", 0, &d).await;
@@ -439,14 +509,37 @@ async fn fakeip_survives_reload_without_reassigning_live_addresses() {
     let mut filename = cache.as_os_str().to_owned();
     filename.push(".hopium-fakeip.sqlite3");
     let sidecar = Path::new(&filename);
-    let mut cfg:DnsConfig=serde_json::from_value(json!({"servers":[{"type":"udp","tag":"real","server":"127.0.0.1"},{"type":"fakeip","tag":"synthetic","inet4_range":"198.18.0.0/29"}],"strategy":"ipv4_only","rules":[{"query_type":["A"],"server":"synthetic"},{"query_type":["HTTPS","SVCB"],"action":"predefined","rcode":"NOERROR"}]})).unwrap();
-    assert!(
-        cfg.clone()
-            .validate(&HashMap::new(), Path::new("."))
-            .is_err()
+    let dns = Dns {
+        rules: vec![
+            opt::DnsRule::new(
+                DnsMatch {
+                    query_types: vec![RecordType::A],
+                    ..Default::default()
+                },
+                DnsAction::Route("synthetic".into()),
+            ),
+            opt::DnsRule::new(
+                DnsMatch {
+                    query_types: vec![RecordType::HTTPS, RecordType::SVCB],
+                    ..Default::default()
+                },
+                DnsAction::NoData,
+            ),
+        ],
+        ..ipv4()
+    }
+    .server("real", udp(0, false))
+    .server(
+        "synthetic",
+        DnsServer::FakeIp {
+            range: "198.18.0.0/29".parse().unwrap(),
+            migration: Default::default(),
+        },
     );
+    let mut cfg = DnsConfig::prepare(dns, Path::new(".")).unwrap();
+    assert!(cfg.clone().validate(&HashMap::new()).is_err());
     cfg.configure_cache(Some(cache.clone()));
-    cfg.validate(&HashMap::new(), Path::new(".")).unwrap();
+    cfg.validate(&HashMap::new()).unwrap();
     assert!(!cache.exists() && !sidecar.exists());
     let make_query = |name: &str, ty: RecordType| {
         let mut m = Message::new();
@@ -531,8 +624,24 @@ async fn fakeip_survives_reload_without_reassigning_live_addresses() {
 
 #[tokio::test]
 async fn logical_inversion_and_regex_route_to_explicit_system_dns() {
+    let regex = |expr: &str| DnsMatch {
+        domain_regex: vec![expr.into()],
+        ..Default::default()
+    };
+    let when = Condition::All(vec![
+        Condition::Match(regex("^local.*$")),
+        !Condition::Match(DnsMatch {
+            domains: vec!["local-excluded".into()],
+            ..Default::default()
+        }),
+    ]);
     let r = resolver(
-        json!({"servers":[{"type":"udp","tag":"public","server":"127.0.0.1"},{"type":"local","tag":"system"}],"strategy":"ipv4_only","rules":[{"type":"logical","mode":"and","rules":[{"domain_regex":"^local.*$"},{"domain":"local-excluded","invert":true}],"server":"system"}]}),
+        Dns {
+            rules: vec![opt::DnsRule::new(when, DnsAction::Route("system".into()))],
+            ..ipv4()
+        }
+        .server("public", udp(0, false))
+        .server("system", DnsServer::Local),
     );
     let d = Egress::default();
     let addresses = r.lookup("localhost", None, "Rule", 1, &d).await.unwrap();
@@ -544,11 +653,15 @@ async fn logical_inversion_and_regex_route_to_explicit_system_dns() {
             .unwrap()[0],
         IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2))
     );
-    let mut invalid:DnsConfig=serde_json::from_value(json!({"servers":[{"type":"local","tag":"sys"}],"rules":[{"domain_regex":"[", "server":"sys"}]})).unwrap();
+    let mut invalid = Dns::default().server("sys", DnsServer::Local);
+    invalid.rules.push(opt::DnsRule::new(
+        regex("["),
+        DnsAction::Route("sys".into()),
+    ));
     assert_eq!(
-        invalid
-            .validate(&HashMap::new(), Path::new("."))
-            .unwrap_err()
+        DnsConfig::prepare(invalid, Path::new("."))
+            .err()
+            .unwrap()
             .path,
         "$/dns/rules/0/domain_regex"
     );

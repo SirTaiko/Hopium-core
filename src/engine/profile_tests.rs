@@ -4,79 +4,207 @@ use hickory_proto::{
     op::{Message, Query},
     rr::{Name, RData, RecordType},
 };
-use serde_json::{Value, json};
 use std::{
     net::{IpAddr, Ipv4Addr},
     path::Path,
 };
 
-fn generated(legacy: bool, hy2: bool) -> Value {
-    let source = match (legacy, hy2) {
-        (true, true) => include_str!("../../tests/fixtures/profiles/legacy-hy2.json"),
-        (true, false) => include_str!("../../tests/fixtures/profiles/legacy.json"),
-        _ => include_str!("../../tests/fixtures/profiles/role.json"),
+/// Exercise the same eight combinations of resolver policy, IP strategy and
+/// outbound protocol in the engine. Full captured JSON profiles live with the CLI.
+fn profile(legacy: bool, hy2: bool, ipv6: bool, app: &str, root: &Path) -> Config {
+    use crate::options as o;
+    let strategy = if ipv6 {
+        o::Strategy::PreferIpv4
+    } else {
+        o::Strategy::Ipv4Only
     };
-    let mut profile: Value = serde_json::from_str(source).unwrap();
-    // Keep the captured files intact. Only the copy submitted to the native
-    // engine is migrated to the current TUN configuration.
-    let tun = profile["inbounds"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|i| i["type"] == "tun")
-        .unwrap();
-    assert_eq!(
-        tun.as_object_mut().unwrap().remove("stack"),
-        Some(json!("system"))
-    );
-    if hy2 && !legacy {
-        let transports: Vec<Value> =
-            serde_json::from_str(include_str!("../../tests/fixtures/profiles/hysteria2.json"))
-                .unwrap();
-        for out in profile["outbounds"].as_array_mut().unwrap() {
-            if let Some(hy) = transports.iter().find(|t| t["tag"] == out["tag"]) {
-                *out = hy.clone();
-            }
+    let direct = || o::Action::Route("out-direct-1".into());
+    let vpn = || o::Action::Route("out-selector-1".into());
+    let dns_route = |tag: &str| o::DnsAction::Route(tag.into());
+    let mut dns = o::Dns {
+        strategy,
+        default: if legacy { "dns-https-1" } else { "dns-local-1" }.into(),
+        direct_mode_server: "dns-local-1".into(),
+        rules: vec![o::DnsRule::new(
+            o::DnsMatch {
+                mode: Some(Mode::Direct),
+                ..Default::default()
+            },
+            dns_route("dns-local-1"),
+        )],
+        ..Default::default()
+    }
+    .server(
+        "dns-https-1",
+        o::DnsServer::Https {
+            server: o::DnsEndpoint::new(o::Endpoint::new("192.0.2.53", 443)),
+            tls: o::ClientTls {
+                server_name: "resolver.test".into(),
+                ..Default::default()
+            },
+            path: "/dns-query".into(),
+        },
+    )
+    .server("dns-local-1", o::DnsServer::Local);
+    if !legacy {
+        dns = dns.server(
+            "dns-fakeip-1",
+            o::DnsServer::FakeIp {
+                range: "198.18.0.0/15".parse().unwrap(),
+                migration: Default::default(),
+            },
+        );
+        let mut fake = o::Condition::Match(o::DnsMatch {
+            query_types: vec![RecordType::A],
+            ..Default::default()
+        });
+        if cfg!(windows) {
+            fake = o::Condition::All(vec![
+                fake,
+                !o::Condition::Match(o::DnsMatch {
+                    domains: vec!["dns.msftncsi.com".into()],
+                    ..Default::default()
+                }),
+            ]);
         }
+        dns.rules
+            .push(o::DnsRule::new(fake, dns_route("dns-fakeip-1")));
+        dns.rules.push(o::DnsRule::new(
+            o::DnsMatch {
+                domain_suffixes: vec![VPN_NAME.into()],
+                ..Default::default()
+            },
+            dns_route("dns-https-1"),
+        ));
     }
-    profile
-}
-fn limited(value: &mut Value) {
-    match value {
-        Value::Array(values) => values.iter_mut().for_each(limited),
-        Value::Object(obj) => {
-            if obj.get("strategy") == Some(&json!("ipv4_only")) {
-                obj.insert("strategy".into(), json!("prefer_ipv4"));
-            }
-            if obj.get("invert") == Some(&json!(true))
-                && obj.get("ip_cidr") == Some(&json!(["0.0.0.0/0"]))
-            {
-                obj.insert("ip_cidr".into(), json!(["0.0.0.0/0", "::/0"]));
-            }
-            obj.values_mut().for_each(limited);
-        }
-        _ => {}
+    let suffix = |name: &str| o::Traffic {
+        domain_suffixes: vec![name.into()],
+        ..Default::default()
+    };
+    let process = || o::Traffic {
+        processes: vec![app.into()],
+        ..Default::default()
+    };
+    let only_names = || {
+        !o::Condition::Match(o::Traffic {
+            prefixes: if ipv6 {
+                vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()]
+            } else {
+                vec!["0.0.0.0/0".parse().unwrap()]
+            },
+            ..Default::default()
+        })
+    };
+    let resolve = |criteria: o::Traffic, server: &str| {
+        o::Rule::new(
+            o::Condition::All(vec![only_names(), o::Condition::Match(criteria)]),
+            o::Action::Resolve {
+                server: Some(server.into()),
+                strategy,
+            },
+        )
+    };
+    let mut rules = vec![
+        o::Rule::new(
+            o::Traffic {
+                ports: vec![53],
+                ..Default::default()
+            },
+            o::Action::HijackDns,
+        ),
+        o::Rule::new(
+            o::Traffic {
+                mode: Some(Mode::Direct),
+                ..Default::default()
+            },
+            direct(),
+        ),
+        o::Rule::new(
+            o::Traffic {
+                private_ips: true,
+                ..Default::default()
+            },
+            direct(),
+        ),
+    ];
+    if !legacy {
+        rules.push(resolve(suffix(VPN_NAME), "dns-https-1"));
+        rules.push(resolve(suffix(DIRECT_NAME), "dns-local-1"));
+        rules.push(resolve(process(), "dns-https-1"));
     }
-}
-fn windows_shape(profile: &mut Value) {
-    let tun = profile["inbounds"][0].as_object_mut().unwrap();
-    for key in [
-        "auto_redirect",
-        "iproute2_rule_index",
-        "iproute2_table_index",
-    ] {
-        tun.remove(key);
+    rules.extend([
+        resolve(
+            o::Traffic::default(),
+            if legacy { "dns-https-1" } else { "dns-local-1" },
+        ),
+        o::Rule::new(suffix(VPN_NAME), vpn()),
+        o::Rule::new(suffix(DIRECT_NAME), direct()),
+        o::Rule::new(
+            o::Traffic {
+                rule_sets: vec!["geo".into()],
+                ..Default::default()
+            },
+            direct(),
+        ),
+        o::Rule::new(process(), vpn()),
+    ]);
+    let routing = o::Routing {
+        rules,
+        rule_sets: vec![o::RuleSet::Local {
+            tag: "geo".into(),
+            path: "geoip-test.srs".into(),
+        }],
+        default: "out-direct-1".into(),
+        ..Default::default()
+    };
+    let mut builder = Config::builder()
+        .dns(dns)
+        .routing(routing)
+        .cache(o::Cache {
+            path: "cache.db".into(),
+            store_fakeip: !legacy,
+        })
+        .inbound(
+            "in-tun-1",
+            o::Inbound::Tun(o::Tun {
+                address: vec!["192.0.2.1/30".parse().unwrap()],
+                dns_mode: o::TunDns::Hijack,
+                ..Default::default()
+            }),
+        )
+        .outbound("out-direct-1", o::Outbound::direct());
+    let members: Vec<_> = (1..=3).map(|i| format!("out-tunnel-{i}")).collect();
+    for (i, tag) in members.iter().enumerate() {
+        let endpoint = o::Endpoint::new(format!("192.0.2.{}", 10 + i), 443);
+        let tunnel = if hy2 {
+            o::Outbound::Hysteria2(o::Hysteria2Client::new(endpoint, "fixture"))
+        } else {
+            o::Outbound::vless(endpoint, [i as u8; 16])
+        };
+        builder = builder.outbound(tag, tunnel);
     }
-    tun.insert("dns_address".into(), json!("192.0.2.2"));
-    if let Some(rule) = profile["dns"]["rules"]
-        .as_array_mut()
+    builder
+        .outbound(
+            "out-urltest-1",
+            o::Outbound::UrlTest(o::UrlTest {
+                members: members.clone(),
+                ..Default::default()
+            }),
+        )
+        .outbound(
+            "out-selector-1",
+            o::Outbound::Selector(o::Selector {
+                members: [members, vec!["out-urltest-1".into(), "out-direct-1".into()]].concat(),
+                ..Default::default()
+            }),
+        )
+        .build_at(root)
         .unwrap()
-        .iter_mut()
-        .find(|r| r["server"] == "dns-fakeip-1")
-    {
-        *rule = json!({"type":"logical","mode":"and","rules":[{"query_type":["A"]},{"domain":["dns.msftncsi.com"],"invert":true}],"action":"route","server":"dns-fakeip-1"});
-    }
 }
+
+const VPN_NAME: &str = "vpn.example.invalid";
+const DIRECT_NAME: &str = "direct.example.invalid";
+
 fn admission_engine(cfg: Config) -> Engine {
     // Use the ordinary generation, resolver, groups, rule sets and flow path.
     // OS listeners and periodic remote jobs have their own integration tests.
@@ -129,7 +257,7 @@ async fn dns_a(ctx: &crate::resolve::Context, name: &str) -> IpAddr {
 }
 
 #[tokio::test]
-async fn generated_profiles_select_dns_exit_and_mode_with_both_ip_strategies() {
+async fn native_profiles_select_dns_exit_and_mode_with_both_ip_strategies() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("geoip-test.srs"),
@@ -146,37 +274,9 @@ async fn generated_profiles_select_dns_exit_and_mode_with_both_ip_strategies() {
     for legacy in [false, true] {
         for hy2 in [false, true] {
             for ipv6 in [false, true] {
-                let mut input = generated(legacy, hy2);
-                if cfg!(windows) {
-                    windows_shape(&mut input);
-                }
-                if ipv6 {
-                    limited(&mut input);
-                }
-                let vpn_name = input["route"]["rules"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|r| r["outbound"] == "out-selector-1" && r.get("domain_suffix").is_some())
-                    .unwrap()["domain_suffix"][0]
-                    .as_str()
-                    .unwrap()
-                    .to_owned();
-                let direct_name = input["route"]["rules"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|r| r["outbound"] == "out-direct-1" && r.get("domain_suffix").is_some())
-                    .unwrap()["domain_suffix"][0]
-                    .as_str()
-                    .unwrap()
-                    .to_owned();
-                // Replace one anonymized executable name with the real local test PID's
-                // image name. All routing fields, groups and rule order remain intact.
-                let contents = input
-                    .to_string()
-                    .replace("\"example-app-1\"", &serde_json::to_string(app).unwrap());
-                let engine = admission_engine(Config::parse_at(&contents, dir.path()).unwrap());
+                let vpn_name = VPN_NAME.to_owned();
+                let direct_name = DIRECT_NAME.to_owned();
+                let engine = admission_engine(profile(legacy, hy2, ipv6, app, dir.path()));
                 engine.select("out-selector-1", "out-tunnel-2").unwrap();
                 let rule = engine.shared.live.lock().unwrap().context();
                 let resolver = rule.snapshot.resolver.as_ref().unwrap();

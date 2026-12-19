@@ -1,9 +1,14 @@
 use super::*;
 
 async fn start() -> Engine {
-    Engine::start(Config::parse(r#"{"outbounds":[{"type":"direct","tag":"test"}]}"#).unwrap())
-        .await
-        .unwrap()
+    Engine::start(
+        Config::builder()
+            .outbound("test", crate::Outbound::direct())
+            .build()
+            .unwrap(),
+    )
+    .await
+    .unwrap()
 }
 
 #[cfg(feature = "tun")]
@@ -33,7 +38,12 @@ async fn tun_exit_publishes_before_waking_embedded_waiters() -> io::Result<()> {
         assert_eq!(*engine.subscribe().borrow(), stopped);
         assert!(flow.cancel.is_cancelled());
         assert!(engine.shared.try_slot().is_none());
-        assert!(engine.apply(Config::parse("{}").unwrap()).await.is_err());
+        assert!(
+            engine
+                .apply(Config::builder().build().unwrap())
+                .await
+                .is_err()
+        );
         assert!(engine.control(Control::default()).is_err());
         drop(flow);
         assert_eq!(
@@ -170,11 +180,16 @@ async fn internal_stop_releases_an_idle_quic_primary_before_explicit_shutdown() 
         "127.0.0.1:0".parse().unwrap(),
         hy::ServerConfig::new(&cert, &key.serialize_pem(), vec![password.clone()])?,
     )?;
-    let cfg = serde_json::json!({"outbounds":[{
-        "type":"hysteria2", "tag":"hy","server":"127.0.0.1","server_port":peer.local_addr()?.port(),
-        "password":password,"tls":{"enabled":true,"server_name":"localhost","certificate":cert}
-    }]});
-    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    let mut client = crate::options::Hysteria2Client::new(peer.local_addr()?, password);
+    client.tls = crate::options::ClientTls {
+        server_name: "localhost".into(),
+        certificate: Some(crate::options::Pem::Inline(cert)),
+    };
+    let cfg = Config::builder()
+        .outbound("hy", crate::Outbound::Hysteria2(client))
+        .build()
+        .unwrap();
+    let engine = Engine::start(cfg).await?;
     let ctx = engine.shared.context();
     let outbound = &ctx.snapshot.cfg.outbounds[0];
     let local = ctx

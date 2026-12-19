@@ -1,5 +1,8 @@
 //! Runs a real independent sing-box loopback DNS service with a synthetic record.
-use hopium_core::{Config, Engine};
+use hopium_core::{
+    Config, Engine,
+    options::{Dns, DnsEndpoint, DnsServer, Endpoint, Strategy},
+};
 use serde_json::json;
 use std::{
     env, fs,
@@ -62,7 +65,14 @@ async fn native_udp_and_tcp_dns_against_sing_box() {
     })
     .await
     .unwrap();
-    let config=Config::parse(&json!({"dns":{"strategy":"ipv4_only","servers":[{"type":"udp","tag":"datagrams","server":"127.0.0.1","server_port":port},{"type":"tcp","tag":"stream","server":"127.0.0.1","server_port":port}]}}).to_string()).unwrap();
+    let endpoint = DnsEndpoint::new(Endpoint::new("127.0.0.1", port));
+    let dns = Dns {
+        strategy: Strategy::Ipv4Only,
+        ..Dns::default()
+    }
+    .server("datagrams", DnsServer::Udp(endpoint.clone()))
+    .server("stream", DnsServer::Tcp(endpoint));
+    let config = Config::builder().dns(dns).build().unwrap();
     let engine = Engine::start(config).await.unwrap();
     for tag in ["datagrams", "stream"] {
         assert_eq!(

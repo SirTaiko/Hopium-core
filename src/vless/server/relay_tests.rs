@@ -27,7 +27,10 @@ async fn read_reply(client: &mut TcpStream) -> io::Result<()> {
 async fn more_than_32_tls_and_direct_flows_keep_their_relay_and_half_closes() -> io::Result<()> {
     timeout(Duration::from_secs(12), async {
         let engine = Engine::start(
-            Config::parse(r#"{"optimisation":"server","outbounds":[{"type":"direct","tag":"d"}]}"#)
+            Config::builder()
+                .optimisation(crate::Optimisation::Server)
+                .outbound("d", crate::Outbound::direct())
+                .build()
                 .unwrap(),
         )
         .await?;
@@ -106,9 +109,13 @@ async fn more_than_32_tls_and_direct_flows_keep_their_relay_and_half_closes() ->
 
 #[tokio::test]
 async fn cancellation_before_during_and_after_mode_selection() -> io::Result<()> {
-    let engine =
-        Engine::start(Config::parse(r#"{"outbounds":[{"type":"direct","tag":"d"}]}"#).unwrap())
-            .await?;
+    let engine = Engine::start(
+        Config::builder()
+            .outbound("d", crate::Outbound::direct())
+            .build()
+            .unwrap(),
+    )
+    .await?;
     for frame in [
         &[][..],
         &[1, 0, 3],

@@ -23,9 +23,10 @@
 Тест системной политики создаёт отдельные network и mount namespaces, собственный D-Bus и systemd-resolved, а также второе сетевое пространство за veth. Проверяются TCP Direct до HTTP origin, маршрут исключения, системный DNS-запрос, счётчик nftables, сохранение интерфейса при reload и очистка после SIGTERM, SIGKILL и отказа запуска при конфликте чужого правила. Тест наследования дескриптора требует только отдельного сетевого пространства. За пределами временных namespaces эти команды маршруты не устанавливают.
 
 ```bash
-cargo build --release --locked --bin hopium-core --example inherited_tun
+cd ../Hopium-CLI
+cargo build --release --locked --bin hopium-cli --example inherited_tun
 sudo unshare --net --mount --propagation private python3 tests/linux_policy.py \
-  target/release/hopium-core "$SING_BOX_BIN"
+  target/release/hopium-cli "$SING_BOX_BIN"
 sudo unshare --net python3 tests/linux_handoff.py \
   target/release/examples/inherited_tun "$SING_BOX_BIN"
 ```

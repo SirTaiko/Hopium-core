@@ -1,11 +1,11 @@
 //! Configured local SRS and downloaded SRS. Each update is parsed before the
 //! previous snapshot can be replaced. The user's initial file remains read-only.
 mod srs;
+use crate::options::RuleSet;
 use crate::{config::ConfigError, http::Endpoint, resolve::Context, wire::invalid};
 use http_body_util::{BodyExt, Limited};
 use hyper::{Method, body::Bytes};
 use hyper_util::rt::TokioIo;
-use serde::Deserialize;
 use srs::{GeoSet, MAX_FILE};
 use std::{
     collections::HashMap,
@@ -17,30 +17,48 @@ use std::{
 };
 use tokio_util::task::AbortOnDropHandle;
 
-#[derive(Clone, Deserialize, Default)]
-#[serde(default)]
+#[derive(Clone, Default)]
 pub(crate) struct Spec {
-    #[serde(rename = "type")]
-    kind: String,
+    remote: bool,
     pub tag: String,
     path: Option<PathBuf>,
-    initial_path: Option<PathBuf>,
     url: String,
-    #[serde(skip)]
     endpoint: Option<Arc<Endpoint>>,
-    update_interval: String,
-    http_client: HttpClient,
-    #[serde(skip)]
+    detour: String,
     seed: Option<Arc<GeoSet>>,
-    #[serde(skip)]
     cache: Option<PathBuf>,
-    #[serde(skip)]
     interval: Duration,
 }
-#[derive(Clone, Deserialize, Default)]
-#[serde(default)]
-struct HttpClient {
-    detour: String,
+impl From<RuleSet> for Spec {
+    fn from(value: RuleSet) -> Self {
+        match value {
+            RuleSet::Local { tag, path } => Self {
+                remote: false,
+                tag,
+                path: Some(path),
+                ..Self::default()
+            },
+            RuleSet::Remote {
+                tag,
+                url,
+                detour,
+                initial_path,
+                update_interval,
+            } => Self {
+                remote: true,
+                tag,
+                url,
+                detour: detour.unwrap_or_default(),
+                path: initial_path,
+                interval: if update_interval.is_zero() {
+                    Duration::from_secs(86400)
+                } else {
+                    update_interval
+                },
+                ..Self::default()
+            },
+        }
+    }
 }
 impl Spec {
     pub(crate) fn validate(
@@ -54,17 +72,21 @@ impl Spec {
             path: format!("{p}/{field}"),
             message,
         };
-        if self.kind == "remote" {
+        if self.tag.is_empty() || self.tag.chars().count() > 512 {
+            return Err(error("tag", "invalid rule-set tag"));
+        }
+        if self.remote {
             self.endpoint = Some(Arc::new(
                 Endpoint::new(&self.url).map_err(|_| error("url", "invalid rule-set URL"))?,
             ));
-            if !self.http_client.detour.is_empty()
-                && !outbounds.contains_key(&self.http_client.detour)
-            {
+            if !self.detour.is_empty() && !outbounds.contains_key(&self.detour) {
                 return Err(error("http_client/detour", "unknown rule-set outbound"));
             }
-            self.interval = interval(&self.update_interval)
-                .ok_or_else(|| error("update_interval", "unsupported rule-set interval"))?;
+            if !(1..=31_536_000).contains(&self.interval.as_secs())
+                || self.interval.subsec_nanos() != 0
+            {
+                return Err(error("update_interval", "unsupported rule-set interval"));
+            }
             // Derived from URL and tag, not their literal bytes. The sing-box bbolt file is never opened.
             if let Some(path) = cache {
                 use sha2::{Digest, Sha256};
@@ -83,42 +105,16 @@ impl Spec {
                 self.cache = Some(cache_path.into());
             }
         }
-        let file = if self.kind == "local" {
-            &self.path
-        } else {
-            &self.initial_path
-        };
-        if let Some(path) = file {
+        if let Some(path) = &self.path {
             self.seed = Some(Arc::new(read_set(&base.join(path)).map_err(|_| {
                 error(
-                    if self.kind == "local" {
-                        "path"
-                    } else {
-                        "initial_path"
-                    },
+                    if !self.remote { "path" } else { "initial_path" },
                     "cannot read supported SRS destination IP set",
                 )
             })?));
         }
         Ok(())
     }
-}
-fn interval(text: &str) -> Option<Duration> {
-    if matches!(text, "" | "0s") {
-        return Some(Duration::from_secs(86400));
-    }
-    let (n, suffix) = text.split_at(text.find(|ch: char| !ch.is_ascii_digit())?);
-    let scale = match suffix {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86400,
-        _ => return None,
-    };
-    let sec = n.parse::<u64>().ok()?.checked_mul(scale)?;
-    (1..=31_536_000)
-        .contains(&sec)
-        .then(|| Duration::from_secs(sec))
 }
 fn read_set(path: &Path) -> io::Result<GeoSet> {
     GeoSet::parse(&crate::config::read_regular_file(path, MAX_FILE)?)
@@ -177,11 +173,11 @@ impl Table {
     pub fn inherit(&self, old: &crate::engine::Snapshot, specs: &[Spec]) -> View {
         let old_data = old.sets.view();
         let mut data = self.data.write().unwrap();
-        for spec in specs.iter().filter(|s| s.kind == "remote") {
+        for spec in specs.iter().filter(|s| s.remote) {
             if old.cfg.route.rule_set.iter().any(|s| {
                 s.tag == spec.tag
                     && s.url == spec.url
-                    && s.http_client.detour == spec.http_client.detour
+                    && s.detour == spec.detour
                     && s.cache == spec.cache
             }) && let Some(previous) = old_data.0.get(&spec.tag).filter(|v| v.updated.is_some())
                 && data
@@ -207,7 +203,7 @@ impl Table {
         Ok(pending)
     }
     pub fn remote<'a>(&self, specs: &'a [Spec]) -> impl Iterator<Item = &'a Spec> {
-        specs.iter().filter(|s| s.kind == "remote")
+        specs.iter().filter(|s| s.remote)
     }
     pub fn due(&self, spec: &Spec) -> Duration {
         let updated = self
@@ -278,7 +274,7 @@ async fn download(ctx: &Context, spec: &Spec) -> io::Result<Bytes> {
         .endpoint
         .as_ref()
         .ok_or_else(|| invalid("missing rule-set URL"))?;
-    let detour = (!spec.http_client.detour.is_empty()).then_some(spec.http_client.detour.as_str());
+    let detour = (!spec.detour.is_empty()).then_some(spec.detour.as_str());
     let stream = ctx.dial_tag(&endpoint.target, detour).await?;
     let stream = endpoint.wrap(stream).await?;
     let (mut client, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))

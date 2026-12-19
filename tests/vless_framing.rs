@@ -5,18 +5,27 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(feature = "vless-inbound")]
 #[tokio::test]
 async fn plain_udp_drains_relayed_frames_before_closing_on_remote_eof() -> io::Result<()> {
-    use hopium_core::{Config, Engine};
+    use hopium_core::{Config, Engine, Inbound, options::VlessServer};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{Duration, timeout};
 
     let remote = TcpListener::bind("127.0.0.1:0").await?;
-    let user = "01010101-0101-0101-0101-010101010101";
-    let cfg = serde_json::json!({
-        "inbounds":[{"type":"vless","users":[{"uuid":user}]}],
-        "outbounds":[{"type":"vless","server":"127.0.0.1","server_port":remote.local_addr()?.port(),
-                      "packet_encoding":"","uuid":user}]
-    });
-    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    let cfg = Config::builder()
+        .inbound(
+            "in",
+            Inbound::Vless(VlessServer {
+                listen: ([127, 0, 0, 1], 0).into(),
+                users: vec![[1; 16]],
+                reality: None,
+            }),
+        )
+        .outbound(
+            "peer",
+            hopium_core::Outbound::vless(remote.local_addr()?, [1; 16]),
+        )
+        .build()
+        .unwrap();
+    let engine = Engine::start(cfg).await?;
     timeout(Duration::from_secs(5), async {
         let tcp = TcpStream::connect(engine.listeners()[0].1).await?;
         let mut client = vless::client(tcp, &[1; 16], Command::Udp, "192.0.2.1", 53).await?;
@@ -48,17 +57,23 @@ async fn plain_udp_drains_relayed_frames_before_closing_on_remote_eof() -> io::R
 #[cfg(feature = "vless-inbound")]
 #[tokio::test]
 async fn plain_udp_forwards_bursts_in_both_directions() -> io::Result<()> {
-    use hopium_core::{Config, Engine};
+    use hopium_core::{Config, Engine, Inbound, options::VlessServer};
     use std::time::Duration;
     use tokio::{
         net::{TcpStream, UdpSocket},
         time::timeout,
     };
-    let cfg = Config::parse(
-        r#"{"inbounds":[{"type":"vless","listen":"127.0.0.1",
-            "users":[{"uuid":"01010101-0101-0101-0101-010101010101"}]}]}"#,
-    )
-    .unwrap();
+    let cfg = Config::builder()
+        .inbound(
+            "in",
+            Inbound::Vless(VlessServer {
+                listen: ([127, 0, 0, 1], 0).into(),
+                users: vec![[1; 16]],
+                reality: None,
+            }),
+        )
+        .build()
+        .unwrap();
     let engine = Engine::start(cfg).await?;
     let origin = UdpSocket::bind("127.0.0.1:0").await?;
     let tcp = TcpStream::connect(engine.listeners()[0].1).await?;

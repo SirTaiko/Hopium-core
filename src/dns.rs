@@ -17,11 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::{
+    config::check_count,
+    options::{self as opt, Condition, DnsAction, DnsMatch, DnsServer},
+};
+pub use fakeip::Migration as FakeIpMigration;
 use hickory_proto::{
     op::{Message, MessageType, OpCode, Query, ResponseCode},
     rr::{DNSClass, Name, RData, RecordType},
 };
-use serde::Deserialize;
 use tokio_rustls::rustls::pki_types::ServerName;
 
 use crate::{config::ConfigError, engine::Stream, wire::invalid};
@@ -62,120 +66,124 @@ pub(crate) trait DnsDial: Sync {
     ) -> impl Future<Output = io::Result<Vec<u8>>> + Send + 'a;
 }
 
-#[derive(Clone, PartialEq, Default, Deserialize)]
-#[serde(default)]
-struct Optimistic {
-    enabled: bool,
-    timeout: String,
-}
-
-#[derive(Clone, PartialEq, Deserialize, Default)]
-#[serde(default)]
+#[derive(Clone, PartialEq, Default)]
 pub(crate) struct DnsConfig {
-    optimistic: Optimistic,
-    #[serde(skip)]
     stale_window: Duration,
     servers: Vec<Server>,
-    #[serde(skip)]
     indices: HashMap<String, usize>,
     direct_mode_server: String,
     rules: Vec<DnsRule>,
-    #[serde(rename = "final")]
     default: String,
-    strategy: String,
+    strategy: opt::Strategy,
     disable_cache: bool,
-    #[serde(skip)]
     cache_path: Option<PathBuf>,
 }
 
-#[derive(Clone, PartialEq, Deserialize)]
-struct Server {
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(default)]
-    tag: String,
-    #[serde(default)]
-    server: String,
-    #[serde(skip)]
-    ip: Option<IpAddr>,
-    #[serde(default)]
-    domain_resolver: Option<crate::config::ResolverRef>,
-    #[serde(default)]
-    inet4_range: Option<Ipv4Net>,
-    #[serde(default)]
-    migration: fakeip::Migration,
-    #[serde(default)]
-    server_port: u16,
-    #[serde(default)]
-    detour: String,
-    #[serde(default)]
-    tls: DnsTls,
-    #[serde(default = "default_path")]
-    path: String,
-}
-fn default_path() -> String {
-    "/dns-query".to_owned()
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Transport {
+    #[default]
+    Local,
+    Udp,
+    Tcp,
+    Tls,
+    Https,
+    FakeIp,
 }
 
-#[derive(Clone, Deserialize, Default)]
-#[serde(default)]
+#[derive(Clone, PartialEq, Default)]
+struct Server {
+    kind: Transport,
+    tag: String,
+    server: String,
+    ip: Option<IpAddr>,
+    domain_resolver: Option<crate::config::ResolverRef>,
+    inet4_range: Option<Ipv4Net>,
+    migration: fakeip::Migration,
+    server_port: u16,
+    detour: String,
+    tls: DnsTls,
+    path: String,
+}
+
+impl Server {
+    fn prepare(tag: String, input: DnsServer, base: &Path, p: &str) -> Result<Self, ConfigError> {
+        let mut server = Self {
+            tag,
+            ..Self::default()
+        };
+        let (kind, remote, tls) = match input {
+            DnsServer::Local => {
+                server.kind = Transport::Local;
+                return Ok(server);
+            }
+            DnsServer::FakeIp { range, migration } => {
+                server.kind = Transport::FakeIp;
+                server.inet4_range = Some(range);
+                server.migration = migration;
+                return Ok(server);
+            }
+            DnsServer::Tcp(remote) => (Transport::Tcp, remote, None),
+            DnsServer::Udp(remote) => (Transport::Udp, remote, None),
+            DnsServer::Tls(remote, tls) => (Transport::Tls, remote, Some(tls)),
+            DnsServer::Https {
+                server: remote,
+                tls,
+                path,
+            } => {
+                server.path = path;
+                (Transport::Https, remote, Some(tls))
+            }
+        };
+        server.kind = kind;
+        server.server = remote.endpoint.host;
+        server.server_port = remote.endpoint.port;
+        server.domain_resolver = remote.resolver;
+        server.detour = remote.detour.unwrap_or_default();
+        if let Some(tls) = tls {
+            server.tls.server_name = tls.server_name;
+            if let Some(pem) = tls.certificate {
+                server
+                    .tls
+                    .certificate
+                    .push(crate::config::load_pem(pem, base, p, "certificate")?);
+            }
+        }
+        Ok(server)
+    }
+}
+
+#[derive(Clone, Default)]
 struct DnsTls {
     server_name: String,
-    #[serde(deserialize_with = "strings")]
     certificate: Vec<String>,
-    certificate_path: Option<PathBuf>,
-    #[serde(skip)]
     prepared: Option<(ServerName<'static>, tokio_rustls::TlsConnector)>,
 }
 
 impl PartialEq for DnsTls {
     fn eq(&self, other: &Self) -> bool {
         // The connector is derived from these values and the server kind.
-        self.server_name == other.server_name
-            && self.certificate == other.certificate
-            && self.certificate_path == other.certificate_path
+        self.server_name == other.server_name && self.certificate == other.certificate
     }
 }
-#[derive(Clone, PartialEq, Deserialize, Default)]
-#[serde(default)]
+
+#[derive(Clone, PartialEq)]
 struct DnsRule {
-    #[serde(rename = "type")]
-    kind: String,
-    mode: String,
-    rules: Vec<DnsRule>,
-    invert: bool,
-    #[serde(deserialize_with = "strings")]
-    domain_regex: Vec<String>,
-    #[serde(skip)]
-    patterns: Option<Patterns>,
-    #[serde(deserialize_with = "strings")]
-    domain: Vec<String>,
-    #[serde(deserialize_with = "strings")]
-    domain_suffix: Vec<String>,
-    #[serde(deserialize_with = "strings")]
-    query_type: Vec<String>,
-    action: String,
-    clash_mode: String,
-    server: String,
+    when: Condition<DnsPredicate>,
+    action: DnsAction,
 }
+
+#[derive(Clone, PartialEq)]
+struct DnsPredicate {
+    criteria: DnsMatch,
+    patterns: Option<Patterns>,
+}
+
 #[derive(Clone)]
 struct Patterns(regex::RegexSet);
 impl PartialEq for Patterns {
     fn eq(&self, other: &Self) -> bool {
         self.0.patterns() == other.0.patterns()
     }
-}
-fn strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany {
-        One(String),
-        Many(Vec<String>),
-    }
-    Ok(match OneOrMany::deserialize(d)? {
-        OneOrMany::One(one) => vec![one],
-        OneOrMany::Many(many) => many,
-    })
 }
 fn config_error(path: String, message: &'static str) -> ConfigError {
     ConfigError { path, message }
@@ -291,21 +299,68 @@ impl DnsConfig {
             default: "local".into(),
             indices: [("local".into(), 0)].into(),
             servers: vec![Server {
-                kind: "local".into(),
+                kind: Transport::Local,
                 tag: "local".into(),
-                server: String::new(),
-                ip: None,
-                domain_resolver: None,
-                inet4_range: None,
-                migration: Default::default(),
                 server_port: 53,
-                detour: String::new(),
-                tls: Default::default(),
-                path: default_path(),
+                ..Server::default()
             }],
             ..Self::default()
         }
     }
+
+    pub(crate) fn prepare(options: opt::Dns, base: &Path) -> Result<Self, ConfigError> {
+        check_count("$/dns/servers", options.servers.len(), 128)?;
+        check_count("$/dns/rules", options.rules.len(), 1024)?;
+        if options.disable_cache && options.optimistic.is_some() {
+            return Err(config_error(
+                "$/dns/optimistic/enabled".into(),
+                "optimistic conflicts with disable_cache",
+            ));
+        }
+        let stale_window = match options.optimistic {
+            None => Duration::ZERO,
+            Some(timeout) if timeout.is_zero() => Duration::from_secs(3 * 86400),
+            Some(timeout) if timeout <= Duration::from_secs(31_536_000) => timeout,
+            _ => {
+                return Err(config_error(
+                    "$/dns/optimistic/timeout".into(),
+                    "invalid cache duration",
+                ));
+            }
+        };
+        let rules = options
+            .rules
+            .into_iter()
+            .enumerate()
+            .map(|(i, rule)| {
+                let when =
+                    rule.when
+                        .compile(&format!("$/dns/rules/{i}"), 128, &DnsPredicate::prepare)?;
+                Ok(DnsRule {
+                    when,
+                    action: rule.action,
+                })
+            })
+            .collect::<Result<_, ConfigError>>()?;
+        Ok(Self {
+            servers: options
+                .servers
+                .into_iter()
+                .enumerate()
+                .map(|(i, (tag, server))| {
+                    Server::prepare(tag, server, base, &format!("$/dns/servers/{i}"))
+                })
+                .collect::<Result<_, _>>()?,
+            rules,
+            stale_window,
+            direct_mode_server: options.direct_mode_server,
+            default: options.default,
+            strategy: options.strategy,
+            disable_cache: options.disable_cache,
+            ..Self::default()
+        })
+    }
+
     pub(crate) fn has_server(&self, tag: &str) -> bool {
         self.indices.contains_key(tag)
     }
@@ -331,24 +386,7 @@ impl DnsConfig {
     pub(crate) fn validate(
         &mut self,
         outbounds: &HashMap<String, usize>,
-        base: &Path,
     ) -> Result<(), ConfigError> {
-        if self.disable_cache && self.optimistic.enabled {
-            return Err(config_error(
-                "$/dns/optimistic/enabled".into(),
-                "optimistic conflicts with disable_cache",
-            ));
-        }
-        let window =
-            crate::urltest::duration(&self.optimistic.timeout, Duration::from_secs(3 * 86400))
-                .ok_or_else(|| {
-                    config_error("$/dns/optimistic/timeout".into(), "invalid cache duration")
-                })?;
-        self.stale_window = if self.optimistic.enabled {
-            window
-        } else {
-            Duration::ZERO
-        };
         self.indices.clear();
         let mut fake = false;
         for (i, s) in self.servers.iter_mut().enumerate() {
@@ -359,7 +397,7 @@ impl DnsConfig {
             if self.indices.insert(s.tag.clone(), i).is_some() {
                 return Err(config_error(format!("{p}/tag"), "duplicate DNS server tag"));
             }
-            if s.kind == "fakeip" {
+            if s.kind == Transport::FakeIp {
                 if !cfg!(feature = "fakeip") {
                     return Err(config_error(
                         format!("{p}/type"),
@@ -376,7 +414,7 @@ impl DnsConfig {
                 if self.cache_path.is_none() {
                     return Err(config_error(
                         format!("{p}/type"),
-                        "FakeIP requires enabled persistent cache_file with store_fakeip",
+                        "FakeIP requires persistent cache with store_fakeip",
                     ));
                 }
                 let pool = s.inet4_range.ok_or_else(|| {
@@ -393,7 +431,7 @@ impl DnsConfig {
                 continue;
             }
             s.ip = s.server.parse().ok();
-            if s.kind != "local" && s.ip.is_none() && !crate::wire::valid_name(&s.server) {
+            if s.kind != Transport::Local && s.ip.is_none() && !crate::wire::valid_name(&s.server) {
                 return Err(config_error(
                     format!("{p}/server"),
                     "invalid DNS transport host",
@@ -403,40 +441,25 @@ impl DnsConfig {
                 return Err(config_error(format!("{p}/detour"), "unknown DNS outbound"));
             }
             if s.server_port == 0 {
-                s.server_port = match s.kind.as_str() {
-                    "https" => 443,
-                    "tls" => 853,
+                s.server_port = match s.kind {
+                    Transport::Https => 443,
+                    Transport::Tls => 853,
                     _ => 53,
                 };
             }
-            if matches!(s.kind.as_str(), "tls" | "https") {
+            if matches!(s.kind, Transport::Tls | Transport::Https) {
                 if s.tls.server_name.is_empty() {
                     s.tls.server_name = s.server.to_string();
                 }
                 let name = ServerName::try_from(s.tls.server_name.clone()).map_err(|_| {
                     config_error(format!("{p}/tls/server_name"), "invalid TLS server name")
                 })?;
-                if let Some(path) = s.tls.certificate_path.take() {
-                    if !s.tls.certificate.is_empty() {
-                        return Err(config_error(
-                            format!("{p}/tls/certificate"),
-                            "choose either inline CA or certificate path",
-                        ));
-                    }
-                    let pem = crate::config::read_pem(&base.join(path)).map_err(|_| {
-                        config_error(
-                            format!("{p}/tls/certificate_path"),
-                            "cannot read DNS CA file within size limit",
-                        )
-                    })?;
-                    s.tls.certificate.push(pem);
-                }
-                let client = s.tls.client(s.kind == "https").map_err(|_| {
+                let client = s.tls.client(s.kind == Transport::Https).map_err(|_| {
                     config_error(format!("{p}/tls/certificate"), "invalid DNS trust anchors")
                 })?;
                 s.tls.prepared = Some((name, client));
             }
-            if s.kind == "https"
+            if s.kind == Transport::Https
                 && (!s.path.starts_with('/')
                     || s.path.starts_with("//")
                     || s.path.parse::<hyper::http::uri::PathAndQuery>().is_err())
@@ -460,36 +483,43 @@ impl DnsConfig {
         if !self.has_server(&self.default) {
             return Err(config_error("$/dns/final".into(), "unknown DNS server"));
         }
-        for (i, r) in self.rules.iter_mut().enumerate() {
-            if r.action != "predefined" && !self.indices.contains_key(&r.server) {
+        for (i, rule) in self.rules.iter().enumerate() {
+            if let DnsAction::Route(server) = &rule.action
+                && !self.indices.contains_key(server)
+            {
                 return Err(config_error(
                     format!("$/dns/rules/{i}/server"),
                     "unknown DNS server",
                 ));
             }
-            r.validate(&format!("$/dns/rules/{i}"), 0)?;
         }
         Ok(())
     }
 }
 
-impl DnsRule {
-    fn validate(&mut self, p: &str, depth: usize) -> Result<(), ConfigError> {
-        if depth >= 16 {
+impl DnsPredicate {
+    fn prepare(mut criteria: DnsMatch, p: &str) -> Result<Self, ConfigError> {
+        check_count(format!("{p}/query_type"), criteria.query_types.len(), 256)?;
+        check_count(
+            format!("{p}/domain_regex"),
+            criteria.domain_regex.len(),
+            256,
+        )?;
+        if criteria
+            .domain_regex
+            .iter()
+            .any(|v| v.is_empty() || v.chars().count() > 512)
+        {
             return Err(config_error(
-                p.to_owned(),
-                "logical DNS rule is nested too deeply",
+                format!("{p}/domain_regex"),
+                "invalid DNS regex length",
             ));
         }
-        if self.kind == "logical" {
-            for (i, rule) in self.rules.iter_mut().enumerate() {
-                rule.validate(&format!("{p}/rules/{i}"), depth + 1)?;
-            }
-            return Ok(());
-        }
-        if !self.domain_regex.is_empty() {
-            self.patterns = Some(Patterns(
-                regex::RegexSetBuilder::new(&self.domain_regex)
+        let patterns = if criteria.domain_regex.is_empty() {
+            None
+        } else {
+            Some(Patterns(
+                regex::RegexSetBuilder::new(&criteria.domain_regex)
                     .size_limit(128 * 1024)
                     .dfa_size_limit(128 * 1024)
                     .build()
@@ -499,12 +529,13 @@ impl DnsRule {
                             "invalid or oversized DNS regular expression",
                         )
                     })?,
-            ));
-        }
+            ))
+        };
         for (field, values) in [
-            ("domain", &mut self.domain),
-            ("domain_suffix", &mut self.domain_suffix),
+            ("domain", &mut criteria.domains),
+            ("domain_suffix", &mut criteria.domain_suffixes),
         ] {
+            check_count(format!("{p}/{field}"), values.len(), 256)?;
             for (j, v) in values.iter_mut().enumerate() {
                 v.make_ascii_lowercase();
                 let hostname = if field == "domain_suffix" {
@@ -523,41 +554,28 @@ impl DnsRule {
                 }
             }
         }
-        if self.clash_mode.is_empty()
-            && self.domain.is_empty()
-            && self.domain_suffix.is_empty()
-            && self.query_type.is_empty()
-            && self.domain_regex.is_empty()
-        {
+        if criteria == DnsMatch::default() {
             return Err(config_error(p.to_owned(), "empty DNS rule"));
         }
-        Ok(())
+        Ok(Self { criteria, patterns })
     }
+
     fn matches(&self, name: &str, mode: &str, ty: RecordType) -> bool {
-        if self.kind == "logical" {
-            let matches = |r: &DnsRule| r.matches(name, mode, ty);
-            let matched = if self.mode == "and" {
-                self.rules.iter().all(matches)
-            } else {
-                self.rules.iter().any(matches)
-            };
-            return matched != self.invert;
-        }
+        let c = &self.criteria;
         let domain_match =
-            self.domain.is_empty() && self.domain_suffix.is_empty() && self.patterns.is_none()
+            c.domains.is_empty() && c.domain_suffixes.is_empty() && self.patterns.is_none()
                 || self.patterns.as_ref().is_some_and(|p| p.0.is_match(name))
-                || self.domain.iter().any(|d| d == name)
-                || self.domain_suffix.iter().any(|s| {
+                || c.domains.iter().any(|d| d == name)
+                || c.domain_suffixes.iter().any(|s| {
                     if s.starts_with('.') {
-                        return name.ends_with(s);
+                        name.ends_with(s)
+                    } else {
+                        name == s || name.strip_suffix(s).is_some_and(|p| p.ends_with('.'))
                     }
-                    name == s || name.strip_suffix(s).is_some_and(|p| p.ends_with('.'))
                 });
-        let matched = (self.clash_mode.is_empty() || self.clash_mode.eq_ignore_ascii_case(mode))
+        c.mode.is_none_or(|m| m.as_str().eq_ignore_ascii_case(mode))
             && domain_match
-            && (self.query_type.is_empty()
-                || self.query_type.iter().any(|kind| kind == <&str>::from(ty)));
-        matched != self.invert
+            && (c.query_types.is_empty() || c.query_types.contains(&ty))
     }
 }
 pub(crate) struct Resolver {
@@ -637,24 +655,25 @@ impl Resolver {
             }
         } else {
             for rule in &cfg.rules {
-                if !rule.matches(name, mode, ty) {
+                if rule.when.evaluate(&|p| Some(p.matches(name, mode, ty))) != Some(true) {
                     continue;
                 }
-                if rule.action == "predefined" {
+                let DnsAction::Route(server) = &rule.action else {
                     return Ok(None);
-                }
-                let candidate = index(&rule.server)?;
-                if inbound_dns || cfg.servers[candidate].kind != "fakeip" {
+                };
+                let candidate = index(server)?;
+                if inbound_dns || cfg.servers[candidate].kind != Transport::FakeIp {
                     return Ok(Some(candidate));
                 }
             }
             index(&cfg.default)?
         };
-        if cfg.servers[idx].kind == "fakeip" && !inbound_dns {
+        if cfg.servers[idx].kind == Transport::FakeIp && !inbound_dns {
             return Err(invalid("FakeIP cannot resolve an outbound destination"));
         }
         Ok(Some(idx))
     }
+    #[cfg(test)]
     pub(crate) async fn lookup(
         &self,
         name: &str,
@@ -663,8 +682,15 @@ impl Resolver {
         context_epoch: u64,
         dial: &impl DnsDial,
     ) -> io::Result<Vec<IpAddr>> {
-        self.lookup_with_strategy(name, explicit_server, mode, context_epoch, None, dial)
-            .await
+        self.lookup_with_strategy(
+            name,
+            explicit_server,
+            mode,
+            context_epoch,
+            opt::Strategy::Default,
+            dial,
+        )
+        .await
     }
     pub(crate) async fn lookup_with_strategy(
         &self,
@@ -672,7 +698,7 @@ impl Resolver {
         explicit_server: Option<&str>,
         mode: &str,
         context_epoch: u64,
-        strategy: Option<&str>,
+        strategy: opt::Strategy,
         dial: &impl DnsDial,
     ) -> io::Result<Vec<IpAddr>> {
         if let Ok(ip) = name.parse() {
@@ -691,13 +717,17 @@ impl Resolver {
             };
             self.family(&name, ty, server, context_epoch, dial).await
         };
-        let strategy = strategy.filter(|s| !s.is_empty()).unwrap_or(&cfg.strategy);
+        let strategy = if strategy == opt::Strategy::Default {
+            cfg.strategy
+        } else {
+            strategy
+        };
         let values = match strategy {
-            "ipv4_only" => lookup(RecordType::A).await?,
-            "ipv6_only" => lookup(RecordType::AAAA).await?,
+            opt::Strategy::Ipv4Only => lookup(RecordType::A).await?,
+            opt::Strategy::Ipv6Only => lookup(RecordType::AAAA).await?,
             _ => {
                 let (v4, v6) = tokio::join!(lookup(RecordType::A), lookup(RecordType::AAAA));
-                let (preferred, other) = if strategy == "prefer_ipv6" {
+                let (preferred, other) = if strategy == opt::Strategy::PreferIpv6 {
                     (v6, v4)
                 } else {
                     (v4, v6)
@@ -762,15 +792,15 @@ impl Resolver {
             .trim_end_matches('.')
             .to_ascii_lowercase();
         let ty = q.query_type();
-        let filtered = (self.config.strategy == "ipv4_only" && ty == RecordType::AAAA)
-            || (self.config.strategy == "ipv6_only" && ty == RecordType::A);
+        let filtered = (self.config.strategy == opt::Strategy::Ipv4Only && ty == RecordType::AAAA)
+            || (self.config.strategy == opt::Strategy::Ipv6Only && ty == RecordType::A);
         let selected = if filtered {
             None
         } else {
             self.select(&name, ty, None, mode, true)?
         };
         let mut reply = if let Some(server) = selected
-            && self.config.servers[server].kind != "fakeip"
+            && self.config.servers[server].kind != Transport::FakeIp
         {
             self.cached_query(&request, server, dial.epoch(), dial)
                 .await?
@@ -807,9 +837,9 @@ impl Resolver {
         };
         if ty == RecordType::HTTPS {
             use hickory_proto::rr::rdata::{SVCB, svcb::SvcParamKey};
-            let excluded = match self.config.strategy.as_str() {
-                "ipv4_only" => Some(SvcParamKey::Ipv6Hint),
-                "ipv6_only" => Some(SvcParamKey::Ipv4Hint),
+            let excluded = match self.config.strategy {
+                opt::Strategy::Ipv4Only => Some(SvcParamKey::Ipv6Hint),
+                opt::Strategy::Ipv6Only => Some(SvcParamKey::Ipv4Hint),
                 _ => None,
             };
             if let Some(excluded) = excluded {

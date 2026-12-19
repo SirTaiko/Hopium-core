@@ -1,4 +1,4 @@
-//! Set SING_BOX_BIN and HOPIUM_CORE_BIN to absolute executable paths and run the ignored tests.
+//! Interoperability between the Rust transport and an external SING_BOX_BIN.
 use hopium_hysteria2::{
     BbrProfile, ClientConfig, CongestionControl, Request, Server, ServerConfig,
 };
@@ -99,11 +99,7 @@ impl Lab {
             bin,
         }
     }
-    async fn peer(&self, config: Value) -> Peer {
-        self.run(&self.bin, config).await
-    }
-
-    async fn run(&self, bin: &std::path::Path, mut config: Value) -> Peer {
+    async fn peer(&self, mut config: Value) -> Peer {
         config["log"] = json!({"level":"warn"});
         // Pick one TCP port per process, after the previous peer has
         // bound its listener. Two independent binds to :0 can reuse a port.
@@ -113,7 +109,7 @@ impl Lab {
         fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
         let mut peer = Peer {
             socks_port: ready,
-            child: Command::new(bin)
+            child: Command::new(&self.bin)
                 .args(["run", "-c"])
                 .arg(path)
                 .current_dir(self.dir.path())
@@ -441,92 +437,5 @@ async fn verify_socks(socks_port: u16, tcp_addr: String, udp_addr: String) {
         let mut buf = vec![0; 65535];
         let (got, _) = socket.recv_from(&mut buf).await.unwrap();
         assert_eq!(&buf[..got], datagram);
-    }
-}
-
-#[tokio::test]
-#[ignore = "requires SING_BOX_BIN, HOPIUM_CORE_BIN and openssl"]
-async fn command_line_both_directions() {
-    timeout(Duration::from_secs(30), exercise_binaries())
-        .await
-        .expect("interop deadline");
-}
-
-async fn exercise_binaries() {
-    let lab = Lab::new();
-    let core =
-        fs::canonicalize(env::var_os("HOPIUM_CORE_BIN").expect("set HOPIUM_CORE_BIN")).unwrap();
-    let (tcp, udp) = echoes().await;
-    for (client, server) in [(&core, &lab.bin), (&lab.bin, &core)] {
-        let tunnel = free_udp().await;
-        let mut server_config = json!({
-            "inbounds":[{
-                "type":"hysteria2", "tag":"hy", "listen":"127.0.0.1", "listen_port":tunnel,
-                "users":[{"name":"lab", "password":"loopback-secret"}],
-                "tls":{"enabled":true, "certificate_path":"cert.pem", "key_path":"key.pem"}
-            }],
-            "outbounds":[{"type":"direct", "tag":"direct"}],
-            "route":{"final":"direct"}
-        });
-        // A valid port for the offline parser check. Lab::run assigns the
-        // actual ephemeral port for each invocation.
-        let mut client_config = json!({
-            "inbounds":[{"type":"socks", "tag":"local", "listen":"127.0.0.1", "listen_port":1080}],
-            "outbounds":[{
-                "type":"hysteria2", "tag":"hy", "server":"127.0.0.1", "server_port":tunnel,
-                "password":"loopback-secret",
-                "tls":{"enabled":true,"server_name":"localhost","certificate_path":"cert.pem"}
-            }],
-            "route":{"final":"hy"}
-        });
-        let (bad_field, mut bad_config, field_path) = if client == &core {
-            (
-                "outbounds",
-                client_config.clone(),
-                "$/outbounds/0/bbr_profile",
-            )
-        } else {
-            (
-                "inbounds",
-                server_config.clone(),
-                "$/inbounds/0/bbr_profile",
-            )
-        };
-        bad_config[bad_field][0]["bbr_profile"] = "impossible".into();
-        let bad_file = lab.dir.path().join("bad-bbr.json");
-        fs::write(&bad_file, serde_json::to_vec(&bad_config).unwrap()).unwrap();
-        let result = Command::new(&core)
-            .args(["check", "-c"])
-            .arg(bad_file)
-            .output()
-            .unwrap();
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains(field_path));
-
-        for name in ["", "conservative", "standard", "aggressive"] {
-            server_config["inbounds"][0]["bbr_profile"] = name.into();
-            client_config["outbounds"][0]["bbr_profile"] = name.into();
-            let _server = lab.run(server, server_config.clone()).await;
-            let client_peer = lab.run(client, client_config.clone()).await;
-            let proxy = client_peer.socks_port;
-            verify_socks(proxy, tcp.clone(), udp.clone()).await;
-            let (stream, _) = socks(proxy, 1, tcp.parse().unwrap()).await;
-            verify_bulk(stream).await;
-        }
-        // Exercise both binary config parsers and force a cap on the native sender.
-        let outbound = &mut client_config["outbounds"][0];
-        let inbound = &mut server_config["inbounds"][0];
-        outbound["down_mbps"] = 10.into();
-        if client == &core {
-            inbound["down_mbps"] = 1.into();
-            inbound["ignore_client_bandwidth"] = true.into();
-            outbound["up_mbps"] = 10.into();
-        } else {
-            inbound["up_mbps"] = 1.into();
-        }
-        let _server = lab.run(server, server_config).await;
-        let client_peer = lab.run(client, client_config).await;
-        let (stream, _) = socks(client_peer.socks_port, 1, tcp.parse().unwrap()).await;
-        verify_fixed_rate(stream).await;
     }
 }

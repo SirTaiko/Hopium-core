@@ -1,6 +1,6 @@
 # Правила маршрута, процессы и GeoIP
 
-Ядро применяет `route.rules` в порядке JSON. Действия `sniff` и `resolve` дополняют сведения о соединении и переходят к следующему правилу. `route`, `reject` и `hijack-dns` завершают выбор. Исключения по доменам, процессам, CIDR и умолчанию получают тот приоритет, который записан генератором. Для условий `logical` доступны `and`, `or`, `invert` и вложенные правила глубиной до 16 уровней. Схема содержит поддержанные поля и действия. [JSON Schema](config.schema.json)
+Ядро обрабатывает `Routing::rules` по порядку. Действия `Action::Sniff` и `Action::Resolve` дополняют сведения о соединении и переходят к следующему правилу. `Route`, `Reject` и `HijackDns` завершают выбор. Условия `Condition::All`, `Any` и инверсия через `!` поддерживают вложенность до 16 уровней. См. [типы правил](../src/options/routing.rs) и [пример изменения правил](../examples/reload.rs).
 
 Результат `resolve` доступен последующим IP/CIDR и SRS-правилам. В частности, сочетание доменного правила с инверсией `0.0.0.0/0` позволяет выбрать DNS, пока IPv4-адрес неизвестен. FakeIP восстанавливает имя до проверки предикатов. Для ограниченного IPv6 применим такой же предикат с обеими сетями `0.0.0.0/0` и `::/0`. `ip_is_private` учитывает частные, loopback, link-local, multicast и unspecified адреса соответствующего семейства. [Контракт DNS](dns.md)
 
@@ -20,7 +20,7 @@
 
 `route.rule_set` поддерживает `type: "local"` с `path` и `type: "remote"` с `url`, `initial_path`, `update_interval`, `http_client.detour`. Требуются явные `tag` и `format: "binary"`. Читатель поддерживает SRS v1–v5 для GeoIP-наборов, содержащих обычные правила с единственным `ip_cidr`, обе IP-семьи и инверсию. Выбор диапазона выполняется двоичным поиском. Наборы с другими типами бинарных элементов отклоняются при проверке или обновлении.
 
-Относительные пути CLI отсчитываются от рабочего каталога. В библиотеке базовый каталог указывается в `Config::parse_at`. `check` проверяет формат и целостность указанного локального или начального файла без подключения к сети. При запуске удалённого набора действуют следующие источники в порядке предпочтения.
+Базовый каталог для относительных путей указывается в `ConfigBuilder::build_at`. Ядро проверяет формат и целостность указанного локального или начального файла без подключения к сети. При запуске удалённого набора действуют следующие источники в порядке предпочтения.
 
 1. Валидная собственная копия последней загрузки, если включён `experimental.cache_file.enabled`.
 2. Указанный `initial_path` с данными, подготовленными владельцем конфигурации.
@@ -37,8 +37,8 @@
 ```sh
 cargo test --release --locked --test split_route
 SING_BOX_BIN=/path/to/sing-box cargo test --release --locked --lib original_compiler_and_matcher -- --ignored
-python3 tests/process_route.py --core target/release/hopium-core
-python3 tests/sniff_peer.py --core target/release/hopium-core --sing-box /path/to/sing-box
+(cd ../Hopium-CLI && python3 tests/process_route.py --core target/release/hopium-cli)
+(cd ../Hopium-CLI && python3 tests/sniff_peer.py --core target/release/hopium-cli --sing-box /path/to/sing-box)
 ```
 
 Дополнительно можно указать `HOPIUM_TEST_GEOIP_SEED=/path/to/geoip-ru.srs`, чтобы сравнить границы конкретного набора с эталонным matcher. На Linux и Windows Server 2022 проверены положительное условие `process_name` для Python и блокирование того же запроса от второго процесса Rust. Тест sniff на Linux пропустил байты TLS из OpenSSL и QUIC Initial из Hysteria2 sing-box `1.14.6` и `1.15.0-alpha.15` для выбранного SNI и отклонил другой SNI. На Windows тот же тест прошёл с `1.14.6`. Тесты remote SRS проверяют изолированный SOCKS-выход обновлений, сохранение рабочего набора после испорченного ответа и восстановление из локального кэша при перезапуске.

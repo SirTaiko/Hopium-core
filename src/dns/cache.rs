@@ -214,7 +214,7 @@ impl Resolver {
         }
         // Preserve any preloaded response, but never populate the cache
         // from the OS. Use the original question instead of decoding it again.
-        if self.config.servers[server].kind == "local" {
+        if self.config.servers[server].kind == super::Transport::Local {
             return tokio::time::timeout(
                 super::transport::EXCHANGE_TIMEOUT,
                 self.local_query(request, dial, key.query),

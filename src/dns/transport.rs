@@ -25,7 +25,7 @@ use tokio_rustls::{
 };
 use tokio_util::task::AbortOnDropHandle;
 
-use super::{DnsDial, DnsTls, Server};
+use super::{DnsDial, DnsTls, Server, Transport};
 use crate::{engine::Stream, wire::invalid};
 
 /// A hint per physical resolver. A LAN change or transport failure can make
@@ -157,7 +157,7 @@ impl Server {
                 let dest = SocketAddr::new(ip, self.server_port);
                 let mut reply = self.exchange_at(dial, packet, false, dest, until).await?;
                 super::check_envelope(&reply, id, question)?;
-                if reply.truncated() && self.kind == "udp" {
+                if reply.truncated() && self.kind == Transport::Udp {
                     // Retry the exact responder and detour. A second bootstrap
                     // could reorder the addresses or return a different set.
                     reply = self.exchange_at(dial, packet, true, dest, until).await?;
@@ -177,14 +177,14 @@ impl Server {
         until: Instant,
     ) -> io::Result<Message> {
         let detour = (!self.detour.is_empty()).then_some(self.detour.as_str());
-        let bytes = if self.kind == "udp" && !tcp_fallback {
+        let bytes = if self.kind == Transport::Udp && !tcp_fallback {
             dial.udp(dest, detour, packet, until).await?
         } else {
             let stream = dial.tcp(dest, detour, until).await?;
-            match self.kind.as_str() {
-                "udp" | "tcp" => framed(stream, packet).await?,
-                "tls" | "https" => {
-                    let https = self.kind == "https";
+            match self.kind {
+                Transport::Udp | Transport::Tcp => framed(stream, packet).await?,
+                Transport::Tls | Transport::Https => {
+                    let https = self.kind == Transport::Https;
                     let (name, client) = self
                         .tls
                         .prepared

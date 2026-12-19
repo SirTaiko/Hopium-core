@@ -8,6 +8,7 @@ resolver = "3"
 members = [".", "crates/hysteria2", "crates/reality-server"]
 
 [package]
+autobins = false
 name = "hopium-core"
 version = "0.1.0"
 edition = "2024"
@@ -17,7 +18,7 @@ publish = false
 description = "Embeddable network proxy engine"
 
 [features]
-default = ["cli-api", "client", "server"]
+default = ["client", "server"]
 client = ["tun", "fakeip", "process"]
 tun = ["dep:libloading", "dep:tun-rs", "dep:netconfig-rs", "dep:etherparse"]
 process = ["dep:netstat2"]
@@ -25,7 +26,6 @@ fakeip = ["dep:rusqlite"]
 server = ["vless-inbound", "hysteria2-inbound"]
 hysteria2-inbound = ["hopium-hysteria2/server"]
 vless-inbound = ["dep:hopium-reality-server"]
-cli-api = ["dep:prost", "dep:tokio-stream", "dep:tonic", "dep:tonic-build", "dep:tonic-prost"]
 
 [dependencies]
 # Require the HRR-capable backend even when built in a separate workspace.
@@ -56,31 +56,22 @@ hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = {version = "0.1", features = ["tokio"] }
 subtle = "2.6"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
-ipnet = { version = "2", features = ["serde"] }
-jsonschema = { version = "=0.66.0", default-features = false, features = ["macros"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+ipnet = "2"
 thiserror = "2"
-tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "macros", "sync", "signal", "time"] }
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "macros", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = "1"
 xray-routing = { git = "https://github.com/aimalygin/xray-rust", rev = "3d9adae86f922327db5b12ca03f57125a62eab63" }
 xray-transport = { git = "https://github.com/aimalygin/xray-rust", rev = "3d9adae86f922327db5b12ca03f57125a62eab63" }
-serde_path_to_error = "0.1"
-prost = { version = "0.14", optional = true }
-tokio-stream = { version = "0.1", features = ["net"], optional = true }
-tonic = { version = "0.14", default-features = false, features = ["server", "router", "codegen"], optional = true }
-tonic-prost = { version = "0.14", optional = true }
-
-[build-dependencies]
-tonic-build = { version = "0.14", default-features = false, optional = true }
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 # Opt in only on the architecture where the AES-GCM fast path was measured.
 shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["reality-ring-aes"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Only used to decode systemd-resolved and iproute2 responses.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 netlink-sys = "0.8"
 netlink-packet-core = "0.9"
 netlink-packet-route = "0.33"
@@ -93,7 +84,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 netstat2 = { version = "0.11.2", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
+serde_json = "1"
+tokio = { version = "1", features = ["test-util", "signal"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
 
 [[example]]

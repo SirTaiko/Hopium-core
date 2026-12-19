@@ -24,6 +24,7 @@ use tun_rs::AsyncDevice;
 #[cfg(test)]
 mod tests;
 
+use crate::config::{InboundKind, OutboundKind};
 use crate::{
     config::{Inbound, Optimisation},
     datagram::{UDP_BURST_QUEUE, UDP_FLOW_QUEUE, UdpQueueDrops, forward},
@@ -203,7 +204,7 @@ impl Control {
     }
 
     pub fn can_update(&self, before: &Inbound, after: &Inbound) -> bool {
-        if self.external || before.kind != "tun" {
+        if self.external || before.kind != InboundKind::Tun {
             return false;
         }
         #[cfg(windows)]
@@ -455,7 +456,7 @@ impl Prepared {
         // before tun-rs closes the device that owns the adapter.
         #[cfg(windows)]
         let session = pending_session;
-        let routes = if cfg.auto_route || cfg.dns_mode != "disabled" {
+        let routes = if cfg.auto_route || cfg.dns_mode != crate::options::TunDns::Disabled {
             Some(crate::platform::Routes::install(cfg, &device)?)
         } else {
             None
@@ -899,7 +900,9 @@ async fn udp_flows(
             // A VLESS stream can stop reading at a frame boundary while its
             // writer catches up. Don't drop replies just because forward and
             // respond share one task. Other transports must stay nonblocking.
-            let stream = flow.out().is_some_and(|out| out.kind == "vless");
+            let stream = flow
+                .out()
+                .is_some_and(|out| out.kind == OutboundKind::Vless);
             let (send, mut replies) =
                 mpsc::channel::<Bytes>(if stream { 4 } else { UDP_BURST_QUEUE });
             let sink = if stream {

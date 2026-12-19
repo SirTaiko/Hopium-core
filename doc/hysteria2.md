@@ -6,19 +6,13 @@
 
 ## Подтверждение назначения и `fast_open`
 
-По умолчанию клиент ждёт успешного `TCPResponse` от сервера. Для выхода `type = "hysteria2"` можно указать `"fast_open": true`. Это расширение Hopium-core по образцу [Fast Open клиента Hysteria](https://v2.hysteria.network/docs/advanced/Full-Client-Config/#fast-open). При переносе конфигурации в sing-box уберите поле. В библиотеке такой же выбор дают методы `Client::open_tcp` и `Client::open_tcp_fast`.
+По умолчанию клиент ждёт успешного `TCPResponse` от сервера. Для ранней отправки задайте `Hysteria2Client::fast_open` при создании [параметров выхода](../src/options/transport.rs). Это расширение Hopium-core по образцу [Fast Open клиента Hysteria](https://v2.hysteria.network/docs/advanced/Full-Client-Config/#fast-open). На уровне транспорта доступны методы `Client::open_tcp` и `Client::open_tcp_fast`.
 
 Быстрый режим разрешает отправить данные приложения сразу после запроса TCP по уже аутентифицированному соединению QUIC. Клиент продолжает проверять TLS и авторизацию. QUIC 0-RTT не используется. При первом чтении ядро разбирает [ответ сервера](https://v2.hysteria.network/docs/developers/Protocol/#proxy-requests) вместе с сообщением и заполнением. При отмене чтения оно сохраняет состояние разбора. На подтверждение действует общий десятисекундный срок с открытия потока.
 
 **Цена раннего ответа.** SOCKS5 и HTTP CONNECT могут уже сообщить об успехе, когда сервер ещё только открывает назначение. Если затем приходит отказ, ядро закрывает поток. В API первое чтение вернёт ошибку. Повторно отправлять пользовательские данные на другой адрес ядро не будет. Для последовательного перебора нескольких IP, DNS через другой выход, URLTest и `Engine::probe` остаётся обязательное подтверждение. Параметр не меняет UDP. [Тесты с настоящим сервером на loopback](../tests/hysteria_fast_open.rs)
 
-Для проверки на [локальном примере](../examples/client.json) можно создать копию клиентской конфигурации в каталоге с тестовым сертификатом из [инструкции по запуску](guide.md#локальная-пара-hysteria2). Укажите в переменной `CORE` абсолютный путь к исполняемому файлу Hopium-core. В примере один выход Hysteria2. В своей конфигурации выберите нужный выход по тегу.
-
-```bash
-umask 077
-jq '(.outbounds[] | select(.type == "hysteria2") | .fast_open) = true' client.json > client-fast.json
-"$CORE" check -c client-fast.json
-```
+В [локальном примере Hopium-CLI](../../Hopium-CLI/doc/guide.md#локальная-пара-hysteria2) этому параметру соответствует поле `fast_open` у выхода Hysteria2.
 
 ## Передача TCP через Hysteria2 в Linux
 
@@ -32,7 +26,7 @@ jq '(.outbounds[] | select(.type == "hysteria2") | .fast_open) = true' client.js
 
 ## Сборка и производительность
 
-Для QUIC используются ring и htrio-quinn-udp. Параметры сборки описаны в [руководстве по оптимизации CLI](build-optimisation.md).
+Для QUIC используются ring и htrio-quinn-udp. Параметры сборки описаны в [руководстве по оптимизации CLI](../../Hopium-CLI/doc/build-optimisation.md).
 
 В Linux для входящего TCP в профиле `server` с выходом Direct первые 256 КиБ ответа сервер читает блоками до 16 КиБ. Затем буфер снова может расти до 128 КиБ. В течение первых 2 МиБ ответа после записи целого блока в QUIC сервер передаёт управление Tokio, если с предыдущего переключения накопилось хотя бы 8 КиБ.
 
@@ -274,14 +268,15 @@ sudo unshare --net --mount --propagation private -- \
 Короткий Linux-тест поднимает две изолированные сетевые среды, синтетический DNS и два настоящих сервера sing-box. Он меняет DNS A→B и отдельно шлюз при неизменных IP, интерфейсе и адресе источника. Проверяются ответы на новых и прежних TCP/UDP, освобождение старого сокета процесса, краткая потеря пакетов, аварийный рестарт независимого peer и ответ со второго IP при недоступном первом.
 
 ```bash
-cargo build --release --locked --bin hopium-core
-sudo unshare --net -- python3 tests/hysteria_recovery.py "$PWD/target/release/hopium-core" /absolute/path/to/sing-box
+cd ../Hopium-CLI
+cargo build --release --locked --bin hopium-cli
+sudo unshare --net -- python3 tests/hysteria_recovery.py "$PWD/target/release/hopium-cli" /absolute/path/to/sing-box
 ```
 
 Режим `--loopback` проверяет смену DNS и аварийный рестарт без настройки сети. В отдельном сценарии «молчащий A» действительно получает QUIC Initial. Затем четыре параллельных клиента открывают TCP/UDP через уже доступный B на одном новом QUIC-сокете. После запуска A тест проверяет доставку прежнего запроса и освобождение его сокета, а также повторное использование исходного сокета B. На Linux идентификаторы сокетов сверяются через `/proc`, на Windows — по локальным UDP-портам процесса в `netstat -ano`. Рядом со скриптом нужен `tests/vless_vision_interop.py`, а `openssl` должен быть доступен в PATH.
 
 ```powershell
-python tests/hysteria_recovery.py .\hopium-core.exe .\sing-box.exe --loopback
+python tests/hysteria_recovery.py .\hopium-cli.exe .\sing-box.exe --loopback
 ```
 
 В изолированной сети Linux проверили, что TCP и UDP продолжают работать после краткого обрыва. После перезапуска сервера клиент открывает новые подключения, а существующая ассоциация SOCKS5 UDP_ASSOCIATE снова передаёт датаграммы. При недоступности первого адреса клиент использует второй.
@@ -306,14 +301,14 @@ $env:HOPIUM_ROUTE_GATEWAY_B = Read-Host 'Второй IPv4 next hop'
 
 ## Проверка с независимым peer
 
-На Linux loopback тест запускает настоящие процессы. Сценарий `command_line_both_directions` прогоняет SOCKS5 CONNECT и UDP ASSOCIATE через CLI клиента и CLI сервера, по очереди ставя `hopium-core` на каждую сторону. Проверяются точные байты, FIN, UDP-пакеты длиной 19 и 4096 байт и передача 128 КиБ с согласованным пределом 1 Мбит/с. Оба CLI проверены с каждым из трёх явных BBR-профилей, пустым значением, отклонением неизвестного профиля и передачей 256 КиБ в обоих направлениях. Дополнительные тесты проверяют совместимость библиотеки с sing-box, проверяют отказ при неверном пароле, TLS и обязательном ненулевом запросе RX. Конфигурации и сертификат создаются в закрытом временном каталоге.
+На Linux loopback тест запускает настоящие процессы. Сценарий `command_line_both_directions` прогоняет SOCKS5 CONNECT и UDP ASSOCIATE через CLI клиента и CLI сервера, по очереди ставя `hopium-cli` на каждую сторону. Проверяются точные байты, FIN, UDP-пакеты длиной 19 и 4096 байт и передача 128 КиБ с согласованным пределом 1 Мбит/с. Оба CLI проверены с каждым из трёх явных BBR-профилей, пустым значением, отклонением неизвестного профиля и передачей 256 КиБ в обоих направлениях. Дополнительные тесты проверяют совместимость библиотеки с sing-box, проверяют отказ при неверном пароле, TLS и обязательном ненулевом запросе RX. Конфигурации и сертификат создаются в закрытом временном каталоге.
 
 Из корня репозитория укажите абсолютный путь к независимому исполняемому файлу sing-box.
 
 ```bash
-cargo build --locked --bin hopium-core
-HOPIUM_CORE_BIN="$PWD/target/debug/hopium-core" SING_BOX_BIN=/absolute/path/to/sing-box \
-  cargo test --locked -p hopium-hysteria2 -- --include-ignored
+export SING_BOX_BIN=/absolute/path/to/sing-box
+cargo test --locked -p hopium-hysteria2 -- --include-ignored
+(cd ../Hopium-CLI && cargo test --locked --test hysteria_interop -- --ignored)
 ```
 
 | Проверяемые независимые бинарники Linux amd64 | SHA-256 |

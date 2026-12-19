@@ -13,10 +13,18 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+#[cfg(any(
+    feature = "tun",
+    all(feature = "hysteria2-inbound", target_os = "linux")
+))]
+use crate::config::Inbound;
+#[cfg(any(feature = "tun", feature = "hysteria2-inbound"))]
+use crate::config::InboundKind;
+use crate::config::OutboundKind;
 use crate::meter::{Counters, Meter};
 use crate::{
     Config,
-    config::{Inbound, Optimisation, Outbound},
+    config::{Optimisation, Outbound},
     vless,
     wire::{Target, invalid},
 };
@@ -70,7 +78,12 @@ impl Snapshot {
             .map(|(tag, prepared)| {
                 let client = match Arc::into_inner(prepared) {
                     Some(client) => client,
-                    None => cfg.outbounds[cfg.indices[&tag]].hy_client()?,
+                    None => {
+                        let index = cfg.indices[&tag];
+                        cfg.outbounds[index]
+                            .hy_client(&format!("$/outbounds/{index}"))
+                            .map_err(io::Error::other)?
+                    }
                 };
                 #[cfg(any(target_os = "linux", windows))]
                 let client = match &upload_group {
@@ -129,12 +142,12 @@ impl Snapshot {
             .ok_or_else(|| invalid("unknown outbound"))?;
         loop {
             let out = &cfg.outbounds[index];
-            match out.kind.as_str() {
-                "selector" => {
+            match out.kind {
+                OutboundKind::Selector => {
                     visit(&out.tag);
                     index = cfg.indices[selected(out, choices)];
                 }
-                "urltest" => {
+                OutboundKind::UrlTest => {
                     visit(&out.tag);
                     index = self.groups[&out.tag].choice(self, out, network)?;
                 }
@@ -171,21 +184,6 @@ impl Snapshot {
     }
 }
 impl Outbound {
-    pub(crate) fn reality(&self) -> io::Result<vless::reality::Reality> {
-        let keys = self
-            .tls
-            .reality
-            .as_ref()
-            .ok_or_else(|| invalid("missing REALITY keys"))?;
-        let browser = vless::reality::Browser::from_alias(&self.tls.utls.fingerprint)
-            .ok_or_else(|| invalid("unsupported TLS profile"))?;
-        vless::reality::Reality::new(
-            &self.tls.server_name,
-            &keys.public_key,
-            keys.short_id.first().map_or("", String::as_str),
-            browser,
-        )
-    }
     pub async fn dial_vless(
         &self,
         ctx: &crate::resolve::Context,
@@ -224,71 +222,6 @@ impl Outbound {
                 vless::client(stream, &client.user, command, &dst.host, dst.port).await?,
             ))
         }
-    }
-    pub(crate) fn hy_client(&self) -> io::Result<hy::ClientConfig> {
-        let ca = (!self.tls.certificate.is_empty()).then(|| self.tls.certificate.join("\n"));
-        let client = hy::ClientConfig::new(
-            self.server.clone(),
-            self.server_port,
-            self.tls.server_name.clone(),
-            self.password.clone(),
-            ca,
-        )?
-        .with_bbr_profile(&self.bbr_profile)?
-        .with_down_mbps(self.down_mbps as u64)?
-        .with_up_mbps(self.up_mbps as u64)?;
-        let client = match self.quic_stream_receive_window {
-            Some(bytes) => client.with_quic_stream_receive_window(bytes)?,
-            None => client,
-        };
-        let client = match self.quic_receive_window {
-            Some(bytes) => client.with_quic_receive_window(bytes)?,
-            None => client,
-        };
-        #[cfg(target_os = "linux")]
-        if let Some(bytes) = self.udp_receive_buffer_size {
-            return client.with_udp_receive_buffer_size(bytes);
-        }
-        Ok(client)
-    }
-}
-impl Inbound {
-    #[cfg(feature = "vless-inbound")]
-    pub(crate) fn reality_server(&self) -> io::Result<hopium_reality_server::Server> {
-        let keys = self
-            .tls
-            .reality
-            .as_ref()
-            .ok_or_else(|| invalid("missing server keys"))?;
-        if !crate::wire::valid_host(&keys.handshake.server) {
-            return Err(invalid("invalid handshake server"));
-        }
-        hopium_reality_server::Server::new(
-            &self.tls.server_name,
-            &keys.handshake.server,
-            keys.handshake.server_port,
-            &keys.private_key,
-            &keys.short_id,
-        )
-    }
-    #[cfg(feature = "hysteria2-inbound")]
-    pub(crate) fn hy_server(&self) -> io::Result<hy::ServerConfig> {
-        let mut server = hy::ServerConfig::new(
-            &self.tls.certificate.join("\n"),
-            &self.tls.key.join("\n"),
-            self.users.iter().map(|u| u.password.clone()).collect(),
-        )?;
-        if let Some(bytes) = self.quic_stream_receive_window {
-            server = server.with_quic_stream_receive_window(bytes)?;
-        }
-        if let Some(bytes) = self.stream_send_budget {
-            server = server.with_stream_send_budget(bytes)?;
-        }
-        server.with_bbr_profile(&self.bbr_profile)?.with_bandwidth(
-            self.up_mbps as u64,
-            self.down_mbps as u64,
-            self.ignore_client_bandwidth,
-        )
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -338,7 +271,7 @@ fn validate_choices(cfg: &Config, choices: &HashMap<String, String>) -> io::Resu
         cfg.indices
             .get(tag)
             .map(|&i| &cfg.outbounds[i])
-            .filter(|out| out.kind == "selector" && out.outbounds.contains(member))
+            .filter(|out| out.kind == OutboundKind::Selector && out.outbounds.contains(member))
             .ok_or_else(|| invalid("unknown selector or member"))?;
     }
     Ok(())
@@ -364,7 +297,7 @@ fn effective_choices(
         cfg.indices
             .get(tag)
             .map(|&i| &cfg.outbounds[i])
-            .is_some_and(|o| o.kind == "selector" && o.outbounds.contains(choice))
+            .is_some_and(|o| o.kind == OutboundKind::Selector && o.outbounds.contains(choice))
     };
     if overrides.is_empty() && previous.iter().all(valid) {
         return previous.clone();
@@ -431,14 +364,14 @@ impl Live {
             .outbounds
             .iter()
             .filter(|out| {
-                out.kind == "selector"
+                out.kind == OutboundKind::Selector
                     && out.interrupt_exist_connections
                     && previous
                         .indices
                         .get(&out.tag)
                         .map(|&i| &previous.outbounds[i])
                         .is_some_and(|old| {
-                            old.kind == "selector"
+                            old.kind == OutboundKind::Selector
                                 && selected(old, &self.choices) != selected(out, &choices)
                         })
             })
@@ -456,10 +389,9 @@ impl Live {
         }
         #[cfg(all(windows, feature = "tun"))]
         if (mode != self.mode || next.dns != previous.dns)
-            && next
-                .inbounds
-                .iter()
-                .any(|i| i.kind == "tun" && i.dns_mode != "disabled")
+            && next.inbounds.iter().any(|i| {
+                i.kind == InboundKind::Tun && i.dns_mode != crate::options::TunDns::Disabled
+            })
             && crate::platform::flush_dns_cache().is_err()
         {
             tracing::warn!("could not clear the Windows DNS resolver cache");
@@ -497,7 +429,7 @@ impl Live {
                 selectors.push(name.to_owned())
             })?;
         let out = &self.snapshot.cfg.outbounds[index];
-        if out.kind == "block" || (!out.network.is_empty() && out.network != network) {
+        if out.kind == OutboundKind::Block || !out.supports(network) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "outbound rejected",
@@ -818,7 +750,7 @@ impl Shared {
                 && dst.port == 53
                 && cfg.inbounds.iter().any(|e| {
                     e.tag == inbound
-                        && e.dns_mode == "hijack"
+                        && e.dns_mode == crate::options::TunDns::Hijack
                         && (e.hijack_by_port
                             || dst_ip.is_some_and(|ip| e.dns_address.contains(&ip)))
                 });
@@ -865,26 +797,25 @@ impl Shared {
                     if !matched {
                         continue;
                     }
-                    match rule.action.as_str() {
-                        "sniff" => {
+                    use crate::options::Action;
+                    match &rule.action {
+                        Action::Sniff { protocols, timeout } => {
                             if found.protocol.is_empty() {
-                                found = source.sniff(&rule.sniffer, rule.wait).await?;
+                                found = source.sniff(protocols, *timeout).await?;
                             }
                         }
-                        "hijack-dns" => {
+                        Action::HijackDns => {
                             tag = None;
                             break;
                         }
-                        "reject" => {
+                        Action::Reject => {
                             return Err(io::Error::new(
                                 io::ErrorKind::PermissionDenied,
                                 "route rejected",
                             ));
                         }
-                        "resolve" if target_ip.is_none() => {
-                            let server = (!rule.server.is_empty()).then_some(rule.server.as_str());
-                            let strategy =
-                                (!rule.strategy.is_empty()).then_some(rule.strategy.as_str());
+                        Action::Resolve { server, strategy } if target_ip.is_none() => {
+                            let server = server.as_deref();
                             addresses = ctx
                                 .snapshot
                                 .resolver
@@ -895,14 +826,14 @@ impl Shared {
                                     server,
                                     ctx.mode,
                                     ctx.epoch,
-                                    strategy,
+                                    *strategy,
                                     &ctx,
                                 )
                                 .await?;
                         }
-                        "resolve" => {}
-                        _ => {
-                            tag = Some(&rule.outbound);
+                        Action::Resolve { .. } => {}
+                        Action::Route(outbound) => {
+                            tag = Some(outbound);
                             break;
                         }
                     }
@@ -981,7 +912,10 @@ impl Flow {
         self.index.map(|i| &self.snapshot.cfg.outbounds[i])
     }
     pub fn traffic(&self) -> &Arc<Counters> {
-        if self.out().is_some_and(|out| out.kind == "direct") {
+        if self
+            .out()
+            .is_some_and(|out| out.kind == OutboundKind::Direct)
+        {
             &self.shared.direct
         } else {
             &self.shared.proxied
@@ -1040,7 +974,7 @@ impl Flow {
         };
         let deadline = tokio::time::Instant::now() + DEADLINE.max(out.tcp_options.connect);
         let dial = async {
-            if out.kind == "direct" {
+            if out.kind == OutboundKind::Direct {
                 let peers = self.direct_ips(out).await?;
                 let addrs = peers
                     .iter()
@@ -1080,8 +1014,8 @@ impl Flow {
 
         let meter = (outgoing as &mut dyn Any).downcast_mut::<Meter>()?;
         let source = incoming as &mut dyn Any;
-        match self.out()?.kind.as_str() {
-            "hysteria2" => {
+        match self.out()?.kind {
+            OutboundKind::Hysteria2 => {
                 let local = source.downcast_mut::<Replay<TcpStream>>()?;
                 let quic = (&mut *meter.stream as &mut dyn Any).downcast_mut::<hy::Stream>()?;
                 // Forward short control records immediately on the local TCP
@@ -1098,7 +1032,7 @@ impl Flow {
                 )
             }
             #[cfg(feature = "hysteria2-inbound")]
-            "direct" if self.snapshot.cfg.optimisation == Optimisation::Server => {
+            OutboundKind::Direct if self.snapshot.cfg.optimisation == Optimisation::Server => {
                 // A server-side sniff prefix must be replayed by the normal copy
                 // path. Do not start consuming QUIC a second time in that case.
                 let quic = source.downcast_mut::<Replay<hy::Stream>>()?.drained_mut()?;
@@ -1132,8 +1066,8 @@ impl Flow {
                 #[cfg(windows)]
                 if self.snapshot.cfg.optimisation == Optimisation::Client
                     && self.out().is_some_and(|o| {
-                        o.kind == "hysteria2"
-                            || (o.kind == "vless" && o.flow == "xtls-rprx-vision")
+                        o.kind == OutboundKind::Hysteria2
+                            || o.vision()
                     })
                 {
                     return tokio::io::copy_bidirectional_with_sizes(
@@ -1206,7 +1140,7 @@ impl PeerLimits {
             Optimisation::Server => "server",
         };
         for (index, entry) in cfg.inbounds.iter().enumerate() {
-            if entry.kind == "hysteria2"
+            if entry.kind == InboundKind::Hysteria2
                 && old.is_none_or(|before| {
                     before.defaults != self.defaults
                         || before.overrides[index] != self.overrides[index]
@@ -1266,7 +1200,11 @@ impl Engine {
         devices: HashMap<String, tun_rs::AsyncDevice>,
         control: Control,
     ) -> io::Result<Self> {
-        let tuns: Vec<_> = cfg.inbounds.iter().filter(|i| i.kind == "tun").collect();
+        let tuns: Vec<_> = cfg
+            .inbounds
+            .iter()
+            .filter(|i| i.kind == InboundKind::Tun)
+            .collect();
         if devices.len() != tuns.len() || tuns.iter().any(|i| !devices.contains_key(&i.tag)) {
             return Err(invalid(
                 "provided TUN handles must match the configured inbound tags",
@@ -1274,7 +1212,7 @@ impl Engine {
         }
         if tuns
             .iter()
-            .any(|i| i.auto_route || i.dns_mode != "disabled")
+            .any(|i| i.auto_route || i.dns_mode != crate::options::TunDns::Disabled)
         {
             return Err(invalid(
                 "the external TUN owner manages routes and interface DNS",
@@ -1308,26 +1246,20 @@ impl Engine {
         let (peer_limits, limit) = watch::channel(PeerLimits::new(&cfg));
         #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
         let socket_plan = |entry: &Inbound| {
-            cfg.optimisation.hysteria_socket_plan(
+            entry.socket_plan(
+                cfg.optimisation,
                 tokio::runtime::Handle::current().metrics().num_workers(),
-                entry.udp_sockets,
-                entry.udp_receive_thread,
             )
         };
         #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
         let udp_receiver = if cfg
             .inbounds
             .iter()
-            .any(|i| i.kind == "hysteria2" && socket_plan(i).1)
+            .any(|i| socket_plan(i).is_some_and(|(_, dedicated)| dedicated))
         {
             match hy::UdpReceiver::new() {
                 Ok(receiver) => Some(Arc::new(receiver)),
-                Err(error)
-                    if cfg
-                        .inbounds
-                        .iter()
-                        .all(|i| i.udp_receive_thread != Some(true)) =>
-                {
+                Err(error) if cfg.inbounds.iter().all(|i| !i.requires_receiver()) => {
                     tracing::warn!(%error, "Hysteria2 UDP receiver unavailable, using main runtime");
                     None
                 }
@@ -1341,16 +1273,22 @@ impl Engine {
         let mut tuns = vec![];
         #[cfg(feature = "tun")]
         let mut tun_names = vec![];
-        for (_index, entry) in cfg.inbounds.iter().enumerate() {
+        let entries = cfg.inbounds.iter();
+        // Listener admission limits are indexed in declaration order, including TUNs.
+        #[cfg(feature = "hysteria2-inbound")]
+        let entries = entries.enumerate();
+        for entry in entries {
+            #[cfg(feature = "hysteria2-inbound")]
+            let (index, entry) = entry;
             #[cfg(feature = "tun")]
-            if entry.kind == "tun" {
+            if entry.kind == InboundKind::Tun {
                 let tun = crate::tun::Prepared::open(
                     entry,
                     cfg.optimisation,
                     devices.as_mut().and_then(|d| d.remove(&entry.tag)),
                 )
                 .await?;
-                if entry.auto_route || entry.dns_mode != "disabled" {
+                if entry.auto_route || entry.dns_mode != crate::options::TunDns::Disabled {
                     egress = crate::platform::Egress::tun(tun.index()?);
                 }
                 tun_names.push((entry.tag.clone(), tun.name()?));
@@ -1358,20 +1296,20 @@ impl Engine {
                 tuns.push((entry.tag.clone(), tun));
                 continue;
             }
-            let (socket, addr) = match entry.kind.as_str() {
+            let (socket, addr) = match entry.kind {
                 #[cfg(feature = "hysteria2-inbound")]
-                "hysteria2" => {
+                InboundKind::Hysteria2 => {
                     let server = match cfg.hy_servers.remove(&entry.tag).and_then(Arc::into_inner) {
                         Some(server) => server,
-                        None => entry.hy_server()?,
+                        None => entry
+                            .hy_server(&format!("$/inbounds/{index}"))
+                            .map_err(io::Error::other)?,
                     };
                     #[cfg(target_os = "linux")]
                     let server = {
-                        let (count, dedicated) = socket_plan(entry);
-                        let server = server.with_udp_sockets(count)?.with_udp_buffers(
-                            entry.udp_receive_buffer_size,
-                            entry.udp_send_buffer_size,
-                        )?;
+                        let (count, dedicated) = socket_plan(entry)
+                            .ok_or_else(|| invalid("missing Hysteria2 binding"))?;
+                        let server = server.with_udp_sockets(count)?;
                         match &udp_receiver {
                             Some(rx) if dedicated => server.with_udp_receiver(rx.clone()),
                             _ => server,
@@ -1379,7 +1317,7 @@ impl Engine {
                     };
                     let current = limit.clone();
                     let s = hy::Server::bind_with_limits(entry.addr(), server, move || {
-                        current.borrow().at(_index)
+                        current.borrow().at(index)
                     })?;
                     let addr = s.local_addr()?;
                     (Listener::Hy(s), addr)
@@ -1475,7 +1413,7 @@ impl Engine {
         let context = self.shared.context();
         let addresses = tokio::select! {
             _ = self.shared.stop.cancelled() => return Err(io::Error::other("engine stopped")),
-            r = timeout(DEADLINE, context.lookup_with_strategy(name, server, Some("ipv4_only"))) => r??,
+            r = timeout(DEADLINE, context.lookup_with_strategy(name, server, crate::options::Strategy::Ipv4Only)) => r??,
         };
         Ok(addresses
             .into_iter()
@@ -1569,8 +1507,8 @@ impl Engine {
             .outbounds
             .iter()
             .filter_map(|out| {
-                let (kind, selected_tcp, selected_udp, delays) = match out.kind.as_str() {
-                    "selector" => {
+                let (kind, selected_tcp, selected_udp, delays) = match out.kind {
+                    OutboundKind::Selector => {
                         let member = selected(out, &l.choices).to_owned();
                         (
                             "selector",
@@ -1579,7 +1517,7 @@ impl Engine {
                             HashMap::new(),
                         )
                     }
-                    "urltest" => {
+                    OutboundKind::UrlTest => {
                         let group = &l.snapshot.groups[&out.tag];
                         let (tcp, udp, delays) = group.observation(&l.snapshot, out);
                         ("urltest", tcp, udp, delays)
@@ -1642,7 +1580,7 @@ impl Engine {
         #[cfg(all(feature = "tun", target_os = "linux"))]
         if old.optimisation != new.optimisation
             && old.inbounds.iter().any(|i| {
-                i.kind == "tun"
+                i.kind == InboundKind::Tun
                     && self
                         .tuns
                         .get(&i.tag)
@@ -1667,9 +1605,6 @@ impl Engine {
         if new.dns.as_ref().and_then(|d| d.fake_identity())
             != old.dns.as_ref().and_then(|d| d.fake_identity())
             || new.route.auto_detect_interface != old.route.auto_detect_interface
-            || new.log.timestamp != old.log.timestamp
-            || new.log.level != old.log.level
-            || new.log.disabled != old.log.disabled
             || new.inbounds.len() != old.inbounds.len()
         {
             return None;
@@ -1876,7 +1811,9 @@ mod stop_tests;
 
 #[tokio::test]
 async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {
-    let engine = Engine::start(Config::parse("{}").unwrap()).await.unwrap();
+    let engine = Engine::start(Config::builder().build().unwrap())
+        .await
+        .unwrap();
     let mut slots: Vec<_> = (0..256)
         .map(|_| engine.shared.try_slot().unwrap())
         .collect();
@@ -1885,7 +1822,12 @@ async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {
     tokio::pin!(pending);
     assert!(futures_util::poll!(&mut pending).is_pending());
     engine
-        .apply(Config::parse(r#"{"optimisation":"server"}"#).unwrap())
+        .apply(
+            Config::builder()
+                .optimisation(Optimisation::Server)
+                .build()
+                .unwrap(),
+        )
         .await
         .unwrap();
     let extra = timeout(Duration::from_secs(1), pending).await.unwrap();
@@ -1897,7 +1839,10 @@ async fn reloading_profile_wakes_waiters_and_counts_existing_slots() {
             udp_burst: true
         }
     );
-    engine.apply(Config::parse("{}").unwrap()).await.unwrap();
+    engine
+        .apply(Config::builder().build().unwrap())
+        .await
+        .unwrap();
     #[cfg(feature = "hysteria2-inbound")]
     assert_eq!(
         engine.peer_limits.borrow().defaults,

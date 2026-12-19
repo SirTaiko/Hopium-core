@@ -1,7 +1,7 @@
 //! Bounded, non-destructive inspection. Protocol detection is only requested
 //! when evaluation actually reaches a matching `sniff` action.
 mod quic;
-use crate::wire::valid_name;
+use crate::{options::Protocol, wire::valid_name};
 use bytes::{Buf, Bytes, BytesMut};
 use hickory_proto::op::{Message, MessageType, OpCode};
 use std::{
@@ -36,19 +36,6 @@ fn found(protocol: &'static str, domain: Option<&str>) -> Check {
             .filter(|s| valid_name(s) && s.parse::<std::net::IpAddr>().is_err())
             .map(|s| s.trim_end_matches('.').to_ascii_lowercase()),
     })
-}
-pub fn duration(s: &str) -> Option<Duration> {
-    if s.is_empty() || s == "0s" {
-        return Some(Duration::from_millis(300));
-    }
-    let (val, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit())?);
-    let scale = match unit {
-        "ms" => 1,
-        "s" => 1000,
-        _ => return None,
-    };
-    let n = val.parse::<u64>().ok()?.checked_mul(scale)?;
-    (1..=10_000).contains(&n).then(|| Duration::from_millis(n))
 }
 fn dns(bytes: &[u8]) -> Check {
     if bytes.len() < 12 {
@@ -137,10 +124,10 @@ fn tcp_packet(bytes: &[u8], name: &str) -> Check {
         _ => Check::Miss,
     }
 }
-fn choose(names: &[String], mut check: impl FnMut(&str) -> Check) -> Check {
+fn choose(names: &[Protocol], mut check: impl FnMut(&str) -> Check) -> Check {
     let mut incomplete = false;
     for name in names {
-        match check(name) {
+        match check(name.as_str()) {
             hit @ Check::Hit(_) => return hit,
             Check::More => incomplete = true,
             Check::Miss => {}
@@ -150,12 +137,12 @@ fn choose(names: &[String], mut check: impl FnMut(&str) -> Check) -> Check {
 }
 #[async_trait::async_trait]
 pub(crate) trait Source: Send {
-    async fn sniff(&mut self, names: &[String], wait: Duration) -> io::Result<Found>;
+    async fn sniff(&mut self, names: &[Protocol], wait: Duration) -> io::Result<Found>;
 }
 #[async_trait::async_trait]
 impl Source for Found {
-    async fn sniff(&mut self, names: &[String], _: Duration) -> io::Result<Found> {
-        Ok(if names.iter().any(|name| name == self.protocol) {
+    async fn sniff(&mut self, names: &[Protocol], _: Duration) -> io::Result<Found> {
+        Ok(if names.iter().any(|name| name.as_str() == self.protocol) {
             self.clone()
         } else {
             Self::default()
@@ -204,7 +191,7 @@ where
     T: AsyncRead + Unpin + Send,
     F: Future<Output = io::Result<T>> + Send,
 {
-    async fn sniff(&mut self, names: &[String], wait: Duration) -> io::Result<Found> {
+    async fn sniff(&mut self, names: &[Protocol], wait: Duration) -> io::Result<Found> {
         if !names
             .iter()
             .any(|n| matches!(n.as_str(), "tls" | "http" | "dns"))
@@ -387,7 +374,7 @@ impl UdpPackets {
 }
 #[async_trait::async_trait]
 impl Source for UdpPackets {
-    async fn sniff(&mut self, names: &[String], wait: Duration) -> io::Result<Found> {
+    async fn sniff(&mut self, names: &[Protocol], wait: Duration) -> io::Result<Found> {
         if !names.iter().any(|s| matches!(s.as_str(), "dns" | "quic")) {
             return Ok(Found::default());
         }
@@ -443,9 +430,9 @@ mod capture_tests {
             let ptr = frame.packet.as_ptr();
             let offset = frame.offset;
             tx.send(frame).await.unwrap();
-            for name in ["dns", "quic"] {
+            for name in [Protocol::Dns, Protocol::Quic] {
                 packets
-                    .sniff(&[name.into()], Duration::from_secs(1))
+                    .sniff(&[name], Duration::from_secs(1))
                     .await
                     .unwrap();
             }
@@ -482,7 +469,7 @@ mod capture_tests {
         tx.send(frame(true, 7, 1500)).await.unwrap();
         tx.send(frame(false, 19, 1500)).await.unwrap();
         relay
-            .sniff(&["dns".into()], Duration::from_secs(1))
+            .sniff(&[Protocol::Dns], Duration::from_secs(1))
             .await
             .unwrap();
         let data = relay.recv().await.unwrap();

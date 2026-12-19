@@ -1,6 +1,6 @@
 //! Exercise the embedding API and a live Windows TUN stream across two revisions.
 #![cfg(windows)]
-use hopium_core::{Apply, Config, Engine, Mode};
+use hopium_core::{Apply, Config, Engine, Mode, options::*};
 use netconfig_rs::sys::InterfaceExt;
 use serde_json::json;
 use std::{
@@ -118,25 +118,26 @@ async fn keep_tun_stream_through_reload_and_mode_switch() {
 #[tokio::test]
 #[ignore = "uses administrator and Wintun on an isolated Windows machine"]
 async fn changing_owned_wintun_optimisation_requires_restart() {
-    for (profile, next) in [("client", "server"), ("server", "client")] {
+    for (profile, next) in [
+        (Optimisation::Client, Optimisation::Server),
+        (Optimisation::Server, Optimisation::Client),
+    ] {
         let name = format!("rbox{:x}", getrandom::u32().unwrap());
-        let mut config = json!({
-            "optimisation": profile,
-            "inbounds": [{
-                "type": "tun",
-                "tag": "test",
-                "interface_name": name,
-                "address": ["192.0.2.1/30"],
-                "dns_mode": "disabled"
-            }]
-        });
-        let core = Engine::start(Config::parse(&config.to_string()).unwrap())
+        let config = Config::builder().optimisation(profile).inbound(
+            "test",
+            Inbound::Tun(Tun {
+                interface_name: name,
+                address: vec!["192.0.2.1/30".parse().unwrap()],
+                dns_mode: TunDns::Disabled,
+                ..Default::default()
+            }),
+        );
+        let core = Engine::start(config.clone().build().unwrap())
             .await
             .unwrap();
         let revision = core.status().revision;
-        config["optimisation"] = next.into();
         assert_eq!(
-            core.apply(Config::parse(&config.to_string()).unwrap())
+            core.apply(config.optimisation(next).build().unwrap())
                 .await
                 .unwrap(),
             Apply::RestartRequired
@@ -193,10 +194,45 @@ async fn exercise_reload() {
         sleep(Duration::from_millis(25)).await;
     }
     let name = format!("rbox{:x}", getrandom::u32().unwrap());
-    let mut config = json!({"inbounds":[{"type":"tun","tag":"test","interface_name":name,"address":["192.0.2.1/30","2001:db8:23::1/126"],"mtu":1400,"auto_route":true,"route_address":["198.51.100.32/28","203.0.113.66/32","203.0.113.68/32"],"route_exclude_address":["198.51.100.41/32","203.0.113.66/32","203.0.113.68/32"],"dns_mode":"disabled"}],
-        "outbounds":[{"type":"vless","tag":"transport","server":"127.0.0.1","server_port":vp,"uuid":id,"network":"tcp"}]});
-    let parse = |c: &serde_json::Value| Config::parse(&c.to_string()).unwrap();
-    let core = Engine::start(parse(&config)).await.unwrap();
+    let prefixes = |addresses: &[&str]| {
+        addresses
+            .iter()
+            .map(|a| a.parse::<IpNet>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mut tun = Tun {
+        interface_name: name.clone(),
+        address: prefixes(&["192.0.2.1/30", "2001:db8:23::1/126"]),
+        mtu: 1400,
+        auto_route: true,
+        dns_mode: TunDns::Disabled,
+        route_address: prefixes(&["198.51.100.32/28", "203.0.113.66/32", "203.0.113.68/32"]),
+        route_exclude_address: prefixes(&[
+            "198.51.100.41/32",
+            "203.0.113.66/32",
+            "203.0.113.68/32",
+        ]),
+        ..Default::default()
+    };
+    let config = |tun: &Tun, routing: &Routing| {
+        Config::builder()
+            .inbound("test", Inbound::Tun(tun.clone()))
+            .outbound(
+                "transport",
+                Outbound::Vless(VlessClient {
+                    endpoint: Endpoint::new("127.0.0.1", vp),
+                    user: hopium_core::vless::parse_uuid(id).unwrap(),
+                    network: Some(Network::Tcp),
+                    reality: None,
+                    dial: Default::default(),
+                }),
+            )
+            .routing(routing.clone())
+            .build()
+            .unwrap()
+    };
+    let mut routing = Routing::default();
+    let core = Engine::start(config(&tun, &routing)).await.unwrap();
     let adapter = || netconfig_rs::Interface::try_from_alias(&name);
     let interface = || adapter().and_then(|i| i.index());
     let index = interface().unwrap();
@@ -208,9 +244,17 @@ async fn exercise_reload() {
     assert_mtu(1400);
     let mut tcp = TcpStream::connect(("198.51.100.40", port)).await.unwrap();
     exchange(&mut tcp, b"revision one").await.unwrap();
-    config["route"] = json!({"rules":[{"clash_mode":"Direct","action":"reject"}]});
+    routing.rules.push(Rule::new(
+        Traffic {
+            mode: Some(Mode::Direct),
+            ..Default::default()
+        },
+        Action::Reject,
+    ));
     assert_eq!(
-        core.apply_revision(parse(&config), Some(1)).await.unwrap(),
+        core.apply_revision(config(&tun, &routing), Some(1))
+            .await
+            .unwrap(),
         Apply::Applied(2)
     );
     core.set_mode(Mode::Direct);
@@ -223,12 +267,12 @@ async fn exercise_reload() {
     core.set_mode(Mode::Rule);
     let mut again = TcpStream::connect(("198.51.100.40", port)).await.unwrap();
     exchange(&mut again, b"Rule restored").await.unwrap();
-    config["inbounds"][0]["mtu"] = 1500.into();
-    let exclusions = json!(["198.51.100.42/32", "203.0.113.66/32", "203.0.113.68/32"]);
-    config["inbounds"][0]["route_exclude_address"] = exclusions.clone();
+    tun.mtu = 1500;
+    let exclusions = prefixes(&["198.51.100.42/32", "203.0.113.66/32", "203.0.113.68/32"]);
+    tun.route_exclude_address = exclusions.clone();
     let old_routes = routes(index);
     assert_eq!(
-        core.apply_revision(parse(&config), Some(2)).await.unwrap_or_else(|error| {
+        core.apply_revision(config(&tun,&routing), Some(2)).await.unwrap_or_else(|error| {
             panic!("exclusion rotation failed: {error}; old Wintun routes: {old_routes:?}; current: {:?}", routes(index))
         }),
         Apply::Applied(3)
@@ -247,11 +291,11 @@ async fn exercise_reload() {
 
     // Force a duplicate in an independently reserved TEST-NET prefix with no
     // legacy on-link parent route. The preceding /32 has to be rolled back.
-    config["inbounds"][0]["mtu"] = 1400.into();
-    config["inbounds"][0]["route_exclude_address"] = "198.51.100.42/32".into();
+    tun.mtu = 1400;
+    tun.route_exclude_address = prefixes(&["198.51.100.42/32"]);
     let conflict = Conflict::create(index, [203, 0, 113, 68], 32);
     let error = core
-        .apply_revision(parse(&config), Some(3))
+        .apply_revision(config(&tun, &routing), Some(3))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("203.0.113.68/32"), "{error}");
@@ -266,9 +310,11 @@ async fn exercise_reload() {
         .unwrap();
     drop(conflict);
     assert!(!route_exists(index, [203, 0, 113, 68], 32));
-    config["inbounds"][0]["route_exclude_address"] = exclusions;
+    tun.route_exclude_address = exclusions;
     assert_eq!(
-        core.apply_revision(parse(&config), Some(3)).await.unwrap(),
+        core.apply_revision(config(&tun, &routing), Some(3))
+            .await
+            .unwrap(),
         Apply::Applied(4)
     );
     assert_eq!(index, interface().unwrap());
@@ -277,9 +323,9 @@ async fn exercise_reload() {
         .await
         .unwrap();
 
-    config["inbounds"][0]["interface_name"] = "new-rbox".into();
+    tun.interface_name = "new-rbox".into();
     assert_eq!(
-        core.apply(parse(&config)).await.unwrap(),
+        core.apply(config(&tun, &routing)).await.unwrap(),
         Apply::RestartRequired
     );
     assert_eq!(core.status().revision, 4);

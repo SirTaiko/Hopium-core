@@ -1,4 +1,6 @@
 //! HTTP(S) HEAD probes use a specific leaf outbound and optional DNS transport.
+use crate::config::OutboundKind;
+use crate::options::{Resolver as ProbeResolver, UrlTest};
 use crate::{
     config::{ConfigError, Outbound},
     engine::{DEADLINE, Snapshot, Stream},
@@ -16,12 +18,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{sync::Notify, time::timeout_at};
-#[derive(Clone, serde::Deserialize)]
-pub(crate) struct ProbeResolver {
-    pub server: String,
-    #[serde(default)]
-    pub strategy: String,
-}
 struct Results {
     latest: HashMap<String, Duration>,
     tcp: Option<String>,
@@ -39,27 +35,8 @@ pub(crate) struct Group {
     state: Mutex<Results>,
     wake: Notify,
 }
-pub(crate) fn duration(text: &str, default: Duration) -> Option<Duration> {
-    if text.is_empty() || text == "0s" {
-        return Some(default);
-    }
-    let (val, unit) = text.split_at(text.find(|ch: char| !ch.is_ascii_digit())?);
-    let value: u64 = val.parse().ok()?;
-    let ms = value.checked_mul(match unit {
-        "ms" => 1,
-        "s" => 1000,
-        "m" => 60_000,
-        "h" => 3_600_000,
-        "d" => 86_400_000,
-        _ => return None,
-    })?;
-    if ms == 0 {
-        return Some(default);
-    }
-    (ms <= 31_536_000_000).then(|| Duration::from_millis(ms))
-}
 impl Settings {
-    pub fn new(out: &Outbound, path: &str) -> Result<Self, ConfigError> {
+    pub fn new(out: &UrlTest, path: &str) -> Result<Self, ConfigError> {
         let err = |field: &str| ConfigError {
             path: format!("{path}/{field}"),
             message: "invalid URL test option",
@@ -70,18 +47,27 @@ impl Settings {
             &out.url
         };
         let endpoint = Endpoint::new(url).map_err(|_| err("url"))?;
-        let interval =
-            duration(&out.interval, Duration::from_secs(180)).ok_or_else(|| err("interval"))?;
-        let idle = duration(&out.idle_timeout, Duration::from_secs(1800))
-            .ok_or_else(|| err("idle_timeout"))?;
-        if interval > idle {
+        let interval = if out.interval.is_zero() {
+            Duration::from_secs(180)
+        } else {
+            out.interval
+        };
+        let idle = if out.idle_timeout.is_zero() {
+            Duration::from_secs(1800)
+        } else {
+            out.idle_timeout
+        };
+        if interval > idle || idle > Duration::from_secs(31_536_000) {
             return Err(err("idle_timeout"));
         }
-        let tolerance = Duration::from_millis(if out.tolerance == 0 {
-            50
+        let tolerance = if out.tolerance.is_zero() {
+            Duration::from_millis(50)
         } else {
-            out.tolerance.into()
-        });
+            out.tolerance
+        };
+        if tolerance > Duration::from_millis(u16::MAX.into()) {
+            return Err(err("tolerance"));
+        }
         Ok(Self {
             endpoint,
             interval,
@@ -238,7 +224,7 @@ impl Group {
                     Some(&probe.server),
                     ctx.mode,
                     ctx.epoch,
-                    (!probe.strategy.is_empty()).then_some(&probe.strategy),
+                    probe.strategy,
                     ctx,
                 )
                 .await?;
@@ -249,7 +235,7 @@ impl Group {
         } else {
             None
         };
-        let carrier: Stream = if out.kind == "direct" {
+        let carrier: Stream = if out.kind == OutboundKind::Direct {
             let ips = match resolved {
                 Some(ips) => ips,
                 None => ctx.direct_ips(Some(out), host).await?,
@@ -286,5 +272,5 @@ impl Group {
 }
 fn eligible(snap: &Snapshot, tag: &str, network: &str) -> bool {
     let out = &snap.cfg.outbounds[snap.cfg.indices[tag]];
-    out.network.is_empty() || out.network == network
+    out.supports(network)
 }

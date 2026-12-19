@@ -1,6 +1,6 @@
+use hopium_core::options::*;
 use hopium_core::{Config, Engine};
-use serde_json::{Value, json};
-use std::{io, net::SocketAddr, path::Path, time::Duration};
+use std::{io, net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -48,41 +48,131 @@ async fn exchange(mut socket: TcpStream, data: &[u8]) -> io::Result<()> {
     assert_eq!(reply, data);
     Ok(())
 }
-fn inbound() -> Value {
-    json!([{"type":"socks","tag":"app","listen":"127.0.0.1","listen_port":0}])
+fn proxy() -> ConfigBuilder {
+    Config::builder()
+        .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
+        .outbound("deny", Outbound::Block)
+        .outbound("allow", Outbound::direct())
 }
-fn rule_config(extra: Value) -> Config {
-    Config::parse(&json!({"inbounds":inbound(),"outbounds":[{"type":"block","tag":"deny"},{"type":"direct","tag":"allow"}],"route":{"rules":extra,"final":"deny"}}).to_string()).unwrap()
+fn rule_config(rules: Vec<Rule>) -> Config {
+    proxy()
+        .routing(Routing {
+            rules,
+            default: "deny".into(),
+            ..Default::default()
+        })
+        .build()
+        .unwrap()
+}
+fn group_config(url: String) -> ConfigBuilder {
+    Config::builder()
+        .outbound(
+            "auto",
+            Outbound::UrlTest(UrlTest {
+                members: vec!["leaf".into()],
+                url,
+                ..Default::default()
+            }),
+        )
+        .outbound("leaf", Outbound::direct())
+}
+fn remote(tag: &str, url: String, detour: Option<&str>) -> RuleSet {
+    RuleSet::Remote {
+        tag: tag.into(),
+        url,
+        detour: detour.map(str::to_owned),
+        initial_path: None,
+        update_interval: Duration::ZERO,
+    }
+}
+fn set_rule(name: &str, outbound: &str) -> Rule {
+    Rule::new(
+        Traffic {
+            rule_sets: vec![name.into()],
+            ..Default::default()
+        },
+        Action::Route(outbound.into()),
+    )
+}
+fn select(members: &[&str]) -> Outbound {
+    Outbound::Selector(Selector {
+        members: members.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    })
+}
+fn sniff(protocols: Vec<Protocol>) -> Action {
+    Action::Sniff {
+        protocols,
+        timeout: Duration::from_millis(300),
+    }
 }
 #[tokio::test]
 async fn sniff_at_matching_action_replays_all_http_bytes_and_respects_rule_order() {
-    timeout(Duration::from_secs(8),async{
-    let target=echo().await;let cfg=rule_config(json!([
-        {"action":"sniff","sniffer":["dns"]},
-        {"type":"logical","mode":"and","rules":[{"domain_regex":".","invert":true},{"clash_mode":"Rule"}],"action":"sniff","sniffer":["tls","http"],"timeout":"300ms"},
-        {"type":"logical","mode":"and","rules":[{"protocol":"http"},{"domain_regex":"^allowed[.]example[.]invalid$"}],"outbound":"allow"}
-    ]));let engine=Engine::start(cfg).await.unwrap();let proxy=engine.listeners()[0].1;
-    exchange(connect(proxy,target).await.unwrap(),b"GET / HTTP/1.1\r\nHost: allowed.example.invalid\r\n\r\n").await.unwrap();
-    let denied=exchange(connect(proxy,target).await.unwrap(),b"GET / HTTP/1.1\r\nHost: other.example.invalid\r\n\r\n").await;
-    assert!(denied.is_err());engine.shutdown().await;
- }).await.unwrap();
+    timeout(Duration::from_secs(8), async {
+        let target = echo().await;
+        let regex = |expr: &str| {
+            Condition::Match(Traffic {
+                domain_regex: vec![expr.into()],
+                ..Default::default()
+            })
+        };
+        let cfg = rule_config(vec![
+            Rule::new(Traffic::default(), sniff(vec![Protocol::Dns])),
+            Rule::new(
+                Condition::All(vec![
+                    !regex("."),
+                    Condition::Match(Traffic {
+                        mode: Some(hopium_core::Mode::Rule),
+                        ..Default::default()
+                    }),
+                ]),
+                sniff(vec![Protocol::Tls, Protocol::Http]),
+            ),
+            Rule::new(
+                Condition::All(vec![
+                    Condition::Match(Traffic {
+                        protocols: vec![Protocol::Http],
+                        ..Default::default()
+                    }),
+                    regex("^allowed[.]example[.]invalid$"),
+                ]),
+                Action::Route("allow".into()),
+            ),
+        ]);
+        let engine = Engine::start(cfg).await.unwrap();
+        let proxy = engine.listeners()[0].1;
+        exchange(
+            connect(proxy, target).await.unwrap(),
+            b"GET / HTTP/1.1\r\nHost: allowed.example.invalid\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let denied = exchange(
+            connect(proxy, target).await.unwrap(),
+            b"GET / HTTP/1.1\r\nHost: other.example.invalid\r\n\r\n",
+        )
+        .await;
+        assert!(denied.is_err());
+        engine.shutdown().await;
+    })
+    .await
+    .unwrap();
 }
 #[test]
 fn invalid_explicit_ports_are_not_replaced_by_url_defaults() {
     for port in ["0", "65536", "abc", ""] {
         let url = format!("http://127.0.0.1:{port}/probe");
-        let group = json!({"outbounds":[
-            {"type":"urltest","tag":"auto","outbounds":["leaf"],"url":url},
-            {"type":"direct","tag":"leaf"}
-        ]});
-        let remote = json!({"route":{"rule_set":[
-            {"type":"remote","format":"binary","url":url,"tag":"test"}
-        ]}});
+        let group = group_config(url.clone());
+        let remote = Config::builder().routing(Routing {
+            rule_sets: vec![remote("test", url.clone(), None)],
+            ..Default::default()
+        });
         for (cfg, path) in [
             (group, "$/outbounds/0/url"),
             (remote, "$/route/rule_set/0/url"),
         ] {
-            let err = Config::parse(&cfg.to_string())
+            let err = cfg
+                .build()
                 .err()
                 .unwrap_or_else(|| panic!("accepted {url} at {path}"));
             assert_eq!(err.path, path);
@@ -93,7 +183,13 @@ fn invalid_explicit_ports_are_not_replaced_by_url_defaults() {
 #[tokio::test]
 async fn http_proxy_preserves_query_without_an_explicit_path() -> io::Result<()> {
     let origin = TcpListener::bind("127.0.0.1:0").await?;
-    let engine = Engine::start(Config::parse(r#"{"inbounds":[{"type":"http"}]}"#).unwrap()).await?;
+    let engine = Engine::start(
+        Config::builder()
+            .inbound("local", Inbound::http(([127, 0, 0, 1], 0)))
+            .build()
+            .unwrap(),
+    )
+    .await?;
     let address = origin.local_addr()?;
     timeout(Duration::from_secs(3), async {
         let mut client = TcpStream::connect(engine.listeners()[0].1).await?;
@@ -118,11 +214,8 @@ async fn http_proxy_preserves_query_without_an_explicit_path() -> io::Result<()>
 #[tokio::test]
 async fn urltest_preserves_query_without_an_explicit_path() -> io::Result<()> {
     let origin = TcpListener::bind("127.0.0.1:0").await?;
-    let cfg = json!({"outbounds":[
-        {"type":"urltest","tag":"auto","outbounds":["leaf"],"url":format!("http://{}?test=1",origin.local_addr()?)},
-        {"type":"direct","tag":"leaf"}
-    ]});
-    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    let cfg = group_config(format!("http://{}?test=1", origin.local_addr()?));
+    let engine = Engine::start(cfg.build().unwrap()).await?;
     timeout(Duration::from_secs(3), async {
         let (mut peer, _) = origin.accept().await?;
         let mut header = Vec::new();
@@ -146,16 +239,21 @@ async fn urltest_preserves_query_without_an_explicit_path() -> io::Result<()> {
 #[tokio::test]
 async fn remote_srs_preserves_query_without_an_explicit_path() -> io::Result<()> {
     let origin = TcpListener::bind("127.0.0.1:0").await?;
-    let cfg = json!({"route":{"rule_set":[
-        {"type":"remote","format":"binary","url":format!("http://{}?geo=1",origin.local_addr()?),"tag":"geo"}
-    ]}});
+    let cfg = Config::builder().routing(Routing {
+        rule_sets: vec![remote(
+            "geo",
+            format!("http://{}?geo=1", origin.local_addr()?),
+            None,
+        )],
+        ..Default::default()
+    });
     let worker = async {
         let (mut peer, _) = origin.accept().await?;
         expect_get(&mut peer, "/?geo=1").await;
         send_body(peer, include_bytes!("fixtures/geoip-test.srs")).await;
         Ok::<_, io::Error>(())
     };
-    let run = Engine::start(Config::parse(&cfg.to_string()).unwrap());
+    let run = Engine::start(cfg.build().unwrap());
     let (engine, ()) = timeout(Duration::from_secs(3), async {
         tokio::try_join!(run, worker)
     })
@@ -166,8 +264,11 @@ async fn remote_srs_preserves_query_without_an_explicit_path() -> io::Result<()>
 
 #[tokio::test]
 async fn http_proxy_rejects_bad_ports_before_routing() -> io::Result<()> {
-    let cfg =
-        Config::parse(r#"{"inbounds":[{"type":"http"}],"outbounds":[{"type":"block"}]}"#).unwrap();
+    let cfg = Config::builder()
+        .inbound("local", Inbound::http(([127, 0, 0, 1], 0)))
+        .outbound("deny", Outbound::Block)
+        .build()
+        .unwrap();
     let engine = Engine::start(cfg).await?;
     for (authority, status) in [
         ("example.test:65536", 400),
@@ -197,10 +298,17 @@ async fn http_proxy_rejects_bad_ports_before_routing() -> io::Result<()> {
 #[tokio::test]
 async fn route_matches_absolute_domain_names_and_label_boundaries() -> io::Result<()> {
     let target = echo().await;
-    let cfg = rule_config(json!([
-        {"action":"sniff","sniffer":"http"},
-        {"domain":"EXACT.test.","domain_suffix":["Zone.test.", ".sub.test."],"outbound":"allow"}
-    ]));
+    let cfg = rule_config(vec![
+        Rule::new(Traffic::default(), sniff(vec![Protocol::Http])),
+        Rule::new(
+            Traffic {
+                domains: vec!["EXACT.test.".into()],
+                domain_suffixes: vec!["Zone.test.".into(), ".sub.test.".into()],
+                ..Default::default()
+            },
+            Action::Route("allow".into()),
+        ),
+    ]);
     let engine = Engine::start(cfg).await?;
     let proxy = engine.listeners()[0].1;
     for (name, allow) in [
@@ -226,7 +334,14 @@ fn invalid_srs_and_references_are_rejected_offline() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("seed.srs");
     let valid = include_bytes!("fixtures/geoip-test.srs");
-    let cfg = json!({"route":{"rule_set":[{"type":"local","format":"binary","tag":"seed","path":"seed.srs"}],"rules":[{"rule_set":"seed","outbound":"direct"}]}});
+    let cfg = Config::builder().routing(Routing {
+        rule_sets: vec![RuleSet::Local {
+            tag: "seed".into(),
+            path: "seed.srs".into(),
+        }],
+        rules: vec![set_rule("seed", "direct")],
+        ..Default::default()
+    });
     for bytes in [
         &b"wrong"[..],
         &valid[..valid.len() - 1],
@@ -234,22 +349,16 @@ fn invalid_srs_and_references_are_rejected_offline() {
     ] {
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(
-            Config::parse_at(&cfg.to_string(), dir.path())
-                .err()
-                .unwrap()
-                .path,
+            cfg.clone().build_at(dir.path()).err().unwrap().path,
             "$/route/rule_set/0/path"
         );
     }
     std::fs::write(&path, valid).unwrap();
-    Config::parse_at(&cfg.to_string(), dir.path()).unwrap();
+    cfg.clone().build_at(dir.path()).unwrap();
     let mut bad = cfg;
-    bad["route"]["rules"][0]["rule_set"] = json!("absent");
+    bad.routing.rules[0] = set_rule("absent", "direct");
     assert_eq!(
-        Config::parse_at(&bad.to_string(), dir.path())
-            .err()
-            .unwrap()
-            .path,
+        bad.build_at(dir.path()).err().unwrap().path,
         "$/route/rules/0/rule_set/0"
     );
 }
@@ -293,20 +402,76 @@ async fn send_body(mut socket: TcpStream, bytes: &[u8]) {
 }
 #[tokio::test]
 async fn remote_srs_uses_its_detour_and_keeps_last_verified_data_across_restarts() {
-    timeout(Duration::from_secs(15),async{
-    let dir=tempfile::tempdir().unwrap();let seed=include_bytes!("fixtures/geoip-test.srs");std::fs::write(dir.path().join("initial.srs"),seed).unwrap();
-    let updates=TcpListener::bind("127.0.0.1:0").await.unwrap();let fetch_port=updates.local_addr().unwrap().port();let target=echo().await;
-    let (release,wait)=oneshot::channel();let peer=tokio::spawn(async move{let s=fetch_request(&updates).await;wait.await.unwrap();send_body(s,include_bytes!("fixtures/geoip-refresh.srs")).await;send_body(fetch_request(&updates).await,b"broken update").await;});
-    let base=json!({"inbounds":inbound(),"experimental":{"cache_file":{"enabled":true,"path":"cache.db"}},"outbounds":[{"type":"block","tag":"deny"},{"type":"direct","tag":"allow"},{"type":"socks","network":"tcp","tag":"fetch","server":"127.0.0.1","server_port":fetch_port}],
-        "route":{"final":"deny","rule_set":[{"type":"remote","format":"binary","tag":"geo","url":"http://updates.example.invalid/ip.srs","initial_path":"initial.srs","http_client":{"detour":"fetch"},"update_interval":"1s"}],"rules":[{"rule_set":"geo","outbound":"allow"}]}});
-    let parse=|value:&Value,root:&Path|Config::parse_at(&value.to_string(),root).unwrap();let engine=Engine::start(parse(&base,dir.path())).await.unwrap();let proxy=engine.listeners()[0].1;
-    assert!(connect(proxy,target).await.is_err());release.send(()).unwrap();
-    loop{if let Ok(socket)=connect(proxy,target).await{exchange(socket,b"updated").await.unwrap();break;}tokio::time::sleep(Duration::from_millis(15)).await;}
-    peer.await.unwrap();exchange(connect(proxy,target).await.unwrap(),b"retained").await.unwrap();engine.shutdown().await;
-    let mut offline=base;offline["outbounds"][2]=json!({"type":"block","tag":"fetch"});
-    let restarted=Engine::start(parse(&offline,dir.path())).await.unwrap();exchange(connect(restarted.listeners()[0].1,target).await.unwrap(),b"cache").await.unwrap();restarted.shutdown().await;
-    assert_eq!(std::fs::read(dir.path().join("initial.srs")).unwrap(),seed);assert!(!dir.path().join("cache.db").exists());
- }).await.unwrap();
+    timeout(Duration::from_secs(15), async {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = include_bytes!("fixtures/geoip-test.srs");
+        std::fs::write(dir.path().join("initial.srs"), seed).unwrap();
+        let updates = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fetch_port = updates.local_addr().unwrap().port();
+        let target = echo().await;
+        let (release, wait) = oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let s = fetch_request(&updates).await;
+            wait.await.unwrap();
+            send_body(s, include_bytes!("fixtures/geoip-refresh.srs")).await;
+            send_body(fetch_request(&updates).await, b"broken update").await;
+        });
+        let base = proxy()
+            .cache(Cache {
+                path: "cache.db".into(),
+                store_fakeip: false,
+            })
+            .outbound(
+                "fetch",
+                Outbound::socks(Endpoint::new("127.0.0.1", fetch_port)),
+            )
+            .routing(Routing {
+                default: "deny".into(),
+                rule_sets: vec![RuleSet::Remote {
+                    tag: "geo".into(),
+                    url: "http://updates.example.invalid/ip.srs".into(),
+                    initial_path: Some("initial.srs".into()),
+                    detour: Some("fetch".into()),
+                    update_interval: Duration::from_secs(1),
+                }],
+                rules: vec![set_rule("geo", "allow")],
+                ..Default::default()
+            });
+        let engine = Engine::start(base.clone().build_at(dir.path()).unwrap())
+            .await
+            .unwrap();
+        let proxy = engine.listeners()[0].1;
+        assert!(connect(proxy, target).await.is_err());
+        release.send(()).unwrap();
+        loop {
+            if let Ok(socket) = connect(proxy, target).await {
+                exchange(socket, b"updated").await.unwrap();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        peer.await.unwrap();
+        exchange(connect(proxy, target).await.unwrap(), b"retained")
+            .await
+            .unwrap();
+        engine.shutdown().await;
+        let mut offline = base;
+        offline.outbounds[2].1 = Outbound::Block;
+        let restarted = Engine::start(offline.build_at(dir.path()).unwrap())
+            .await
+            .unwrap();
+        exchange(
+            connect(restarted.listeners()[0].1, target).await.unwrap(),
+            b"cache",
+        )
+        .await
+        .unwrap();
+        restarted.shutdown().await;
+        assert_eq!(std::fs::read(dir.path().join("initial.srs")).unwrap(), seed);
+        assert!(!dir.path().join("cache.db").exists());
+    })
+    .await
+    .unwrap();
 }
 
 async fn expect_get(stream: &mut TcpStream, path: &str) {
@@ -323,20 +488,14 @@ async fn new_rule_set_cannot_use_an_old_selector_member() {
     timeout(Duration::from_secs(8), async {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = server.local_addr().unwrap().port();
-        let base = json!({"outbounds": [
-            {"type": "direct", "tag": "old"},
-            {"type": "block", "tag": "denied"},
-            {"type": "selector", "tag": "choose", "outbounds": ["denied", "old"]}
-        ]});
-        let engine = Engine::start(Config::parse(&base.to_string()).unwrap()).await.unwrap();
+        let base = Config::builder().outbound("old",Outbound::direct()).outbound("denied",Outbound::Block)
+            .outbound("choose",select(&["denied","old"]));
+        let engine = Engine::start(base.clone().build().unwrap()).await.unwrap();
         engine.select("choose", "old").unwrap();
         let mut next = base;
-        next["outbounds"][2]["outbounds"] = json!(["denied"]);
-        next["route"] = json!({"rule_set": [{
-            "tag": "new", "type": "remote", "format": "binary",
-            "url": format!("http://127.0.0.1:{port}/geo.srs"), "http_client": {"detour": "choose"}
-        }]});
-        let apply = engine.apply_revision(Config::parse(&next.to_string()).unwrap(), Some(1));
+        next.outbounds[2].1 = select(&["denied"]);
+        next.routing.rule_sets.push(remote("new",format!("http://127.0.0.1:{port}/geo.srs"),Some("choose")));
+        let apply = engine.apply_revision(next.clone().build().unwrap(), Some(1));
         tokio::select! {
             result = apply => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied),
             remote = server.accept() => panic!("removed direct outbound opened a socket: {}", remote.is_ok()),
@@ -345,15 +504,15 @@ async fn new_rule_set_cannot_use_an_old_selector_member() {
 
         // The inverse transition must be able to fetch via the new member even
         // when the previous member's tag still exists as a blocked outbound.
-        next["outbounds"][0]["type"] = json!("block");
-        next["outbounds"].as_array_mut().unwrap().push(json!({"tag": "permitted", "type": "direct"}));
-        next["outbounds"][2]["outbounds"] = json!(["permitted"]);
+        next.outbounds[0].1 = Outbound::Block;
+        next = next.outbound("permitted",Outbound::direct());
+        next.outbounds[2].1 = select(&["permitted"]);
         let http = tokio::spawn(async move {
             let (mut client, _) = server.accept().await.unwrap();
             expect_get(&mut client, "/geo.srs").await;
             send_body(client, include_bytes!("fixtures/geoip-test.srs")).await;
         });
-        let accepted = engine.apply_revision(Config::parse(&next.to_string()).unwrap(), Some(1)).await.unwrap();
+        let accepted = engine.apply_revision(next.clone().build().unwrap(), Some(1)).await.unwrap();
         assert_eq!(accepted, hopium_core::Apply::Applied(2));
         http.await.unwrap();
         engine.shutdown().await;
@@ -366,26 +525,36 @@ async fn reload_keeps_an_update_that_finished_during_another_set_download() {
         let dir = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        std::fs::write(dir.path().join("seed.srs"), include_bytes!("fixtures/geoip-test.srs")).unwrap();
-        let mut cfg = json!({
-            "inbounds":inbound(),
-            "outbounds":[{"type":"block","tag":"deny"},{"type":"direct","tag":"allow"}],
-            "route":{"rule_set":[
-                {"tag":"shared","type":"remote","format":"binary","url":format!("{base}/shared"),"initial_path":"seed.srs"}
-            ],"rules":[{"rule_set":"shared","outbound":"allow"}],"final":"deny"}
+        std::fs::write(
+            dir.path().join("seed.srs"),
+            include_bytes!("fixtures/geoip-test.srs"),
+        )
+        .unwrap();
+        let mut cfg = proxy().routing(Routing {
+            default: "deny".into(),
+            rule_sets: vec![RuleSet::Remote {
+                tag: "shared".into(),
+                url: format!("{base}/shared"),
+                initial_path: Some("seed.srs".into()),
+                update_interval: Duration::ZERO,
+                detour: None,
+            }],
+            rules: vec![set_rule("shared", "allow")],
+            ..Default::default()
         });
-        let parse = |value: &Value| Config::parse_at(&value.to_string(), dir.path()).unwrap();
-        let engine = Engine::start(parse(&cfg)).await.unwrap();
+        let engine = Engine::start(cfg.clone().build_at(dir.path()).unwrap())
+            .await
+            .unwrap();
         let proxy = engine.listeners()[0].1;
         let target = echo().await;
         let (mut current, _) = listener.accept().await.unwrap();
         expect_get(&mut current, "/shared").await;
         assert!(connect(proxy, target).await.is_err());
 
-        cfg["route"]["rule_set"].as_array_mut().unwrap().push(json!({
-            "tag":"extra","type":"remote","format":"binary","url":format!("{base}/extra")
-        }));
-        let apply = engine.apply_revision(parse(&cfg), Some(1));
+        cfg.routing
+            .rule_sets
+            .push(remote("extra", format!("{base}/extra"), None));
+        let apply = engine.apply_revision(cfg.build_at(dir.path()).unwrap(), Some(1));
         let downloads = async {
             let (mut extra, _) = listener.accept().await.unwrap();
             expect_get(&mut extra, "/extra").await;
@@ -402,10 +571,14 @@ async fn reload_keeps_an_update_that_finished_during_another_set_download() {
         };
         let (result, ()) = tokio::join!(apply, downloads);
         assert_eq!(result.unwrap(), hopium_core::Apply::Applied(2));
-        let client = connect(proxy, target).await.expect("reload rolled back the live rule set");
+        let client = connect(proxy, target)
+            .await
+            .expect("reload rolled back the live rule set");
         exchange(client, b"retained").await.unwrap();
         engine.shutdown().await;
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 /// The first set finishes downloading while the second response remains open.
@@ -428,43 +601,77 @@ async fn superseded_rule_set_preparations_cancel_io_and_leave_no_cache() {
                 expect_get(&mut pending, "/pending").await;
                 started.send(()).unwrap();
                 let mut one = [0];
-                assert_eq!(pending.read(&mut one).await.unwrap(), 0, "stale HTTP exchange remained open");
+                assert_eq!(
+                    pending.read(&mut one).await.unwrap(),
+                    0,
+                    "stale HTTP exchange remained open"
+                );
             });
-            let base = json!({
-                "experimental": {"cache_file": {"enabled": true, "path": "cache.db"}},
-                "outbounds": [
-                    {"type": "direct", "tag": "plain"}, {"type": "block", "tag": "denied"},
-                    {"type": "selector", "tag": "choose", "outbounds": ["plain", "denied"]}
-                ]
-            });
-            let parse = |cfg: &Value| Config::parse_at(&cfg.to_string(), root.path()).unwrap();
-            let engine = Arc::new(Engine::start(parse(&base)).await.unwrap());
+            let base = Config::builder()
+                .cache(Cache {
+                    path: "cache.db".into(),
+                    store_fakeip: false,
+                })
+                .outbound("plain", Outbound::direct())
+                .outbound("denied", Outbound::Block)
+                .outbound("choose", select(&["plain", "denied"]));
+            let engine = Arc::new(
+                Engine::start(base.clone().build_at(root.path()).unwrap())
+                    .await
+                    .unwrap(),
+            );
             let mut next = base.clone();
-            let specs = ["first", "pending"].map(|name| json!({
-                "type": "remote", "tag": name, "format": "binary",
-                "url": format!("http://127.0.0.1:{port}/{name}"), "http_client": {"detour": "choose"}
-            }));
-            next["route"] = json!({"rule_set": specs});
-            let cfg = parse(&next);
+            next.routing.rule_sets = ["first", "pending"]
+                .map(|name| {
+                    remote(
+                        name,
+                        format!("http://127.0.0.1:{port}/{name}"),
+                        Some("choose"),
+                    )
+                })
+                .into();
+            let cfg = next.build_at(root.path()).unwrap();
             let applying = engine.clone();
             let worker = tokio::spawn(async move { applying.apply_revision(cfg, Some(1)).await });
             waiting.await.unwrap();
-            let cache_count = || std::fs::read_dir(root.path()).unwrap()
-                .filter_map(Result::ok)
-                .filter(|e| e.file_name().to_string_lossy().contains(".hopium-srs-"))
-                .count();
-            assert_eq!(cache_count(), 0, "first SRS persisted before revision acknowledgement");
+            let cache_count = || {
+                std::fs::read_dir(root.path())
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .filter(|e| e.file_name().to_string_lossy().contains(".hopium-srs-"))
+                    .count()
+            };
+            assert_eq!(
+                cache_count(),
+                0,
+                "first SRS persisted before revision acknowledgement"
+            );
             match change {
-                "revision" => assert_eq!(engine.apply_revision(parse(&base), Some(1)).await.unwrap(), Apply::Applied(2)),
+                "revision" => assert_eq!(
+                    engine
+                        .apply_revision(base.build_at(root.path()).unwrap(), Some(1))
+                        .await
+                        .unwrap(),
+                    Apply::Applied(2)
+                ),
                 "mode" => engine.set_mode(Mode::Direct),
                 _ => engine.select("choose", "denied").unwrap(),
             }
             assert!(worker.await.unwrap().is_err());
             peer.await.unwrap();
-            assert_eq!(engine.status().revision, if change == "revision" { 2 } else { 1 });
+            assert_eq!(
+                engine.status().revision,
+                if change == "revision" { 2 } else { 1 }
+            );
             assert_eq!(cache_count(), 0);
-            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0, "cancelled temporary files remained");
+            assert_eq!(
+                std::fs::read_dir(root.path()).unwrap().count(),
+                0,
+                "cancelled temporary files remained"
+            );
             engine.shutdown().await;
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

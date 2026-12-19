@@ -1,75 +1,76 @@
 # Hopium-core
 
-A proxy client and server for Linux and Windows, written in Rust.
+An embeddable Rust proxy engine for Linux and Windows. Construct listeners, outbounds, DNS servers and routing rules with Rust types. Your application owns the Tokio runtime, logging and shutdown.
 
-Run Hopium-core from the command line or embed it in a Tokio application. Both use the same JSON configuration for listeners, DNS and routing.
+The command-line program, JSON reader, schema, file examples and local gRPC service live in [Hopium-CLI](https://github.com/SirTaiko/Hopium-CLI). Existing configuration files belong there.
 
-[Quick start](#quick-start) · [JSON schema](doc/config.schema.json) · [Examples](examples/) · [Embedding](#embedding) · [Russian guide](doc/guide.md)
+[Embedding guide in Russian](doc/guide.md) · [Examples](examples/) · [Architecture](doc/architecture.md) · [Network policy](doc/network-policy.md)
 
-## Features
+## Add the crate
 
-| Component | Capabilities |
-| --- | --- |
-| Tunnels | VLESS (REALITY, Vision, XUDP) and Hysteria2 (QUIC). Both carry TCP and UDP traffic. |
-| Local proxy | SOCKS5, HTTP forwarding and CONNECT, with an option to share a single port. |
-| TUN | Linux TUN and Windows Wintun with a built-in TCP/IP stack, automatic routes and route exclusions. |
-| Routing | Match domains, IP prefixes, processes and GeoIP rule sets. Select an outbound manually or by latency. |
-| DNS | System resolver, UDP, TCP, DNS over TLS, DNS over HTTPS and persistent IPv4 FakeIP mappings. |
-| Control | Reload rules, switch outbounds and read traffic counters through Rust or the optional local gRPC API. |
-
-## Quick start
-
-Install rustup, a C/C++ toolchain and CMake. The repository pins [Rust 1.97.1](rust-toolchain.toml).
-
-From the repository root, build the CLI and start the [local proxy](examples/local-proxy.json).
-
-```sh
-cargo build --release --locked --bin hopium-core
-./target/release/hopium-core check -c examples/local-proxy.json
-./target/release/hopium-core run -c examples/local-proxy.json
-```
-
-The example accepts HTTP and SOCKS5 on `127.0.0.1:1080` and connects directly to each destination. It leaves system routes unchanged and runs without administrator privileges.
-
-In another terminal, send a request through the proxy.
-
-```sh
-curl --noproxy "" --proxy socks5h://127.0.0.1:1080 --head https://example.com/
-```
-
-Expect an HTTP status line and response headers. Press **Ctrl+C** in the first terminal to stop the proxy.
-
-On Windows, use `target\release\hopium-core.exe` and `curl.exe`. Only TUN mode needs the separate Wintun DLL.
-
-## Configuration
-
-Define listeners in `inbounds` and connection methods in `outbounds`. Hopium-core evaluates `route.rules` in order. The `route.final` tag selects the fallback outbound.
-
-The CLI reads `config.json` by default. Use `-c FILE` for a single file, `-C DIR` to merge JSON files in name order, or `-D DIR` to set the working directory for relative paths. On Unix, send `SIGHUP` to reload the configuration. Changes that require a restart leave the current configuration active.
-
-The Hysteria2 [client](examples/client.json) and [server](examples/server.json) examples form a local tunnel over UDP port `18443`. Place `ca.pem` in the client's working directory and `server.pem` and `server.key` in the server's.
-
-Cargo features select which protocols are available. The runtime profile defaults to `client` even in a server-only build. The server example explicitly selects `"optimisation": "server"`. Unless `TOKIO_WORKER_THREADS` is set, the CLI limits the client to two Tokio workers and uses Tokio's default worker count for the server. Restart the CLI to change the worker count.
-
-> **Upgrading with persistent FakeIP?** Stop all instances first. If your previous build used a different filename, [move the database and its `.owner` file together](doc/dns.md) before restarting.
-
-## Embedding
-
-The [Rust example](examples/embed.rs) starts a listener on an available port and shuts it down on Ctrl+C. Run it with `cargo run --locked --example embed`.
-
-For a checkout next to your application, add the dependency to your package and put both patches in the workspace root `Cargo.toml`.
+Use the [pinned Rust toolchain](rust-toolchain.toml), a C/C++ toolchain and CMake. This checkout uses local patches for two transitive dependencies. Put the patches in the **consuming workspace root**. The following example assumes the application and `Hopium-core` are sibling directories.
 
 ```toml
 [dependencies]
-hopium-core = { path = "../Hopium-core", default-features = false, features = ["client"] }
+hopium-core = { path = "../Hopium-core" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 
 [patch.crates-io]
 htrio-quinn = { path = "../Hopium-core/vendor/htrio-quinn" }
 shaped-rustls = { path = "../Hopium-core/vendor/shaped-rustls" }
 ```
 
-Import `hopium_core::{Config, Engine}` in your application. The `client` feature enables TUN, process matching and FakeIP. Add `server` for inbound VLESS and Hysteria2. The default CLI build includes both features and `cli-api`.
+## Start a proxy
+
+```rust
+use hopium_core::{Config, Engine, Inbound};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::builder()
+        .inbound("local", Inbound::mixed(([127, 0, 0, 1], 0)))
+        .build()?;
+    let engine = Engine::start(config).await?;
+    println!("HTTP and SOCKS5 on {}", engine.listeners()[0].1);
+    let signal = tokio::signal::ctrl_c().await;
+    engine.shutdown().await;
+    signal?;
+    Ok(())
+}
+```
+
+Run the [complete example](examples/embed.rs) with `cargo run --locked --example embed`. Port zero asks the OS for a free port. With no outbounds configured, traffic goes directly to its destination. This example leaves system routes unchanged.
+
+## Configure and control
+
+- `Config::builder()` returns editable [Rust options](src/options.rs). `build()` checks the graph and prepares local resources. `build_at(dir)` resolves relative PEM, cache and rule-set paths against a specific directory.
+- `Engine::start` binds listeners. Use `start_controlled` to set the initial mode and selector choices. `Engine::start_with_tun` accepts a device managed by the host.
+- `Engine::apply_revision` checks the expected revision. `Apply::RestartRequired` leaves the active configuration in place. See the [reload example](examples/reload.rs).
+- `Engine::subscribe`, `connections` and `route_traffic` expose state and counters. Call `shutdown().await` to release resources.
+
+## Features
+
+| Cargo feature | Capabilities |
+| --- | --- |
+| Always available | SOCKS5, HTTP, mixed listeners, Direct, Block, SOCKS5, VLESS and Hysteria2 outbounds, selectors, URL tests, DNS and routing |
+| `client` | `tun`, `process` and `fakeip` |
+| `server` | `vless-inbound` and `hysteria2-inbound` |
+
+Defaults enable `client` and `server`. To select one role, use `default-features = false, features = ["client"]` or `features = ["server"]` with defaults disabled. Choose a runtime profile separately with `Optimisation::Client` (default) or `Optimisation::Server`. Windows TUN requires Wintun.
+
+> For an existing persistent FakeIP store, [move the database and its owner file together](doc/dns.md) before switching builds.
+
+## Verify
+
+```sh
+cargo build --locked --lib
+cargo test --locked --workspace
+cargo doc --locked --no-deps -p hopium-core
+python3 tests/check_consumer.py
+```
+
+The consumer test uses an independent Cargo workspace and a local listener. It requires the locked dependencies in the Cargo cache.
 
 ## License
 
-Hopium-core is available under the [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option. See [third-party notices](doc/licenses.md) for individual components.
+Available under the [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE). See [third-party notices](doc/licenses.md).

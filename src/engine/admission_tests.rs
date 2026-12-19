@@ -17,11 +17,11 @@ async fn silent_first_socks_destination_does_not_consume_the_whole_dial_timeout(
     }
 
     let proxy = TcpListener::bind("127.0.0.1:0").await?;
-    let cfg = serde_json::json!({"outbounds":[{
-        "type":"socks","tag":"relay","network":"tcp","server":"127.0.0.1",
-        "server_port":proxy.local_addr()?.port()
-    }]});
-    let engine = Engine::start(Config::parse(&cfg.to_string()).unwrap()).await?;
+    let cfg = Config::builder()
+        .outbound("relay", crate::Outbound::socks(proxy.local_addr()?))
+        .build()
+        .unwrap();
+    let engine = Engine::start(cfg).await?;
     let target = Target::new("multi.test", 80)?;
     let mut flow = engine
         .shared
@@ -57,7 +57,11 @@ async fn silent_first_socks_destination_does_not_consume_the_whole_dial_timeout(
 
 #[tokio::test]
 async fn idle_listeners_leave_all_slots_available() -> io::Result<()> {
-    let cfg = Config::parse(r#"{"inbounds":[{"type":"socks"},{"type":"mixed"}]}"#).unwrap();
+    let cfg = Config::builder()
+        .inbound("socks", crate::Inbound::socks(([127, 0, 0, 1], 0)))
+        .inbound("mixed", crate::Inbound::mixed(([127, 0, 0, 1], 0)))
+        .build()
+        .unwrap();
     let engine = Engine::start(cfg).await?;
     // Let both accept loops park, then use a slot without opening any sockets.
     tokio::task::yield_now().await;
@@ -72,7 +76,10 @@ async fn idle_listeners_leave_all_slots_available() -> io::Result<()> {
 
 #[tokio::test]
 async fn http_connect_holds_the_slot_until_the_tunnel_closes() -> io::Result<()> {
-    let cfg = Config::parse(r#"{"inbounds":[{"type":"mixed"}]}"#).unwrap();
+    let cfg = Config::builder()
+        .inbound("mixed", crate::Inbound::mixed(([127, 0, 0, 1], 0)))
+        .build()
+        .unwrap();
     let engine = Engine::start(cfg).await?;
     let slots: Vec<_> = (1..Optimisation::Client.connection_slots())
         .map(|_| engine.shared.try_slot().unwrap())
@@ -117,14 +124,30 @@ async fn http_connect_holds_the_slot_until_the_tunnel_closes() -> io::Result<()>
 #[cfg(feature = "hysteria2-inbound")]
 #[test]
 fn quic_peer_limit_validation_and_effective_limits() {
-    use serde_json::json;
+    use crate::options::{Hysteria2ListenerOptions, Hysteria2Server, Pem};
     let pair = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let mut doc = json!({"inbounds":[{
-        "type":"hysteria2","listen_port":0,"users":[{"password":"fixture"}],
-        "tls":{"enabled":true,"certificate":pair.cert.pem(),"key":pair.signing_key.serialize_pem()}
-    }]});
-    for (profile, default, burst) in [("client", 32, false), ("server", 1024, true)] {
-        doc["optimisation"] = json!(profile);
+    let config = |profile, quic_peer_limit| {
+        Config::builder()
+            .optimisation(profile)
+            .inbound(
+                "server",
+                crate::Inbound::Hysteria2(Hysteria2Server {
+                    listen: ([127, 0, 0, 1], 0).into(),
+                    passwords: vec!["fixture".into()],
+                    certificate: Pem::Inline(pair.cert.pem()),
+                    key: Pem::Inline(pair.signing_key.serialize_pem()),
+                    options: Hysteria2ListenerOptions {
+                        quic_peer_limit,
+                        ..Default::default()
+                    },
+                }),
+            )
+            .build()
+    };
+    for (profile, default, burst) in [
+        (Optimisation::Client, 32, false),
+        (Optimisation::Server, 1024, true),
+    ] {
         for n in [
             None,
             Some(1),
@@ -134,19 +157,11 @@ fn quic_peer_limit_validation_and_effective_limits() {
             Some(10000),
             Some(65535),
         ] {
-            if let Some(limit) = n {
-                doc["inbounds"][0]["quic_peer_limit"] = json!(limit);
-            } else {
-                doc["inbounds"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("quic_peer_limit");
-            }
-            let cfg = Config::parse(&doc.to_string()).unwrap();
+            let cfg = config(profile, n).unwrap();
             assert_eq!(
                 PeerLimits::new(&cfg).at(0),
                 hy::ServerLimits {
-                    peers: n.unwrap_or(default),
+                    peers: usize::from(n.unwrap_or(default)),
                     udp_burst: burst
                 }
             );
@@ -156,36 +171,8 @@ fn quic_peer_limit_validation_and_effective_limits() {
             }
         }
     }
-    let schema: serde_json::Value = serde_json::from_str(crate::config::SCHEMA).unwrap();
-    let validate = jsonschema::validator_for(&schema).unwrap();
-    assert!(validate.is_valid(&doc));
-    for v in [
-        json!(0),
-        json!(-1),
-        json!(1.5),
-        json!(65536),
-        json!("32"),
-        json!(false),
-        json!(null),
-        json!({}),
-        json!([]),
-    ] {
-        doc["inbounds"][0]["quic_peer_limit"] = v;
-        assert!(!validate.is_valid(&doc));
-        assert_eq!(
-            Config::parse(&doc.to_string()).err().unwrap().path,
-            "$/inbounds/0/quic_peer_limit"
-        );
-    }
-    for (section, typ) in [
-        ("inbounds", "socks"),
-        ("outbounds", "direct"),
-        ("outbounds", "hysteria2"),
-    ] {
-        let v = json!({(section):[{"type":typ,"quic_peer_limit":1}]});
-        assert_eq!(
-            Config::parse(&v.to_string()).err().unwrap().path,
-            format!("$/{section}/0/quic_peer_limit")
-        );
-    }
+    assert_eq!(
+        config(Optimisation::Client, Some(0)).err().unwrap().path,
+        "$/inbounds/0/quic_peer_limit"
+    );
 }

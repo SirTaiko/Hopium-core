@@ -7,7 +7,6 @@ use crate::config::ConfigError;
 use ipnet::Ipv4Net;
 #[cfg(feature = "fakeip")]
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
 #[cfg(feature = "fakeip")]
 use std::{
     io,
@@ -16,15 +15,25 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone, PartialEq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct Migration {
+/// Previously issued addresses and disjoint reserve ranges for a persistent pool.
+#[derive(Clone, PartialEq, Default)]
+pub struct Migration {
     pub legacy_inet4_ranges: Vec<Ipv4Net>,
     pub reserve_inet4_ranges: Vec<Ipv4Net>,
     pub rotate_from: Option<Ipv4Net>,
 }
 impl Migration {
-    pub fn validate(&mut self, active: Ipv4Net, path: &str) -> Result<(), ConfigError> {
+    pub(crate) fn validate(&mut self, active: Ipv4Net, path: &str) -> Result<(), ConfigError> {
+        crate::config::check_count(
+            format!("{path}/migration/reserve_inet4_ranges"),
+            self.reserve_inet4_ranges.len(),
+            64,
+        )?;
+        crate::config::check_count(
+            format!("{path}/migration/legacy_inet4_ranges"),
+            self.legacy_inet4_ranges.len(),
+            256,
+        )?;
         let mut issuing = vec![active];
         for (i, pool) in self.reserve_inet4_ranges.iter().enumerate() {
             if pool.network() != pool.addr()

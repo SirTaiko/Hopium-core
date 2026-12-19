@@ -119,7 +119,7 @@ impl Routes {
                 routes.create(net, Self::row(luid, net, gateway))?;
             }
         }
-        if cfg.dns_mode != "disabled" {
+        if cfg.dns_mode != crate::options::TunDns::Disabled {
             host::configure_dns(device, &cfg.dns_address)?;
         }
         Ok(routes)

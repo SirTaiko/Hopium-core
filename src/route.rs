@@ -1,62 +1,25 @@
 //! Compiled traffic predicates, independent of OS lookup and payload reads.
 use crate::{
-    config::{ConfigError, one_many},
+    config::{ConfigError, check_count},
+    options::{self, Action, Condition, Protocol, Traffic},
     ruleset::View,
 };
-use ipnet::IpNet;
-use serde::Deserialize;
 use std::{collections::HashSet, net::IpAddr, time::Duration};
 
-#[derive(Clone, Deserialize, Default)]
-#[serde(default)]
+#[derive(Clone)]
 pub(crate) struct Rule {
-    pub action: String,
-    pub server: String,
-    pub strategy: String,
-    pub outbound: String,
-    #[serde(deserialize_with = "one_many")]
-    pub sniffer: Vec<String>,
-    timeout: String,
-    #[serde(skip)]
-    pub wait: Duration,
-    #[serde(flatten)]
+    pub action: Action,
     pub predicate: Predicate,
 }
-#[derive(Clone, Deserialize, Default)]
-#[serde(default)]
-pub(crate) struct Predicate {
-    #[serde(rename = "type")]
-    kind: String,
-    mode: String,
-    rules: Vec<Predicate>,
-    invert: bool,
-    #[serde(deserialize_with = "one_many")]
-    inbound: Vec<String>,
-    #[serde(deserialize_with = "one_many")]
-    domain: Vec<String>,
-    #[serde(deserialize_with = "one_many")]
-    domain_suffix: Vec<String>,
-    #[serde(deserialize_with = "one_many")]
-    domain_regex: Vec<String>,
-    #[serde(deserialize_with = "one_many")]
-    ip_cidr: Vec<String>,
-    #[serde(deserialize_with = "one_many")]
-    port: Vec<u16>,
-    #[serde(deserialize_with = "one_many")]
-    network: Vec<String>,
-    #[serde(deserialize_with = "one_many")]
-    protocol: Vec<String>,
-    #[serde(deserialize_with = "one_many")]
-    process_name: Vec<String>,
-    #[serde(deserialize_with = "one_many")]
-    rule_set: Vec<String>,
-    clash_mode: String,
-    ip_is_private: bool,
-    #[serde(skip)]
-    prefixes: Vec<IpNet>,
-    #[serde(skip)]
+#[derive(Clone)]
+pub(crate) struct Predicate(Condition<Compiled>);
+
+#[derive(Clone)]
+struct Compiled {
+    traffic: Traffic,
     patterns: Option<regex::RegexSet>,
 }
+
 pub(crate) struct Facts<'a> {
     pub inbound: &'a str,
     pub domain: Option<&'a str>,
@@ -76,48 +39,43 @@ fn private(ip: IpAddr) -> bool {
             IpAddr::V6(v) => v.is_unique_local() || v.is_unicast_link_local(),
         }
 }
+
 impl Predicate {
     /// None means this decision still needs the socket owner. A completed
     /// lookup with no identifiable owner is represented by Some(&None).
     pub fn matches(&self, f: &Facts<'_>, process: Option<&Option<String>>) -> Option<bool> {
-        if self.kind == "logical" {
-            let all = self.mode == "and";
-            let mut result = Some(all);
-            for rule in &self.rules {
-                match rule.matches(f, process) {
-                    // A false AND term or a true OR term decides even if
-                    // another term needed a process lookup.
-                    Some(value) if value != all => return Some(value != self.invert),
-                    None => result = None,
-                    _ => {}
-                }
-            }
-            return result.map(|value| value != self.invert);
-        }
-        let matched = (self.inbound.is_empty() || self.inbound.iter().any(|s| s == f.inbound))
-            && (self.port.is_empty() || self.port.contains(&f.port))
-            && (self.network.is_empty() || self.network.iter().any(|s| s == f.network))
-            && (self.clash_mode.is_empty() || self.clash_mode.eq_ignore_ascii_case(f.mode))
-            && (self.protocol.is_empty() || self.protocol.iter().any(|s| s == f.protocol))
-            && self.matches_address(f)
-            && (self.process_name.is_empty()
-                || process?
-                    .as_ref()
-                    .is_some_and(|s| self.process_name.contains(s)));
-        Some(matched != self.invert)
+        self.0.evaluate(&|leaf| {
+            let t = &leaf.traffic;
+            Some(
+                (t.inbounds.is_empty() || t.inbounds.iter().any(|s| s == f.inbound))
+                    && (t.ports.is_empty() || t.ports.contains(&f.port))
+                    && (t.networks.is_empty()
+                        || t.networks.iter().any(|s| s.as_str() == f.network))
+                    && t.mode
+                        .is_none_or(|mode| mode.as_str().eq_ignore_ascii_case(f.mode))
+                    && (t.protocols.is_empty()
+                        || t.protocols.iter().any(|s| s.as_str() == f.protocol))
+                    && leaf.matches_address(f)
+                    && (t.processes.is_empty()
+                        || process?.as_ref().is_some_and(|s| t.processes.contains(s))),
+            )
+        })
     }
+}
 
+impl Compiled {
     fn matches_address(&self, f: &Facts<'_>) -> bool {
-        (self.domain.is_empty()
-            && self.domain_suffix.is_empty()
+        let t = &self.traffic;
+        (t.domains.is_empty()
+            && t.domain_suffixes.is_empty()
             && self.patterns.is_none()
-            && self.prefixes.is_empty()
-            && !self.ip_is_private
-            && self.rule_set.is_empty())
+            && t.prefixes.is_empty()
+            && !t.private_ips
+            && t.rule_sets.is_empty())
             || f.domain.is_some_and(|d| {
-                self.domain.iter().any(|s| s == d)
+                t.domains.iter().any(|s| s == d)
                     || self.patterns.as_ref().is_some_and(|r| r.is_match(d))
-                    || self.domain_suffix.iter().any(|s| {
+                    || t.domain_suffixes.iter().any(|s| {
                         if s.starts_with('.') {
                             d.ends_with(s)
                         } else {
@@ -126,58 +84,57 @@ impl Predicate {
                     })
             })
             || f.addresses.iter().any(|ip| {
-                (self.ip_is_private && private(*ip)) || self.prefixes.iter().any(|n| n.contains(ip))
+                (t.private_ips && private(*ip)) || t.prefixes.iter().any(|n| n.contains(ip))
             })
-            || self
-                .rule_set
+            || t.rule_sets
                 .iter()
                 .any(|tag| f.sets.matches(tag, f.addresses))
     }
 
-    fn compile(
-        &mut self,
+    fn new(
+        mut t: Traffic,
         p: &str,
         inbounds: &HashSet<String>,
         sets: &HashSet<String>,
-        depth: usize,
-    ) -> Result<(), ConfigError> {
-        let err = |field: String, msg| ConfigError {
+    ) -> Result<Self, ConfigError> {
+        let err = |field: &str, message| ConfigError {
             path: format!("{p}/{field}"),
-            message: msg,
+            message,
         };
-        if depth >= 16 {
-            return Err(err("rules".into(), "logical rule nesting exceeds limit"));
+        if !cfg!(feature = "process") && !t.processes.is_empty() {
+            return Err(err("process_name", "process_name requires process feature"));
         }
-        if !cfg!(feature = "process") && !self.process_name.is_empty() {
-            return Err(err(
-                "process_name".into(),
-                "process_name requires process feature",
-            ));
-        }
-        if self.kind == "logical" {
-            for (i, r) in self.rules.iter_mut().enumerate() {
-                r.compile(&format!("{p}/rules/{i}"), inbounds, sets, depth + 1)?;
+        for (field, values) in [
+            ("domain_regex", &t.domain_regex),
+            ("process_name", &t.processes),
+            ("rule_set", &t.rule_sets),
+        ] {
+            check_count(format!("{p}/{field}"), values.len(), 1024)?;
+            if values
+                .iter()
+                .any(|v| v.is_empty() || v.chars().count() > 512)
+            {
+                return Err(err(field, "invalid match string length"));
             }
-            return Ok(());
         }
-        for (i, tag) in self.inbound.iter().enumerate() {
+        check_count(format!("{p}/protocol"), t.protocols.len(), 1024)?;
+        if t.ports.contains(&0) {
+            return Err(err("port", "expected nonzero port"));
+        }
+        for (i, tag) in t.inbounds.iter().enumerate() {
             if !inbounds.contains(tag) {
-                return Err(err(format!("inbound/{i}"), "unknown inbound"));
+                return Err(err(&format!("inbound/{i}"), "unknown inbound"));
             }
         }
-        for (i, tag) in self.rule_set.iter().enumerate() {
+        for (i, tag) in t.rule_sets.iter().enumerate() {
             if !sets.contains(tag) {
-                return Err(err(format!("rule_set/{i}"), "unknown rule set"));
+                return Err(err(&format!("rule_set/{i}"), "unknown rule set"));
             }
         }
-        for (i, cidr) in self.ip_cidr.iter().enumerate() {
-            self.prefixes.push(
-                cidr.parse()
-                    .or_else(|_| cidr.parse::<IpAddr>().map(IpNet::from))
-                    .map_err(|_| err(format!("ip_cidr/{i}"), "invalid IP prefix"))?,
-            );
-        }
-        for d in self.domain.iter_mut().chain(self.domain_suffix.iter_mut()) {
+        for d in t.domains.iter_mut().chain(t.domain_suffixes.iter_mut()) {
+            if d.is_empty() {
+                return Err(err("domain", "empty domain"));
+            }
             d.make_ascii_lowercase();
             // The final root label is optional. Preserve a leading dot on
             // suffixes, which requires at least one subdomain label.
@@ -185,48 +142,60 @@ impl Predicate {
                 d.pop();
             }
         }
-        if !self.domain_regex.is_empty() {
-            self.patterns = Some(
-                regex::RegexSetBuilder::new(&self.domain_regex)
+        let patterns = if t.domain_regex.is_empty() {
+            None
+        } else {
+            Some(
+                regex::RegexSetBuilder::new(&t.domain_regex)
                     .size_limit(128 * 1024)
                     .dfa_size_limit(128 * 1024)
                     .build()
-                    .map_err(|_| err("domain_regex".into(), "invalid or oversized route regex"))?,
-            );
-        }
-        Ok(())
+                    .map_err(|_| err("domain_regex", "invalid or oversized route regex"))?,
+            )
+        };
+        Ok(Self {
+            traffic: t,
+            patterns,
+        })
     }
 }
+
 impl Rule {
-    pub fn compile(
-        &mut self,
+    pub fn prepare(
+        mut rule: options::Rule,
         p: &str,
         inbounds: &HashSet<String>,
         sets: &HashSet<String>,
-    ) -> Result<(), ConfigError> {
-        self.predicate.compile(p, inbounds, sets, 0)?;
-        if self.action == "sniff" {
-            if self.sniffer.is_empty() {
-                self.sniffer = ["tls", "http", "dns", "quic"].map(str::to_owned).into();
+    ) -> Result<Self, ConfigError> {
+        let predicate = Predicate(rule.when.compile(p, 256, &|traffic, path| {
+            Compiled::new(traffic, path, inbounds, sets)
+        })?);
+        if let Action::Sniff { protocols, timeout } = &mut rule.action {
+            if protocols.is_empty() {
+                *protocols = vec![Protocol::Tls, Protocol::Http, Protocol::Dns, Protocol::Quic];
             }
-            self.wait = crate::sniff::duration(&self.timeout).ok_or_else(|| ConfigError {
-                path: format!("{p}/timeout"),
-                message: "unsupported sniff timeout",
-            })?;
-        } else if !self.sniffer.is_empty() || !self.timeout.is_empty() {
-            return Err(ConfigError {
-                path: format!("{p}/sniffer"),
-                message: "sniffer or timeout requires sniff action",
-            });
+            check_count(format!("{p}/sniffer"), protocols.len(), 1024)?;
+            if timeout.is_zero() {
+                *timeout = Duration::from_millis(300);
+            }
+            if *timeout > Duration::from_secs(10) {
+                return Err(ConfigError {
+                    path: format!("{p}/timeout"),
+                    message: "unsupported sniff timeout",
+                });
+            }
         }
-        Ok(())
+        Ok(Self {
+            predicate,
+            action: rule.action,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use crate::options::{Network, Protocol};
 
     #[test]
     fn only_undecided_predicates_need_the_socket_owner() {
@@ -241,48 +210,68 @@ mod tests {
             protocol: "tls",
             sets: &sets,
         };
-        let owner = json!({"process_name":"browser"});
-        let nested = json!({"type":"logical", "mode":"or", "invert":true,
-            "rules":[owner, {"network":"udp"}]});
+        let owner = |ports| {
+            Condition::Match(Traffic {
+                processes: vec!["browser".into()],
+                ports,
+                ..Default::default()
+            })
+        };
+        let network = |net| {
+            Condition::Match(Traffic {
+                networks: vec![net],
+                ..Default::default()
+            })
+        };
+        let port = |p| {
+            Condition::Match(Traffic {
+                ports: vec![p],
+                ..Default::default()
+            })
+        };
+        let http = Condition::Match(Traffic {
+            protocols: vec![Protocol::Http],
+            ..Default::default()
+        });
+        let nested = !Condition::Any(vec![owner(vec![]), network(Network::Udp)]);
         for (value, pending, browser, unknown) in [
+            (owner(vec![53]), Some(false), false, false),
+            (owner(vec![443]), None, true, false),
             (
-                json!({"process_name":"browser","port":53}),
+                Condition::All(vec![owner(vec![]), http]),
                 Some(false),
                 false,
                 false,
             ),
             (
-                json!({"process_name":"browser","port":443}),
-                None,
-                true,
-                false,
-            ),
-            (
-                json!({"type":"logical","mode":"and","rules":[owner,{"protocol":"http"}]}),
-                Some(false),
-                false,
-                false,
-            ),
-            (
-                json!({"type":"logical","mode":"or","rules":[owner,{"port":443}]}),
+                Condition::Any(vec![owner(vec![]), port(443)]),
                 Some(true),
                 true,
                 true,
             ),
             (
-                json!({"type":"logical","mode":"and","rules":[nested,{"network":"tcp"}]}),
+                Condition::All(vec![nested.clone(), network(Network::Tcp)]),
                 None,
                 false,
                 true,
             ),
             (
-                json!({"type":"logical","mode":"and","invert":true,"rules":[nested,{"port":80}]}),
+                !Condition::All(vec![nested, port(80)]),
                 Some(true),
                 true,
                 true,
             ),
         ] {
-            let predicate: Predicate = serde_json::from_value(value).unwrap();
+            let predicate = Predicate(
+                value
+                    .compile("test", 256, &|traffic, _| {
+                        Ok(Compiled {
+                            traffic,
+                            patterns: None,
+                        })
+                    })
+                    .unwrap(),
+            );
             assert_eq!(predicate.matches(&facts, None), pending);
             assert_eq!(
                 predicate.matches(&facts, Some(&Some("browser".into()))),

@@ -2,29 +2,22 @@
 
 Один и тот же Rust-код работает в библиотеке и CLI. Вход `tun` принимает IPv4 и IPv6 через устройство, собирает фрагменты, проверяет заголовки и контрольные суммы. TCP-соединения со стороны приложения обслуживаются внутри процесса. UDP передаётся существующему обработчику датаграмм. [Проверки Wintun](windows.md) · [MTU и ICMP](mtu.md) · [Сетевая политика](network-policy.md)
 
-## Переход на текущую версию
+## Создание интерфейса
 
-Удалите поле `stack` из входов `tun`. Поле исключено из [схемы](config.schema.json). Валидатор указывает путь к полю и предлагает его удалить, в том числе при значении `"native"` или пустой строке. Выбора стека через Cargo или переменную окружения нет. Профиль `optimisation` продолжает управлять расходом ресурсов.
+`Inbound::Tun` принимает параметры [Tun](../src/options/transport.rs). Встроенный стек выбирается самим ядром. Пример готовит параметры тестового интерфейса с двумя адресами без автоматической настройки маршрутов и DNS.
 
-Минимальный пример для отдельного тестового интерфейса без автоматического изменения маршрутов и DNS хоста.
+```rust
+use hopium_core::{Config, Inbound, options::{Tun, TunDns}};
 
-```json
-{
-  "inbounds": [
-    {
-      "type": "tun",
-      "tag": "tun-in",
-      "address": ["192.0.2.1/30", "2001:db8:23::1/126"],
-      "mtu": 1500,
-      "auto_route": false,
-      "dns_mode": "disabled"
-    }
-  ],
-  "outbounds": [{"type": "direct", "tag": "direct"}]
-}
+let config = Config::builder().inbound("tun-in", Inbound::Tun(Tun {
+    address: vec!["192.0.2.1/30".parse()?, "2001:db8:23::1/126".parse()?],
+    mtu: 1500,
+    dns_mode: TunDns::Disabled,
+    ..Tun::default()
+})).build()?;
 ```
 
-Для старого профиля приложения преобразование нужно выполнить до вызова `Config::parse`. Скрипт [проверки генератора](../tests/generated_profiles.py) сначала сверяет хеши исходных обезличенных образцов и только затем меняет копию. Сам генератор приложения в этой работе не менялся.
+При переносе старого файла в [Hopium-CLI](../../Hopium-CLI/doc/guide.md#граница-конфигурации) удалите поле `stack` у входов TUN. Тест генератора хранит исходные хеши и меняет только рабочие копии.
 
 ## Граница стека
 
@@ -78,7 +71,7 @@
 | Общий бюджет ёмкости очередей | 64 МиБ | 256 МиБ |
 | Сегменты в одной записи GSO, максимум | 24 | 48 |
 
-Бюджет расходуется по мере роста очередей. Он не включает метаданные, память прокси, драйвер, TLS и QUIC. Дополнительно действуют [лимиты движка](guide.md#граница-конфигурации). Открытие нового потока при заполненной таблице отклоняется. Пределы выбираются при создании устройства.
+Бюджет расходуется по мере роста очередей. Он не включает метаданные, память прокси, драйвер, TLS и QUIC. Дополнительно действуют [лимиты движка](../../Hopium-CLI/doc/guide.md#граница-конфигурации). Открытие нового потока при заполненной таблице отклоняется. Пределы выбираются при создании устройства.
 
 При росте кольца в сторону приложения свыше 64 КиБ стек оставляет последние 8 МиБ общего бюджета устройства для обратного направления и небольших ответов. Место заранее не выделяется. Ограничение относится только к расширению крупных очередей скачивания. Заполнять уже выделенную область и принимать подтверждения можно по-прежнему.
 
@@ -96,12 +89,13 @@ CLI в профиле `client` на Windows принимает до 64 собы�
 
 ```bash
 cargo test --locked -p hopium-core --lib tun::
-cargo build --locked --release --bin hopium-core
-sudo unshare --net python3 tests/linux_tun.py target/release/hopium-core "$SING_BOX_BIN" --mtu 1500
-sudo unshare --net python3 tests/linux_tun.py target/release/hopium-core "$SING_BOX_BIN" --mtu 1400 --optimisation server --backpressure
-sudo unshare --net python3 tests/linux_tun.py target/release/hopium-core "$SING_BOX_BIN" --mtu 1500 --optimisation client --protocol hysteria2 --port-reuse
-sudo unshare --net python3 tests/linux_tun.py target/release/hopium-core "$SING_BOX_BIN" --mtu 1500 --optimisation client --protocol vless --port-reuse
-sudo unshare --net python3 tests/linux_pmtu.py target/release/hopium-core "$SING_BOX_BIN" --impaired
+cd ../Hopium-CLI
+cargo build --release --locked --bin hopium-cli
+sudo unshare --net python3 tests/linux_tun.py target/release/hopium-cli "$SING_BOX_BIN" --mtu 1500
+sudo unshare --net python3 tests/linux_tun.py target/release/hopium-cli "$SING_BOX_BIN" --mtu 1400 --optimisation server --backpressure
+sudo unshare --net python3 tests/linux_tun.py target/release/hopium-cli "$SING_BOX_BIN" --mtu 1500 --optimisation client --protocol hysteria2 --port-reuse
+sudo unshare --net python3 tests/linux_tun.py target/release/hopium-cli "$SING_BOX_BIN" --mtu 1500 --optimisation client --protocol vless --port-reuse
+sudo unshare --net python3 tests/linux_pmtu.py target/release/hopium-cli "$SING_BOX_BIN" --impaired
 ```
 
 Тест с `--backpressure` запускает одновременно IPv4 и IPv6. Каждый клиент передаёт 4 МиБ и 19 байт, приостанавливает чтение на 250 мс, затем сверяет весь ответ и конец потока после закрытия отправки.

@@ -1,9 +1,11 @@
+use crate::config::{InboundKind, OutboundKind};
 #[cfg(feature = "vless-inbound")]
 use crate::vless;
 use crate::{
     config::{Inbound, Optimisation, User},
     datagram::{Destinations, Packet, Replies},
     engine::{DEADLINE, Shared, Slot, UDP_IDLE},
+    options::ProxyProtocol,
     wire::{Target, encode_addr, invalid, read_addr},
 };
 use bytes::Bytes;
@@ -40,20 +42,26 @@ pub(crate) async fn serve(
     let shared = slot.shared();
     match accepted {
         Accepted::Tcp(tcp) => {
-            let kind = if inbound.kind == "mixed" {
+            let kind = if inbound.kind == InboundKind::Proxy(ProxyProtocol::Mixed) {
                 let mut first = [0];
                 if timeout(DEADLINE, tcp.peek(&mut first)).await?? == 0 {
                     return Ok(());
                 }
-                if first[0] == 5 { "socks" } else { "http" }
+                InboundKind::Proxy(if first[0] == 5 {
+                    ProxyProtocol::Socks5
+                } else {
+                    ProxyProtocol::Http
+                })
             } else {
-                &inbound.kind
+                inbound.kind
             };
             match kind {
-                "http" => crate::http::serve(slot, inbound.clone(), tcp).await,
-                "socks" => socks(shared, inbound, tcp).await,
+                InboundKind::Proxy(ProxyProtocol::Http) => {
+                    crate::http::serve(slot, inbound.clone(), tcp).await
+                }
+                InboundKind::Proxy(ProxyProtocol::Socks5) => socks(shared, inbound, tcp).await,
                 #[cfg(feature = "vless-inbound")]
-                "vless" => {
+                InboundKind::Vless => {
                     if let Some(server) = &inbound.vless_reality {
                         return vless::server::serve(shared, inbound, tcp, server).await;
                     }
@@ -238,7 +246,10 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
             let prefix = payload.into_prefix();
             let result = async {
                 let flow = route?;
-                let stream = if flow.out().is_some_and(|out| out.kind == "hysteria2") {
+                let stream = if flow
+                    .out()
+                    .is_some_and(|out| out.kind == OutboundKind::Hysteria2)
+                {
                     // A reset while waiting for QUIC stream credit cancels
                     // the pending open. A FIN only shuts down one direction:
                     // a server-first protocol can still need the reply.
@@ -264,9 +275,7 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
                     // wait for a delayed ACK on the SOCKS socket.
                     #[cfg(target_os = "linux")]
                     if flow.snapshot.cfg.optimisation == Optimisation::Client
-                        && flow.out().is_some_and(|out| {
-                            out.kind == "vless" && out.flow == "xtls-rprx-vision"
-                        })
+                        && flow.out().is_some_and(|out| out.vision())
                     {
                         local.enable_nodelay()?;
                     }

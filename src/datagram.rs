@@ -1,3 +1,4 @@
+use crate::config::OutboundKind;
 use crate::{
     engine::{DEADLINE, Flow, Shared, UDP_IDLE},
     vless,
@@ -474,7 +475,7 @@ pub(crate) async fn forward(
         return Ok(());
     };
     let concrete;
-    let dst = if out.kind != "direct"
+    let dst = if out.kind != OutboundKind::Direct
         && let Some(ip) = flow.addresses.first()
     {
         concrete = Target::from_socket(std::net::SocketAddr::new(*ip, flow.target.port))?;
@@ -482,8 +483,8 @@ pub(crate) async fn forward(
     } else {
         &flow.target
     };
-    match out.kind.as_str() {
-        "direct" => {
+    match out.kind {
+        OutboundKind::Direct => {
             let socket = timeout(DEADLINE, async {
                 let addresses = flow.direct_ips(out).await?;
                 let mut last = invalid("no reachable UDP destination address");
@@ -615,7 +616,7 @@ pub(crate) async fn forward(
                 }
             }
         }
-        "hysteria2" => {
+        OutboundKind::Hysteria2 => {
             let until = tokio::time::Instant::now() + DEADLINE;
             let mut session =
                 tokio::time::timeout_at(until, flow.snapshot.hy_udp(&flow.context, out, until))
@@ -648,13 +649,13 @@ pub(crate) async fn forward(
                 }
             }
         }
-        "vless" => {
+        OutboundKind::Vless => {
             let stream = timeout(
                 DEADLINE,
                 out.dial_vless(&flow.context, dst, vless::Command::Udp),
             )
             .await??;
-            let xudp = out.tls.reality.is_some();
+            let xudp = out.vision();
             let (mut r, mut w) = tokio::io::split(stream);
             let idle = AssociationIdle::new();
             let upload = async {

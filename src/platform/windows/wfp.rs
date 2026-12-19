@@ -216,7 +216,7 @@ impl Session {
                         }
                         policy.add(family, FWP_ACTION_BLOCK, 6, &mut [])?;
                     }
-                    if cfg.dns_mode == "hijack" {
+                    if cfg.dns_mode == crate::options::TunDns::Hijack {
                         for proto in [6, 17] {
                             policy.add(
                                 family,

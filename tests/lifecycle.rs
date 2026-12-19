@@ -1,5 +1,5 @@
+use hopium_core::options::*;
 use hopium_core::{Apply, Config, Engine, Mode};
-use serde_json::json;
 use std::{io, net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -7,18 +7,52 @@ use tokio::{
     time::timeout,
 };
 
-fn cfg(interrupt: bool, deny: bool) -> Config {
-    let mut rules = vec![json!({"clash_mode":"Direct","outbound":"direct"})];
-    if deny {
-        rules.push(json!({"action":"reject","network":"tcp"}));
-    }
-    Config::parse(&json!({
-        "inbounds":[{"type":"socks","tag":"test","listen":"127.0.0.1","listen_port":0}],
-        "outbounds":[{"type":"selector","tag":"choice","outbounds":["direct","deny"],"interrupt_exist_connections":interrupt},
-                     {"type":"block","tag":"deny"},{"type":"direct","tag":"direct"}],
-        "route":{"rules":rules,"final":"choice"}
-    }).to_string()).unwrap()
+fn local() -> SocketAddr {
+    ([127, 0, 0, 1], 0).into()
 }
+
+fn direct_rule() -> Rule {
+    Rule::new(
+        Traffic {
+            mode: Some(Mode::Direct),
+            ..Default::default()
+        },
+        Action::Route("direct".into()),
+    )
+}
+
+fn cfg(interrupt: bool, deny: bool) -> Config {
+    let mut rules = vec![direct_rule()];
+    if deny {
+        rules.push(Rule::new(
+            Traffic {
+                networks: vec![Network::Tcp],
+                ..Default::default()
+            },
+            Action::Reject,
+        ));
+    }
+    Config::builder()
+        .inbound("test", Inbound::socks(local()))
+        .outbound(
+            "choice",
+            Outbound::Selector(Selector {
+                members: vec!["direct".into(), "deny".into()],
+                interrupt_existing: interrupt,
+                ..Default::default()
+            }),
+        )
+        .outbound("deny", Outbound::Block)
+        .outbound("direct", Outbound::direct())
+        .routing(Routing {
+            rules,
+            default: "choice".into(),
+            ..Default::default()
+        })
+        .build()
+        .unwrap()
+}
+
 async fn echo() -> SocketAddr {
     let s = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = s.local_addr().unwrap();
@@ -57,10 +91,11 @@ async fn roundtrip(c: &mut TcpStream) {
 
 #[tokio::test]
 async fn control_preserves_normal_connections_named_like_the_dns_action() {
-    let cfg = Config::parse(
-        r#"{"inbounds":[{"type":"socks"}],"outbounds":[{"type":"direct","tag":"hijack-dns"}]}"#,
-    )
-    .unwrap();
+    let cfg = Config::builder()
+        .inbound("test", Inbound::socks(local()))
+        .outbound("hijack-dns", Outbound::direct())
+        .build()
+        .unwrap();
     timeout(Duration::from_secs(5), async {
         let engine = Engine::start(cfg.clone()).await.unwrap();
         let mut client = connect(engine.listeners()[0].1, echo().await)
@@ -151,7 +186,10 @@ async fn reload_selector_preserve_interrupt_and_stale_revisions() {
                 .is_err()
         );
         assert_eq!(
-            engine.apply(Config::parse("{}").unwrap()).await.unwrap(),
+            engine
+                .apply(Config::builder().build().unwrap())
+                .await
+                .unwrap(),
             Apply::RestartRequired
         );
         assert_eq!(engine.status().revision, 2);
@@ -173,70 +211,93 @@ async fn reload_selector_preserve_interrupt_and_stale_revisions() {
 }
 #[test]
 fn invalid_config_paths_and_redaction() {
-    for (value, path) in [
+    let member = |tag: &str| {
+        Outbound::Selector(Selector {
+            members: vec![tag.into()],
+            ..Default::default()
+        })
+    };
+    for (builder, path) in [
         (
-            r#"{"outbounds":[{"type":"direct","tls":{"private_key":"never-print"}}]}"#,
-            "$/outbounds/0/tls",
-        ),
-        (
-            r#"{"outbounds":[{"type":"selector","tag":"s","outbounds":["s"]}]}"#,
+            Config::builder().outbound("s", member("s")),
             "$/outbounds/0/outbounds",
         ),
         (
-            r#"{"outbounds":[{"type":"selector","outbounds":["missing"]}]}"#,
+            Config::builder().outbound("s", member("missing")),
             "$/outbounds/0/outbounds/0",
         ),
         (
-            r#"{"inbounds":[{"type":"mixed","tag":"x"},{"type":"socks","tag":"x"}]}"#,
+            Config::builder()
+                .inbound("x", Inbound::mixed(local()))
+                .inbound("x", Inbound::socks(local())),
             "$/inbounds/1/tag",
         ),
         (
-            r#"{"inbounds":[{"type":"http","listen_port":80},{"type":"mixed","listen":"0.0.0.0","listen_port":80}]}"#,
+            Config::builder()
+                .inbound("a", Inbound::http(([127, 0, 0, 1], 80)))
+                .inbound("b", Inbound::mixed(([0, 0, 0, 0], 80))),
             "$/inbounds/1/listen_port",
         ),
-        (r#"{"route":{"final":"never-print"}}"#, "$/route/final"),
         (
-            r#"{"dns":{"servers":[{"type":"udp","server":"127.0.0.1","detour":"unknown"}]}}"#,
+            Config::builder().routing(Routing {
+                default: "never-print".into(),
+                ..Default::default()
+            }),
+            "$/route/final",
+        ),
+        (
+            Config::builder().dns(Dns::default().server(
+                "",
+                DnsServer::Udp(DnsEndpoint {
+                    endpoint: Endpoint::new("127.0.0.1", 0),
+                    detour: Some("unknown".into()),
+                    resolver: None,
+                }),
+            )),
             "$/dns/servers/0/detour",
         ),
     ] {
-        let e = Config::parse(value).err().unwrap();
+        let e = builder.build().err().unwrap();
         assert_eq!(e.path, path, "{e}");
         assert!(!e.to_string().contains("never-print"));
     }
-    assert!(Config::parse(r#"{"route":{},"route":{}}"#).is_err());
-    Config::parse(
-        r#"{"inbounds":[{"type":"mixed","tag":"a"}],"outbounds":[{"type":"direct","tag":"a"}]}"#,
-    )
-    .unwrap();
+    Config::builder()
+        .inbound("a", Inbound::mixed(local()))
+        .outbound("a", Outbound::direct())
+        .build()
+        .unwrap();
 }
+
 #[tokio::test]
 async fn failed_start_releases_earlier_listeners() {
     let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = free.local_addr().unwrap();
     drop(free);
-    let cfg = Config::parse(
-        &json!({"inbounds":[{"type":"mixed","listen_port":addr.port()},
-        {"type":"mixed","listen_port":busy.local_addr().unwrap().port()}]})
-        .to_string(),
-    )
-    .unwrap();
+    let cfg = Config::builder()
+        .inbound("free", Inbound::mixed(addr))
+        .inbound("busy", Inbound::mixed(busy.local_addr().unwrap()))
+        .build()
+        .unwrap();
     assert!(Engine::start(cfg).await.is_err());
     TcpListener::bind(addr).await.unwrap();
 }
 #[tokio::test]
 async fn urltest_retries_a_probe_invalidated_mid_request() -> io::Result<()> {
     let web = TcpListener::bind("127.0.0.1:0").await?;
-    let cfg = Config::parse(
-        &json!({"outbounds":[
-            {"type":"urltest","tag":"auto","outbounds":["direct"],
-             "url":format!("http://{}/health", web.local_addr()?), "interval":"1m"},
-            {"type":"direct","tag":"direct"}
-        ]})
-        .to_string(),
-    )
-    .unwrap();
+    let cfg = Config::builder()
+        .outbound(
+            "auto",
+            Outbound::UrlTest(UrlTest {
+                members: vec!["direct".into()],
+                url: format!("http://{}/health", web.local_addr()?),
+                interval: Duration::from_secs(60),
+                ..Default::default()
+            }),
+        )
+        .outbound("direct", Outbound::direct())
+        .build()
+        .unwrap();
     let engine = Engine::start(cfg).await?;
     let (mut first, _) = timeout(Duration::from_secs(2), web.accept()).await??;
     let mut buf = [0; 512];
@@ -262,30 +323,57 @@ async fn urltest_retries_a_probe_invalidated_mid_request() -> io::Result<()> {
 
 #[tokio::test]
 async fn urltest_uses_measured_member_and_forwards_payload() {
-    timeout(Duration::from_secs(8),async{
-        let web=TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let http_port=web.local_addr().unwrap().port();
-        tokio::spawn(async move{loop{
-            let(mut c,_)=web.accept().await.unwrap();
-            tokio::spawn(async move{let mut b=[0;512];let n=c.read(&mut b).await.unwrap();
-                assert!(b[..n].starts_with(b"HEAD /health "));
-                c.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await.unwrap();
-            });
-        }});
-        let busy=TcpListener::bind("127.0.0.1:0").await.unwrap();let bad=busy.local_addr().unwrap().port();
+    timeout(Duration::from_secs(8), async {
+        let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = web.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut c, _) = web.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut b = [0; 512];
+                    let n = c.read(&mut b).await.unwrap();
+                    assert!(b[..n].starts_with(b"HEAD /health "));
+                    c.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                });
+            }
+        });
+        let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bad = busy.local_addr().unwrap().port();
         // Keep the address reserved and close every attempt without a SOCKS handshake.
-        tokio::spawn(async move{loop{drop(busy.accept().await.unwrap());}});
-        let cfg=Config::parse(&json!({"inbounds":[{"type":"socks","tag":"in"}],"outbounds":[
-            {"type":"urltest","tag":"auto","outbounds":["broken","good"],"url":format!("http://127.0.0.1:{http_port}/health"),"interval":"1s"},
-            {"type":"socks","tag":"broken","server":"127.0.0.1","server_port":bad,"network":"tcp"},
-            {"type":"direct","tag":"good"}]}).to_string()).unwrap();
-        let engine=Engine::start(cfg).await.unwrap();
-        while !engine.probe_delays("auto").unwrap().contains_key("good"){tokio::time::sleep(Duration::from_millis(10)).await;}
-        let address=echo().await;
-        let mut c=connect(engine.listeners()[0].1,address).await.unwrap();roundtrip(&mut c).await;
-        assert_eq!(engine.connections()[0].outbound,"good");
+        tokio::spawn(async move {
+            loop {
+                drop(busy.accept().await.unwrap());
+            }
+        });
+        let cfg = Config::builder()
+            .inbound("in", Inbound::socks(local()))
+            .outbound(
+                "auto",
+                Outbound::UrlTest(UrlTest {
+                    members: vec!["broken".into(), "good".into()],
+                    url: format!("http://127.0.0.1:{http_port}/health"),
+                    interval: Duration::from_secs(1),
+                    ..Default::default()
+                }),
+            )
+            .outbound("broken", Outbound::socks(Endpoint::new("127.0.0.1", bad)))
+            .outbound("good", Outbound::direct())
+            .build()
+            .unwrap();
+        let engine = Engine::start(cfg).await.unwrap();
+        while !engine.probe_delays("auto").unwrap().contains_key("good") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let address = echo().await;
+        let mut c = connect(engine.listeners()[0].1, address).await.unwrap();
+        roundtrip(&mut c).await;
+        assert_eq!(engine.connections()[0].outbound, "good");
         engine.shutdown().await;
-    }).await.unwrap()
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -344,29 +432,63 @@ async fn hysteria2_download_preserves_sniffed_bytes_half_close_and_counts() {
     params.not_after = now + Duration::from_secs(600);
     let cert = params.self_signed(&key).unwrap().pem();
     let password = getrandom::u64().unwrap().to_string();
-    let parse = |value: serde_json::Value| Config::parse(&value.to_string()).unwrap();
-
     timeout(Duration::from_secs(15), async {
-        let server = Engine::start(parse(json!({
-            "optimisation":"server",
-            "inbounds":[{"type":"hysteria2","tag":"wire","listen":"127.0.0.1","listen_port":0,
-                "users":[{"password":password}],
-                "tls":{"enabled":true,"certificate":cert,"key":key.serialize_pem()}}]
-        })))
-        .await
-        .unwrap();
-        let client = Engine::start(parse(json!({
-            "inbounds":[{"type":"socks","tag":"plain"},{"type":"socks","tag":"inspect"}],
-            "outbounds":[{"type":"hysteria2","tag":"hy","server":"127.0.0.1",
-                "server_port":server.listeners()[0].1.port(),"password":password,
-                "tls":{"enabled":true,"server_name":"localhost","certificate":cert}},
-                {"type":"block","tag":"deny"}],
-            "route":{"rules":[{"inbound":"plain","outbound":"hy"},
-                {"action":"sniff","sniffer":["http"]},{"protocol":"http","outbound":"hy"}],
-                "final":"deny"}
-        })))
-        .await
-        .unwrap();
+        let server_config = Config::builder()
+            .optimisation(Optimisation::Server)
+            .inbound(
+                "wire",
+                Inbound::Hysteria2(Hysteria2Server {
+                    listen: local(),
+                    passwords: vec![password.clone()],
+                    certificate: Pem::Inline(cert.clone()),
+                    key: Pem::Inline(key.serialize_pem()),
+                    options: Default::default(),
+                }),
+            )
+            .build()
+            .unwrap();
+        let server = Engine::start(server_config).await.unwrap();
+        let mut hy = Hysteria2Client::new(server.listeners()[0].1, password);
+        hy.tls = ClientTls {
+            server_name: "localhost".into(),
+            certificate: Some(Pem::Inline(cert)),
+        };
+        let rules = vec![
+            Rule::new(
+                Traffic {
+                    inbounds: vec!["plain".into()],
+                    ..Default::default()
+                },
+                Action::Route("hy".into()),
+            ),
+            Rule::new(
+                Traffic::default(),
+                Action::Sniff {
+                    protocols: vec![Protocol::Http],
+                    timeout: Duration::ZERO,
+                },
+            ),
+            Rule::new(
+                Traffic {
+                    protocols: vec![Protocol::Http],
+                    ..Default::default()
+                },
+                Action::Route("hy".into()),
+            ),
+        ];
+        let client_config = Config::builder()
+            .inbound("plain", Inbound::socks(local()))
+            .inbound("inspect", Inbound::socks(local()))
+            .outbound("hy", Outbound::Hysteria2(hy))
+            .outbound("deny", Outbound::Block)
+            .routing(Routing {
+                rules,
+                default: "deny".into(),
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        let client = Engine::start(client_config).await.unwrap();
 
         let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let header = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65537\r\n\r\n";
@@ -410,16 +532,25 @@ fn check_rejects_special_and_oversized_dns_ca_files() {
     let path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
     // mkfifo reads a valid, NUL-terminated path only during this call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    let cfg = r#"{"dns":{"servers":[{"type":"tls","server":"127.0.0.1","tls":{"enabled":true,"certificate_path":"ca.pem"}}]}}"#;
+    let cfg = Config::builder().dns(Dns::default().server(
+        "secure",
+        DnsServer::Tls(
+            DnsEndpoint::new(Endpoint::new("127.0.0.1", 0)),
+            ClientTls {
+                certificate: Some(Pem::File("ca.pem".into())),
+                ..Default::default()
+            },
+        ),
+    ));
     assert_eq!(
-        Config::parse_at(cfg, dir.path()).err().unwrap().path,
+        cfg.clone().build_at(dir.path()).err().unwrap().path,
         "$/dns/servers/0/tls/certificate_path"
     );
     std::fs::remove_file(&fifo).unwrap();
     let file = std::fs::File::create(fifo).unwrap();
     file.set_len(1_048_577).unwrap();
     assert_eq!(
-        Config::parse_at(cfg, dir.path()).err().unwrap().path,
+        cfg.clone().build_at(dir.path()).err().unwrap().path,
         "$/dns/servers/0/tls/certificate_path"
     );
 }
@@ -430,32 +561,63 @@ async fn atomic_controls_and_traffic_after_close() {
     use hopium_core::{Control, RouteTraffic};
 
     timeout(Duration::from_secs(8), async {
-        let id = "11111111-2222-4333-8444-555555555555";
-        let server_config = json!({
-            "inbounds":[{"type":"vless","tag":"wire","listen":"127.0.0.1","listen_port":0,
-                "users":[{"uuid":id}]}]
-        });
-        let parse = |value: &serde_json::Value| Config::parse(&value.to_string()).unwrap();
-        let server = Engine::start(parse(&server_config)).await.unwrap();
+        let id = hopium_core::vless::parse_uuid("11111111-2222-4333-8444-555555555555").unwrap();
+        let server_config = Config::builder()
+            .inbound(
+                "wire",
+                Inbound::Vless(VlessServer {
+                    listen: local(),
+                    users: vec![id],
+                    reality: None,
+                }),
+            )
+            .build()
+            .unwrap();
+        let server = Engine::start(server_config).await.unwrap();
         let (tag, addr) = &server.listeners()[0];
         assert_eq!(tag, "wire");
-        let desktop = json!({
-            "inbounds":[{"type":"socks","tag":"local","listen":"127.0.0.1","listen_port":0}],
-            "outbounds":[
-                {"type":"direct","tag":"direct"},
-                {"type":"vless","tag":"remote","server":"127.0.0.1","server_port":addr.port(),
-                    "uuid":id,"network":"tcp"},
-                {"type":"urltest","tag":"auto","outbounds":["remote"],"url":"http://127.0.0.1:1"},
-                {"type":"selector","tag":"vpn","outbounds":["direct","auto"],
-                    "interrupt_exist_connections":true}],
-            "route":{"rules":[{"clash_mode":"Direct","outbound":"direct"}],"final":"vpn"}
-        });
+        let desktop = Config::builder()
+            .inbound("local", Inbound::socks(local()))
+            .outbound("direct", Outbound::direct())
+            .outbound(
+                "remote",
+                Outbound::Vless(VlessClient {
+                    endpoint: (*addr).into(),
+                    user: id,
+                    network: Some(Network::Tcp),
+                    reality: None,
+                    dial: Default::default(),
+                }),
+            )
+            .outbound(
+                "auto",
+                Outbound::UrlTest(UrlTest {
+                    members: vec!["remote".into()],
+                    url: "http://127.0.0.1:1".into(),
+                    ..Default::default()
+                }),
+            )
+            .outbound(
+                "vpn",
+                Outbound::Selector(Selector {
+                    members: vec!["direct".into(), "auto".into()],
+                    interrupt_existing: true,
+                    ..Default::default()
+                }),
+            )
+            .routing(Routing {
+                rules: vec![direct_rule()],
+                default: "vpn".into(),
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
         let control = |mode, member: &str| Control {
             mode: Some(mode),
             selectors: [("vpn".into(), member.into())].into(),
             ..Default::default()
         };
-        let core = Engine::start_controlled(parse(&desktop), control(Mode::Direct, "direct"))
+        let core = Engine::start_controlled(desktop.clone(), control(Mode::Direct, "direct"))
             .await
             .unwrap();
         let proxy = core.listeners()[0].1;
@@ -465,14 +627,14 @@ async fn atomic_controls_and_traffic_after_close() {
         roundtrip(&mut direct).await;
 
         assert!(
-            core.apply_controlled(parse(&desktop), Some(1), control(Mode::Rule, "missing"))
+            core.apply_controlled(desktop.clone(), Some(1), control(Mode::Rule, "missing"))
                 .await
                 .is_err()
         );
         assert_eq!(core.status().mode, Mode::Direct);
         assert_eq!(core.status().revision, 1);
         assert_eq!(
-            core.apply_controlled(parse(&desktop), Some(1), control(Mode::Rule, "auto"))
+            core.apply_controlled(desktop.clone(), Some(1), control(Mode::Rule, "auto"))
                 .await
                 .unwrap(),
             Apply::Applied(2)
@@ -540,14 +702,21 @@ mod plain_vless {
             let mut random = [0; 16];
             getrandom::fill(&mut random).unwrap();
             let id = uuid::Builder::from_random_bytes(random).into_uuid();
-            let config = json!({
-                "inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":0}],
-                "outbounds":[{"type":"vless","tag":"plain","network":"tcp","server":"127.0.0.1",
-                    "server_port":peer.local_addr().unwrap().port(),"uuid":id.to_string()}]
-            });
-            let engine = Engine::start(Config::parse(&config.to_string()).unwrap())
-                .await
+            let config = Config::builder()
+                .inbound("local", Inbound::socks(local()))
+                .outbound(
+                    "plain",
+                    Outbound::Vless(VlessClient {
+                        endpoint: peer.local_addr().unwrap().into(),
+                        user: *id.as_bytes(),
+                        network: Some(Network::Tcp),
+                        reality: None,
+                        dial: Default::default(),
+                    }),
+                )
+                .build()
                 .unwrap();
+            let engine = Engine::start(config).await.unwrap();
             Self {
                 engine,
                 peer,

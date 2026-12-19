@@ -35,11 +35,14 @@ async fn vless_eof_drains_complete_udp_replies_to_tun() -> std::io::Result<()> {
     use tokio::{io::AsyncWriteExt, net::TcpListener, sync::mpsc, time::timeout};
 
     let remote = TcpListener::bind("127.0.0.1:0").await?;
-    let config = serde_json::json!({"outbounds":[{
-        "type":"vless", "server":"127.0.0.1", "server_port":remote.local_addr()?.port(),
-        "packet_encoding":"", "uuid":"01010101-0101-0101-0101-010101010101"
-    }]});
-    let engine = Engine::start(Config::parse(&config.to_string()).unwrap()).await?;
+    let cfg = Config::builder()
+        .outbound(
+            "peer",
+            crate::Outbound::vless(remote.local_addr()?, [1; 16]),
+        )
+        .build()
+        .unwrap();
+    let engine = Engine::start(cfg).await?;
     let (input, rx) = mpsc::channel(1);
     let (back, mut output) = mpsc::channel(32);
     let (ptb, _rx) = mpsc::channel(1);

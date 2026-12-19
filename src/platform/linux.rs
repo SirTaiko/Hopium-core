@@ -393,7 +393,7 @@ impl Routes {
             )?;
             owner.redirect = Some(redirect);
         }
-        if cfg.dns_mode != "disabled" {
+        if cfg.dns_mode != crate::options::TunDns::Disabled {
             resolved_in_namespace()?;
             let link = idx.to_string();
             let addresses: Vec<String> = cfg.dns_address.iter().map(ToString::to_string).collect();

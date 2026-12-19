@@ -1,3 +1,4 @@
+use crate::config::OutboundKind;
 use crate::{
     engine::{Flow, IoStream},
     meter::Meter,
@@ -206,14 +207,14 @@ pub(crate) async fn try_relay(
             .and_then(Replay::plain_socket)
     });
     let outbound = flow.out()?;
-    match outbound.kind.as_str() {
-        "vless" if outbound.tls.reality.is_none() => {
+    match outbound.kind {
+        OutboundKind::Vless if !outbound.vision() => {
             let client = (&mut *meter.stream as &mut dyn Any)
                 .downcast_mut::<crate::vless::ClientStream<TcpStream>>()?;
             relay_plain(flow, near?, client).await
         }
-        "vless" => relay_vision(flow, near?, meter).await,
-        "direct" => {
+        OutboundKind::Vless => relay_vision(flow, near?, meter).await,
+        OutboundKind::Direct => {
             let far = (&*meter.stream as &dyn Any).downcast_ref::<TcpStream>()?;
             #[cfg(feature = "vless-inbound")]
             if near.is_none() {

@@ -13,10 +13,6 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-#[cfg(any(
-    feature = "tun",
-    all(feature = "hysteria2-inbound", target_os = "linux")
-))]
 use crate::config::Inbound;
 #[cfg(any(feature = "tun", feature = "hysteria2-inbound"))]
 use crate::config::InboundKind;
@@ -442,6 +438,7 @@ impl Live {
 pub(crate) struct Shared {
     live: Mutex<Live>,
     state: watch::Sender<Status>,
+    listener_failures: watch::Sender<Vec<(String, io::ErrorKind)>>,
     stop: CancellationToken,
     pub tasks: TaskTracker,
     slot_available: Notify,
@@ -490,6 +487,7 @@ impl Shared {
         };
         let shared = Arc::new(Self {
             state: watch::channel(live.status()).0,
+            listener_failures: watch::channel(Vec::new()).0,
             live: Mutex::new(live),
             stop: CancellationToken::new(),
             tasks,
@@ -1169,6 +1167,76 @@ enum Listener {
     #[cfg(feature = "hysteria2-inbound")]
     Hy(hy::Server),
 }
+impl Listener {
+    async fn shutdown(self) {
+        match self {
+            Self::Tcp(_) => {}
+            #[cfg(feature = "hysteria2-inbound")]
+            Self::Hy(server) => server.shutdown().await,
+        }
+    }
+
+    async fn run(self, owner: Arc<Shared>, inbound: Inbound) {
+        let inbound = Arc::new(inbound);
+        tokio::select! {
+            biased;
+            _ = owner.stop.cancelled() => {},
+            error = self.dispatch(&owner, &inbound) => {
+                if !owner.stop.is_cancelled() {
+                    tracing::error!(tag=?inbound.tag,kind=?error.kind(),"listener stopped, restart required");
+                    owner.listener_failures.send_modify(|failed| {
+                        failed.push((inbound.tag.clone(), error.kind()));
+                    });
+                }
+            }
+        }
+        self.shutdown().await;
+    }
+
+    async fn dispatch(&self, owner: &Arc<Shared>, inbound: &Arc<Inbound>) -> io::Error {
+        loop {
+            // Reserve no slots for idle listeners. Keep at most one
+            // request pending per listener, even at full admission.
+            let (accepted, permit) = match self {
+                Self::Tcp(listener) => {
+                    let Ok((tcp, _)) = listener.accept().await else {
+                        // Transient accept failure. The outer select still
+                        // observes shutdown during this backoff.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    (crate::proxy::Accepted::Tcp(tcp), owner.acquire_slot().await)
+                }
+                #[cfg(feature = "hysteria2-inbound")]
+                Self::Hy(server) => {
+                    let request = match server.accept().await {
+                        Ok(req) => req,
+                        Err(error) => return error,
+                    };
+                    let permit = tokio::select! {
+                        biased;
+                        error = server.closed() => return error,
+                        permit = owner.acquire_slot() => permit,
+                    };
+                    (crate::proxy::Accepted::Hy(request), permit)
+                }
+            };
+            let stop = owner.stop.clone();
+            let inbound = inbound.clone();
+            owner.tasks.spawn(async move {
+                tokio::select! {
+                    _ = stop.cancelled() => {},
+                    r = crate::proxy::serve(permit, &inbound, accepted) => {
+                        if let Err(e) = r {
+                            tracing::debug!(kind=?e.kind(), "proxy request ended");
+                        }
+                    }
+                }
+            });
+        }
+    }
+}
+
 impl Engine {
     pub async fn start(cfg: Config) -> io::Result<Self> {
         Self::start_controlled(cfg, Control::default()).await
@@ -1247,9 +1315,11 @@ impl Engine {
         #[cfg(feature = "hysteria2-inbound")]
         let (peer_limits, limit) = watch::channel(PeerLimits::new(&cfg));
         #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+        let socket_profile = cfg.optimisation;
+        #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
         let socket_plan = |entry: &Inbound| {
             entry.socket_plan(
-                cfg.optimisation,
+                socket_profile,
                 tokio::runtime::Handle::current().metrics().num_workers(),
             )
         };
@@ -1277,114 +1347,99 @@ impl Engine {
         let mut tuns = vec![];
         #[cfg(feature = "tun")]
         let mut tun_names = vec![];
-        let entries = cfg.inbounds.iter();
-        // Listener admission limits are indexed in declaration order, including TUNs.
-        #[cfg(feature = "hysteria2-inbound")]
-        let entries = entries.enumerate();
-        for entry in entries {
-            #[cfg(feature = "hysteria2-inbound")]
-            let (index, entry) = entry;
-            #[cfg(feature = "tun")]
-            if entry.kind == InboundKind::Tun {
-                let tun = crate::tun::Prepared::open(
-                    entry,
-                    cfg.optimisation,
-                    devices.as_mut().and_then(|d| d.remove(&entry.tag)),
-                )
-                .await?;
-                if entry.auto_route || entry.dns_mode != crate::options::TunDns::Disabled {
-                    egress = crate::platform::Egress::tun(tun.index()?);
-                }
-                tun_names.push((entry.tag.clone(), tun.name()?));
-                tun_controls.insert(entry.tag.clone(), Arc::downgrade(tun.control()));
-                tuns.push((entry.tag.clone(), tun));
-                continue;
-            }
-            let (socket, addr) = match entry.kind {
-                #[cfg(feature = "hysteria2-inbound")]
-                InboundKind::Hysteria2 => {
-                    let server = match cfg.hy_servers.remove(&entry.tag).and_then(Arc::into_inner) {
-                        Some(server) => server,
-                        None => entry
-                            .hy_server(&format!("$/inbounds/{index}"))
-                            .map_err(io::Error::other)?,
-                    };
-                    #[cfg(target_os = "linux")]
-                    let server = {
-                        let (count, dedicated) = socket_plan(entry)
-                            .ok_or_else(|| invalid("missing Hysteria2 binding"))?;
-                        let server = server
-                            .with_udp_sockets(count)?
-                            .with_parallel_intake(entry.parallel_intake);
-                        match &udp_receiver {
-                            Some(rx) if dedicated => server.with_udp_receiver(rx.clone()),
-                            _ => server,
-                        }
-                    };
-                    let current = limit.clone();
-                    let s = hy::Server::bind_with_limits(entry.addr(), server, move || {
-                        current.borrow().at(index)
-                    })?;
-                    let addr = s.local_addr()?;
-                    #[cfg(target_os = "linux")]
-                    intake.insert(entry.tag.clone(), s.udp_intake().clone());
-                    (Listener::Hy(s), addr)
-                }
-                _ => {
-                    let s = TcpListener::bind(entry.addr()).await?;
-                    let addr = s.local_addr()?;
-                    (Listener::Tcp(s), addr)
-                }
-            };
-            bound.push((entry.clone(), socket));
-            listeners.push((entry.tag.clone(), addr));
-        }
         let tasks = TaskTracker::new();
-        let snapshot = Arc::new(Snapshot::new(cfg, egress, tasks.clone())?);
-        let initial_sets = snapshot
-            .prepare_sets(choices.clone(), mode.as_str(), 0)
-            .await?;
-        snapshot.sets.publish(initial_sets)?;
+        let prepared = async {
+            let entries = cfg.inbounds.iter();
+            // Listener admission limits are indexed in declaration order, including TUNs.
+            #[cfg(feature = "hysteria2-inbound")]
+            let entries = entries.enumerate();
+            for entry in entries {
+                #[cfg(feature = "hysteria2-inbound")]
+                let (index, entry) = entry;
+                #[cfg(feature = "tun")]
+                if entry.kind == InboundKind::Tun {
+                    let tun = crate::tun::Prepared::open(
+                        entry,
+                        cfg.optimisation,
+                        devices.as_mut().and_then(|d| d.remove(&entry.tag)),
+                    )
+                    .await?;
+                    if entry.auto_route || entry.dns_mode != crate::options::TunDns::Disabled {
+                        egress = crate::platform::Egress::tun(tun.index()?);
+                    }
+                    tun_names.push((entry.tag.clone(), tun.name()?));
+                    tun_controls.insert(entry.tag.clone(), Arc::downgrade(tun.control()));
+                    tuns.push((entry.tag.clone(), tun));
+                    continue;
+                }
+                let (socket, addr) = match entry.kind {
+                    #[cfg(feature = "hysteria2-inbound")]
+                    InboundKind::Hysteria2 => {
+                        let server =
+                            match cfg.hy_servers.remove(&entry.tag).and_then(Arc::into_inner) {
+                                Some(server) => server,
+                                None => entry
+                                    .hy_server(&format!("$/inbounds/{index}"))
+                                    .map_err(io::Error::other)?,
+                            };
+                        #[cfg(target_os = "linux")]
+                        let server = {
+                            let (count, dedicated) = socket_plan(entry)
+                                .ok_or_else(|| invalid("missing Hysteria2 binding"))?;
+                            let server = server
+                                .with_udp_sockets(count)?
+                                .with_parallel_intake(entry.parallel_intake);
+                            match &udp_receiver {
+                                Some(rx) if dedicated => server.with_udp_receiver(rx.clone()),
+                                _ => server,
+                            }
+                        };
+                        let current = limit.clone();
+                        let s = hy::Server::bind_with_limits(entry.addr(), server, move || {
+                            current.borrow().at(index)
+                        })?;
+                        let addr = match s.local_addr() {
+                            Ok(addr) => addr,
+                            Err(e) => {
+                                s.shutdown().await;
+                                return Err(e);
+                            }
+                        };
+                        #[cfg(target_os = "linux")]
+                        intake.insert(entry.tag.clone(), s.udp_intake().clone());
+                        (Listener::Hy(s), addr)
+                    }
+                    _ => {
+                        let s = TcpListener::bind(entry.addr()).await?;
+                        let addr = s.local_addr()?;
+                        (Listener::Tcp(s), addr)
+                    }
+                };
+                bound.push((entry.clone(), socket));
+                listeners.push((entry.tag.clone(), addr));
+            }
+            let snapshot = Arc::new(Snapshot::new(cfg, egress, tasks.clone())?);
+            let initial_sets = snapshot
+                .prepare_sets(choices.clone(), mode.as_str(), 0)
+                .await?;
+            snapshot.sets.publish(initial_sets)?;
+            Ok::<_, io::Error>(snapshot)
+        }
+        .await;
+        let snapshot = match prepared {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                for (_, listener) in bound {
+                    listener.shutdown().await;
+                }
+                return Err(error);
+            }
+        };
         #[cfg(feature = "hysteria2-inbound")]
         limit.borrow().log_changes(&snapshot.cfg, None);
         let (shared, probes) = Shared::active(snapshot.clone(), tasks, mode, choices);
         for (inbound, socket) in bound {
-            let owner = shared.clone();
-            shared.tasks.spawn(async move {
-                let inbound = Arc::new(inbound);
-                loop {
-                    let accepted = tokio::select! {
-                        _ = owner.stop.cancelled() => break,
-                        a = async { match &socket {
-                            Listener::Tcp(s) => s.accept().await.map(|(s, _)| crate::proxy::Accepted::Tcp(s)),
-                            #[cfg(feature = "hysteria2-inbound")]
-                            Listener::Hy(s) => s.accept().await.map(crate::proxy::Accepted::Hy),
-                        }} => a,
-                    };
-                    let Ok(accepted) = accepted else {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    };
-                    // Idle listeners must not reserve capacity. At saturation
-                    // each listener waits here with at most one pending request.
-                    let permit = tokio::select! {
-                        _ = owner.stop.cancelled() => break,
-                        p = owner.acquire_slot() => p,
-                    };
-                    let stop = owner.stop.clone();
-                    let inbound = inbound.clone();
-                    owner.tasks.spawn(async move {
-                        tokio::select! {
-                            _ = stop.cancelled() => {},
-                            r = crate::proxy::serve(permit, &inbound, accepted) => {
-                                if let Err(e) = r {
-                                    tracing::debug!(kind=?e.kind(), "proxy request ended");
-                                }
-                            }
-                        }
-                    });
-                }
-            });
+            shared.tasks.spawn(socket.run(shared.clone(), inbound));
         }
         #[cfg(feature = "tun")]
         for (tag, tun) in tuns {
@@ -1449,6 +1504,12 @@ impl Engine {
     pub fn listeners(&self) -> &[(String, SocketAddr)] {
         &self.listeners
     }
+    /// Terminal inbound failures since startup, one entry per failed listener.
+    /// A failed HY2 listener needs a restart. Other listeners keep serving.
+    pub fn subscribe_listener_failures(&self) -> watch::Receiver<Vec<(String, io::ErrorKind)>> {
+        self.shared.listener_failures.subscribe()
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<Status> {
         self.shared.state.subscribe()
     }

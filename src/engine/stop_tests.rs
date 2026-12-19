@@ -225,3 +225,103 @@ async fn internal_stop_releases_an_idle_quic_primary_before_explicit_shutdown() 
     engine.shutdown().await;
     Ok(())
 }
+
+#[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_hy_listener_is_published_once_even_at_saturation() -> io::Result<()> {
+    use crate::options::{Hysteria2Server, Pem};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for full in [false, true] {
+        let engine = Engine::start(
+            Config::builder()
+                .inbound("neighbor", crate::Inbound::socks(([127, 0, 0, 1], 0)))
+                .build()
+                .unwrap(),
+        )
+        .await?;
+        let mut failures = engine.subscribe_listener_failures();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap()
+            .pem();
+        let password = getrandom::u64().unwrap().to_string();
+        let config = Config::builder()
+            .inbound(
+                "failed",
+                crate::Inbound::Hysteria2(Hysteria2Server {
+                    listen: ([127, 0, 0, 1], 0).into(),
+                    certificate: Pem::Inline(cert.clone()),
+                    key: Pem::Inline(key.serialize_pem()),
+                    passwords: vec![password.clone()],
+                    options: Default::default(),
+                }),
+            )
+            .build()
+            .unwrap();
+        let inbound = config.inbounds[0].clone();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()?;
+        let server = {
+            let _context = runtime.enter();
+            let opts = inbound
+                .hy_server("test")
+                .unwrap()
+                .with_udp_sockets(2)?
+                .with_udp_receiver(Arc::new(hy::UdpReceiver::new()?))
+                .with_parallel_intake(true);
+            hy::Server::bind(inbound.addr(), opts)?
+        };
+        let addr = server.local_addr()?;
+        let mode = server.udp_intake().clone();
+        assert_eq!(mode.readers(), 2);
+        let slots: Vec<_> = std::iter::from_fn(|| engine.shared.try_slot())
+            .take(if full { usize::MAX } else { 0 })
+            .collect();
+        let owner = engine.shared.clone();
+        let task = owner
+            .tasks
+            .spawn(Listener::Hy(server).run(owner.clone(), inbound));
+        let _pending = if full {
+            let client = hy::ClientConfig::new(
+                "127.0.0.1".into(),
+                addr.port(),
+                "localhost".into(),
+                password,
+                Some(cert),
+            )?
+            .connect()
+            .await?;
+            let request = client.open_tcp_fast("127.0.0.1:8080").await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(owner.try_slot().is_none());
+            Some((client, request))
+        } else {
+            None
+        };
+        runtime.shutdown_background();
+        timeout(Duration::from_secs(2), failures.changed())
+            .await?
+            .unwrap();
+        assert_eq!(
+            &*failures.borrow_and_update(),
+            &[("failed".into(), io::ErrorKind::BrokenPipe)]
+        );
+        timeout(Duration::from_secs(2), task).await?.unwrap();
+        assert_eq!(mode.readers(), 0);
+        drop(std::net::UdpSocket::bind(addr)?);
+        assert!(engine.status().running);
+        drop(slots);
+        let mut neighbor = TcpStream::connect(engine.listeners()[0].1).await?;
+        neighbor.write_all(&[5, 1, 0]).await?;
+        let mut answer = [0; 2];
+        timeout(Duration::from_secs(1), neighbor.read_exact(&mut answer)).await??;
+        assert_eq!(answer, [5, 0]);
+        engine.shutdown().await;
+        assert!(!failures.has_changed().unwrap());
+    }
+    Ok(())
+}

@@ -1,5 +1,7 @@
 use crate::send_window::Budget;
 use bytes::Bytes;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+mod runtime;
 use quinn::{Connection, Endpoint, RecvStream, SendStream, crypto::rustls::QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 #[cfg(target_os = "linux")]
@@ -216,6 +218,8 @@ pub struct Server {
     intake: UdpIntake,
     requests: Mutex<mpsc::Receiver<Request>>,
     driver: JoinHandle<()>,
+    tasks: TaskTracker,
+    stopped: CancellationToken,
 }
 
 // A completed task remains in JoinSet until joined. Only pay for
@@ -249,12 +253,24 @@ impl Server {
         config: ServerConfig,
         limits: impl Fn() -> ServerLimits + Send + 'static,
     ) -> io::Result<Self> {
+        let runtime =
+            quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
         #[cfg(not(target_os = "linux"))]
-        let endpoint = Endpoint::server(config.crypto.clone(), addr)?;
+        let (endpoint, tasks) = {
+            let tasks = TaskTracker::new();
+            let endpoint = Endpoint::new(
+                Default::default(),
+                Some(config.crypto.clone()),
+                std::net::UdpSocket::bind(addr)?,
+                Arc::new(runtime::Tracked {
+                    runtime,
+                    tasks: tasks.clone(),
+                }),
+            )?;
+            (endpoint, tasks)
+        };
         #[cfg(target_os = "linux")]
-        let (endpoint, intake) = {
-            let runtime = quinn::default_runtime()
-                .ok_or_else(|| io::Error::other("no async runtime found"))?;
+        let (endpoint, intake, tasks) = {
             // Read individual sockets on the caller's pool. The shared
             // endpoint and all CID decisions stay on the dedicated runtime.
             let pool = config
@@ -276,13 +292,17 @@ impl Server {
                 parallel_readers = intake.readers(), fallback = ?intake.fallback(),
                 "Hysteria2 UDP intake"
             );
+            let tasks = intake.tasks.clone();
             let endpoint = Endpoint::new_with_abstract_socket(
                 Default::default(),
                 Some(config.crypto.clone()),
                 socket,
-                runtime,
+                Arc::new(runtime::Tracked {
+                    runtime,
+                    tasks: tasks.clone(),
+                }),
             )?;
-            (endpoint, intake)
+            (endpoint, intake, tasks)
         };
         let (sender, receiver) = mpsc::channel(64);
         let incoming = endpoint.clone();
@@ -291,7 +311,12 @@ impl Server {
             bytes = config.stream_send_budget,
             "Hysteria2 stream send budget"
         );
-        let driver = tokio::spawn(async move {
+        let stopped = CancellationToken::new();
+        // Install before spawn so an unpolled, cancelled accept task also signals.
+        let guard = stopped.clone().drop_guard();
+        let tracker = tasks.clone();
+        let driver = tasks.spawn(async move {
+            let _guard = guard;
             let mut peers = JoinSet::new();
             loop {
                 tokio::select! {
@@ -302,14 +327,15 @@ impl Server {
                         let sender = sender.clone();
                         let config = config.clone();
                         let credit = credit.clone();
-                        peers.spawn(async move {
+                        let children = tracker.clone();
+                        peers.spawn(tracker.track_future(async move {
                             let rate = Arc::new(crate::congestion::Rate::new(config.bbr_profile));
                             let mut quic = config.crypto.clone();
                             quic.transport = Arc::new(transport(rate.clone(), config.stream_receive_window));
                             let connecting = conn.accept_with(Arc::new(quic)).map_err(io::Error::other)?;
                             let conn = deadline(async { connecting.await.map_err(io::Error::other) }).await?;
-                            serve_peer(conn, config, rate, sender, limits.udp_burst, credit).await
-                        });
+                            serve_peer(conn, config, rate, sender, limits.udp_burst, credit, children).await
+                        }));
                     }
                     Some(_) = peers.join_next(), if !peers.is_empty() => {}
                 }
@@ -321,6 +347,8 @@ impl Server {
             intake,
             requests: Mutex::new(receiver),
             driver,
+            tasks,
+            stopped,
         })
     }
 
@@ -334,13 +362,37 @@ impl Server {
         self.endpoint.local_addr()
     }
 
+    fn closed_error(&self) -> io::Error {
+        #[cfg(target_os = "linux")]
+        if let Some(kind) = self.intake.failure() {
+            return io::Error::new(kind, "Hysteria2 UDP reader failed");
+        }
+        io::Error::new(io::ErrorKind::BrokenPipe, "Hysteria2 listener stopped")
+    }
+
+    /// Wait for terminal listener failure, including while a request is
+    /// waiting for admission. This does not consume any queued request.
+    pub async fn closed(&self) -> io::Error {
+        self.stopped.cancelled().await;
+        self.closed_error()
+    }
+
     pub async fn accept(&self) -> io::Result<Request> {
-        self.requests
-            .lock()
-            .await
-            .recv()
-            .await
-            .ok_or_else(|| invalid("Hysteria2 server closed"))
+        tokio::select! {
+            biased;
+            error = self.closed() => Err(error),
+            request = async {self.requests.lock().await.recv().await} =>
+                request.ok_or_else(|| self.closed_error()),
+        }
+    }
+
+    /// Stop this listener and wait until all its drivers and readers have
+    /// released their sockets. A shared UDP runtime stays available to siblings.
+    pub async fn shutdown(self) {
+        let tasks = self.tasks.clone();
+        drop(self);
+        tasks.close();
+        tasks.wait().await;
     }
 }
 
@@ -378,6 +430,7 @@ async fn serve_peer(
     sender: mpsc::Sender<Request>,
     udp_burst: bool,
     credit: crate::credit::Pool,
+    tracker: TaskTracker,
 ) -> io::Result<()> {
     // The H3 connection owns control streams. Keep it alive while the raw proxy streams
     // are active and let only one consumer accept bidirectional streams at any instant.
@@ -395,13 +448,13 @@ async fn serve_peer(
     #[cfg(target_os = "linux")]
     let mut inbound_streams = Weak::new();
     let mut tasks = JoinSet::new();
-    tasks.spawn({
+    tasks.spawn(tracker.track_future({
         let sender = sender.clone();
         async move {
             router.run(Some(sender)).await;
             Ok(())
         }
-    });
+    }));
     loop {
         tokio::select! {
             streams = conn.accept_bi() => {
@@ -416,7 +469,7 @@ async fn serve_peer(
                 let token = ActivePeer::acquire(&mut inbound_streams);
                 let sender = sender.clone();
                 let writer = credit.writer();
-                tasks.spawn(deadline(async move {
+                tasks.spawn(tracker.track_future(deadline(async move {
                     let request = tcp_request(
                         send, recv,
                         #[cfg(target_os = "linux")]
@@ -424,7 +477,7 @@ async fn serve_peer(
                         writer,
                     ).await?;
                     sender.send(Request::Tcp(request)).await.map_err(|_| invalid("Hysteria2 server closed"))
-                }));
+                })));
             }
             // A long-running stream can migrate without opening a new stream.
             // Recheck only while there is an outstanding writer.

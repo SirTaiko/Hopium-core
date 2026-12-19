@@ -1722,3 +1722,69 @@ async fn closed_stream_handle_does_not_pin_server_udp_descriptors() -> io::Resul
     drop((a, b));
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_releases_each_shared_group_before_return() -> io::Result<()> {
+    let (cert, key, password) = credentials();
+    let mut entry = listener(&cert, &key, &password);
+    entry.options.udp_sockets = Some(4);
+    entry.options.udp_receive_thread = Some(true);
+    let config = Config::builder()
+        .optimisation(Optimisation::Server)
+        .inbound("a", Inbound::Hysteria2(entry.clone()))
+        .inbound("b", Inbound::Hysteria2(entry))
+        .build()
+        .unwrap()
+        .with_hysteria2_parallel_intake("a", true)
+        .unwrap()
+        .with_hysteria2_parallel_intake("b", true)
+        .unwrap();
+    for _ in 0..4 {
+        let engine = Engine::start(config.clone()).await?;
+        let peers = engine.listeners().to_vec();
+        let client = ClientConfig::new(
+            "127.0.0.1".into(),
+            peers[0].1.port(),
+            "localhost".into(),
+            password.clone(),
+            Some(cert.clone()),
+        )?
+        .connect()
+        .await?;
+        timeout(Duration::from_secs(3), engine.shutdown()).await?;
+        let _one = std::net::UdpSocket::bind(peers[0].1)?;
+        let _two = std::net::UdpSocket::bind(peers[1].1)?;
+        drop(client);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_second_bind_releases_the_first_parallel_group() -> io::Result<()> {
+    let (cert, key, password) = credentials();
+    let mut entry = listener(&cert, &key, &password);
+    entry.options.udp_sockets = Some(4);
+    entry.options.udp_receive_thread = Some(true);
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let local = port.local_addr()?;
+    entry.listen = local;
+    let conflict = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let config = Config::builder()
+        .inbound("hy", Inbound::Hysteria2(entry))
+        .inbound("busy", Inbound::socks(conflict.local_addr()?))
+        .build()
+        .unwrap()
+        .with_hysteria2_parallel_intake("hy", true)
+        .unwrap();
+    drop(port);
+    for _ in 0..4 {
+        assert_eq!(
+            Engine::start(config.clone()).await.err().unwrap().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop(std::net::UdpSocket::bind(local)?);
+    }
+    Ok(())
+}

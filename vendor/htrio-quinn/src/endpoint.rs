@@ -371,7 +371,10 @@ impl Future for EndpointDriver {
     type Output = Result<(), io::Error>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
+        let timing =
+            tracing::enabled!(target: "quinn::setup",tracing::Level::DEBUG).then(Instant::now);
         let mut endpoint = self.0.state.lock().unwrap();
+        let acquired = timing.map(|_| Instant::now());
         if endpoint.driver.is_none() {
             endpoint.driver = Some(cx.waker().clone());
         }
@@ -384,6 +387,7 @@ impl Future for EndpointDriver {
         if !endpoint.recv_state.incoming.is_empty() {
             self.0.shared.incoming.notify_waiters();
         }
+        let backlog = endpoint.recv_state.incoming.len();
 
         if self.0.shared.ref_count.load(Ordering::Relaxed) == 0
             && endpoint.recv_state.connections.is_empty()
@@ -391,6 +395,13 @@ impl Future for EndpointDriver {
             Poll::Ready(Ok(()))
         } else {
             drop(endpoint);
+            if let Some((start, acquired)) = timing.zip(acquired) {
+                let wait = acquired.duration_since(start).as_micros() as u64;
+                let poll = acquired.elapsed().as_micros() as u64;
+                if wait >= 1000 || poll >= 1000 || backlog > 16 {
+                    tracing::debug!(target:"quinn::setup", lock_us=wait,poll_us=poll,backlog,"endpoint poll");
+                }
+            }
             // If there is more work to do schedule the endpoint task again.
             // `wake_by_ref()` is called outside the lock to minimize
             // lock contention on a multithreaded runtime.
@@ -425,10 +436,13 @@ impl EndpointInner {
         incoming: proto::Incoming,
         server_config: Option<Arc<ServerConfig>>,
     ) -> Result<Connecting, ConnectionError> {
+        let timing =
+            tracing::enabled!(target:"quinn::setup",tracing::Level::DEBUG).then(Instant::now);
         let mut state = self.state.lock().unwrap();
+        let acquired = timing.map(|_| Instant::now());
         let mut response_buffer = Vec::new();
         let now = state.runtime.now();
-        match state
+        let result = match state
             .inner
             .accept(incoming, now, &mut response_buffer, server_config)
         {
@@ -447,7 +461,12 @@ impl EndpointInner {
                 }
                 Err(error.cause)
             }
+        };
+        drop(state);
+        if let Some((start, acquired)) = timing.zip(acquired) {
+            tracing::debug!(target:"quinn::setup",lock_us=acquired.duration_since(start).as_micros() as u64,hold_us=acquired.elapsed().as_micros() as u64,"accept initial");
         }
+        result
     }
 
     pub(crate) fn refuse(&self, incoming: proto::Incoming) {

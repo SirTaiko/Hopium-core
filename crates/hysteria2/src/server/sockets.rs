@@ -3,6 +3,7 @@
 //! The kernel hashes the network tuple, which can change during migration.
 //! Feeding all queues to the same endpoint keeps connection IDs, handshakes
 //! and the peer limit global. The optional parallel intake has a fixed queue limit.
+mod timing;
 use crate::socket_buffer::configure;
 use quinn::{
     AsyncUdpSocket, Runtime, UdpPoller,
@@ -19,6 +20,7 @@ use std::{
     },
     task::{Context, Poll},
 };
+use timing::{Batch, Totals, Wake};
 
 type SocketRef = Arc<dyn AsyncUdpSocket>;
 
@@ -263,7 +265,8 @@ struct Intake {
 
 #[derive(Debug)]
 struct Queue {
-    batches: tokio::sync::mpsc::Receiver<Prepared>,
+    batches: tokio::sync::mpsc::Receiver<Batch>,
+    totals: Totals,
     jobs: tokio::task::JoinSet<io::Result<()>>,
     failure: Arc<std::sync::OnceLock<io::ErrorKind>>,
 }
@@ -287,6 +290,7 @@ impl Intake {
         Self {
             queue: std::sync::Mutex::new(Queue {
                 batches,
+                totals: Totals::default(),
                 jobs,
                 failure: mode.failure.clone(),
             }),
@@ -315,7 +319,11 @@ impl Intake {
             return Poll::Ready(Err(error));
         }
         match queue.batches.poll_recv(cx) {
-            Poll::Ready(Some(batch)) => Poll::Ready(Ok(batch)),
+            Poll::Ready(Some(batch)) => {
+                let capacity = queue.batches.max_capacity();
+                queue.totals.record(&batch, capacity);
+                Poll::Ready(Ok(batch.data))
+            }
             // A sender may be dropped just before JoinSet publishes its
             // result. Preserve the actual error, including unwind.
             Poll::Ready(None) | Poll::Pending => Poll::Pending,
@@ -325,7 +333,7 @@ impl Intake {
 
 async fn read_batches(
     socket: SocketRef,
-    tx: tokio::sync::mpsc::Sender<Prepared>,
+    tx: tokio::sync::mpsc::Sender<Batch>,
     _reader: Reader,
 ) -> io::Result<()> {
     const N: usize = quinn::udp::BATCH_SIZE;
@@ -333,13 +341,23 @@ async fn read_batches(
     let unit = quinn::EndpointConfig::default().get_max_udp_payload_size() as usize;
     let stride = unit * socket.max_receive_segments();
     let mut data = vec![0u8; N * stride];
+    let debug = tracing::enabled!(tracing::Level::DEBUG).then(Wake::new);
+    let measure = tracing::enabled!(tracing::Level::INFO);
+    let mut sequence = 0u32;
     loop {
         let mut meta = [RecvMeta::default(); N];
         let result = {
             let mut parts = data.chunks_exact_mut(stride);
             let mut io: [IoSliceMut<'_>; N] =
                 std::array::from_fn(|_| IoSliceMut::new(parts.next().unwrap()));
-            std::future::poll_fn(|cx| socket.poll_recv(cx, &mut io, &mut meta)).await
+            let mut pending = None;
+            std::future::poll_fn(|cx| match &debug {
+                Some(wake) => wake.poll(cx, &mut pending, |cx| {
+                    socket.poll_recv(cx, &mut io, &mut meta)
+                }),
+                None => socket.poll_recv(cx, &mut io, &mut meta),
+            })
+            .await
         };
         let count = match result {
             Ok(0) => {
@@ -360,6 +378,8 @@ async fn read_batches(
             }
             Err(err) => return Err(err),
         };
+        let sampled = (measure && sequence.is_multiple_of(32)).then(std::time::Instant::now);
+        sequence = sequence.wrapping_add(1);
         if count > N
             || meta[..count]
                 .iter()
@@ -376,9 +396,15 @@ async fn read_batches(
             .take(count)
             .map(|(m, bytes)| (m, bytes::BytesMut::from(&bytes[..m.len])))
             .collect();
-        if tx.send(batch).await.is_err() {
+        let Ok(permit) = tx.reserve().await else {
             return Ok(());
-        }
+        };
+        let depth = tx.max_capacity() - tx.capacity();
+        permit.send(Batch {
+            data: batch,
+            sample: sampled.map(|t| (t, std::time::Instant::now())),
+            depth,
+        });
     }
 }
 

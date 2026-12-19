@@ -4,6 +4,8 @@ mod bbr;
 mod client;
 mod congestion;
 mod credit;
+#[doc(hidden)]
+pub mod diagnostics;
 #[cfg(target_os = "linux")]
 mod relay;
 #[cfg(any(feature = "server", target_os = "linux", windows))]
@@ -50,10 +52,11 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-async fn deadline<T>(f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
-    tokio::time::timeout(DEADLINE, f)
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Hysteria2 handshake deadline"))?
+async fn deadline<T>(timer: &'static str, f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::time::timeout(DEADLINE, f).await.map_err(|_| {
+        diagnostics::expired(timer);
+        io::Error::new(io::ErrorKind::TimedOut, "Hysteria2 handshake deadline")
+    })?
 }
 
 // ring is the selected provider for ordinary QUIC TLS; this profile does not offer hybrid KEMs.

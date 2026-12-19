@@ -36,7 +36,9 @@ pub(super) async fn race<T, R, F: Future<Output = io::Result<R>>>(
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        return timeout_at(deadline, attempt(peer, path)).await?;
+        return timeout_at(deadline, attempt(peer, path))
+            .await
+            .inspect_err(|_| crate::diagnostics::expired("client.candidate"))?;
     }
     let mut pending = VecDeque::with_capacity(2);
     let mut launch = Instant::now();
@@ -44,6 +46,7 @@ pub(super) async fn race<T, R, F: Future<Output = io::Result<R>>>(
     loop {
         let now = Instant::now();
         if now >= deadline {
+            crate::diagnostics::expired("client.race");
             return Err(io::ErrorKind::TimedOut.into());
         }
         if pending.len() < 2 && left != 0 && now >= launch {

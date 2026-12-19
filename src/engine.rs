@@ -25,6 +25,7 @@ use crate::{
     wire::{Target, invalid},
 };
 use hopium_hysteria2 as hy;
+use tracing::Instrument;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 pub(crate) const UDP_IDLE: Duration = Duration::from_secs(60);
 pub(crate) trait IoStream: AsyncRead + AsyncWrite + Unpin + Send + std::any::Any {}
@@ -711,7 +712,7 @@ impl Shared {
         peer: Option<crate::process::Peer>,
         source: &mut dyn crate::sniff::Source,
     ) -> io::Result<Flow> {
-        tokio::select! {_=self.stop.cancelled()=>Err(io::Error::other("engine stopped")),r=timeout(DEADLINE,self.route_flow(inbound,dst,network,forced,peer,source))=>r?}
+        tokio::select! {_=self.stop.cancelled()=>Err(io::Error::other("engine stopped")),r=timeout(DEADLINE,self.route_flow(inbound,dst,network,forced,peer,source))=>r.inspect_err(|_|hy::diagnostics::expired("engine.route"))?}
     }
     async fn route_flow(
         self: &Arc<Self>,
@@ -995,7 +996,7 @@ impl Flow {
         tokio::select! {
             _ = self.cancel.cancelled() => Err(io::Error::other("connection cancelled")),
             r = tokio::time::timeout_at(deadline, dial) => Ok(Box::new(Meter {
-                stream: r??,
+                stream: r.inspect_err(|_|hy::diagnostics::expired("engine.dial"))??,
                 totals: self.traffic().clone(),
                 session: self.bytes.clone(),
             }) as Stream),
@@ -1197,7 +1198,7 @@ impl Listener {
         loop {
             // Reserve no slots for idle listeners. Keep at most one
             // request pending per listener, even at full admission.
-            let (accepted, permit) = match self {
+            let (accepted, permit, span) = match self {
                 Self::Tcp(listener) => {
                     let Ok((tcp, _)) = listener.accept().await else {
                         // Transient accept failure. The outer select still
@@ -1205,7 +1206,18 @@ impl Listener {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         continue;
                     };
-                    (crate::proxy::Accepted::Tcp(tcp), owner.acquire_slot().await)
+                    let span = hy::diagnostics::span("local");
+                    if tracing::enabled!(tracing::Level::DEBUG)
+                        && let Ok(local) = tcp.local_addr()
+                        && local.ip().is_loopback()
+                    {
+                        tracing::debug!(parent:&span, listener_id=local.port(),"loopback setup");
+                    }
+                    (
+                        crate::proxy::Accepted::Tcp(tcp),
+                        owner.acquire_slot().await,
+                        span,
+                    )
                 }
                 #[cfg(feature = "hysteria2-inbound")]
                 Self::Hy(server) => {
@@ -1213,26 +1225,40 @@ impl Listener {
                         Ok(req) => req,
                         Err(error) => return error,
                     };
+                    let span = match &request {
+                        hy::Request::Tcp(req) => req.setup_span(),
+                        hy::Request::Udp(_) => tracing::Span::none(),
+                    };
+                    let permit = async {
+                        let phase = hy::diagnostics::Phase::new("server.acquire_slot");
+                        let slot = owner.acquire_slot().await;
+                        phase.finish(true);
+                        slot
+                    }
+                    .instrument(span.clone());
                     let permit = tokio::select! {
                         biased;
                         error = server.closed() => return error,
-                        permit = owner.acquire_slot() => permit,
+                        permit = permit => permit,
                     };
-                    (crate::proxy::Accepted::Hy(request), permit)
+                    (crate::proxy::Accepted::Hy(request), permit, span)
                 }
             };
             let stop = owner.stop.clone();
             let inbound = inbound.clone();
-            owner.tasks.spawn(async move {
-                tokio::select! {
-                    _ = stop.cancelled() => {},
-                    r = crate::proxy::serve(permit, &inbound, accepted) => {
-                        if let Err(e) = r {
-                            tracing::debug!(kind=?e.kind(), "proxy request ended");
+            owner.tasks.spawn(
+                async move {
+                    tokio::select! {
+                        _ = stop.cancelled() => {},
+                        r = crate::proxy::serve(permit, &inbound, accepted) => {
+                            if let Err(e) = r {
+                                tracing::debug!(kind=?e.kind(), "proxy request ended");
+                            }
                         }
                     }
                 }
-            });
+                .instrument(span),
+            );
         }
     }
 }

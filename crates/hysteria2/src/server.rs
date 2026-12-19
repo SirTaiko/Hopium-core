@@ -1,6 +1,8 @@
+use crate::diagnostics::{self, Phase, stage};
 use crate::send_window::Budget;
 use bytes::Bytes;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tracing::Instrument;
 mod runtime;
 use quinn::{Connection, Endpoint, RecvStream, SendStream, crypto::rustls::QuicServerConfig};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
@@ -174,20 +176,24 @@ pub enum Request {
 }
 
 pub struct TcpRequest {
+    setup: tracing::Span,
     destination: String,
     stream: Stream,
 }
 
 impl TcpRequest {
+    #[doc(hidden)]
+    pub fn setup_span(&self) -> tracing::Span {
+        self.setup.clone()
+    }
+
     pub fn destination(&self) -> &str {
         &self.destination
     }
 
     /// Acknowledge only after the caller has successfully opened its chosen outbound.
     pub async fn accept(mut self) -> io::Result<Stream> {
-        self.stream
-            .send
-            .write_all(&[0, 0, 0])
+        stage("server.confirm", self.stream.send.write_all(&[0, 0, 0]))
             .await
             .map_err(io::Error::other)?;
         Ok(self.stream)
@@ -323,19 +329,37 @@ impl Server {
                     conn = incoming.accept() => {
                         let Some(conn) = conn else { break };
                         let limits = limits();
-                        if !has_room(&mut peers, limits.peers) { conn.refuse(); continue; }
+                        if !has_room(&mut peers, limits.peers) {
+                            tracing::debug!(peers=peers.len(),limit=limits.peers,"peer refused");
+                            conn.refuse(); continue;
+                        }
+                        let span=diagnostics::span("server");
+                        if tracing::enabled!(tracing::Level::DEBUG) {
+                            let peer=conn.remote_address();
+                            tracing::debug!(parent:&span, peers=peers.len(),limit=limits.peers,udp_id=peer.ip().is_loopback().then(||peer.port()),"peer admitted");
+                        }
+                        let schedule=Phase::new("server.dispatch");
                         let sender = sender.clone();
                         let config = config.clone();
                         let credit = credit.clone();
                         let children = tracker.clone();
                         peers.spawn(tracker.track_future(async move {
+                            schedule.finish(true);
                             let rate = Arc::new(crate::congestion::Rate::new(config.bbr_profile));
                             let mut quic = config.crypto.clone();
                             quic.transport = Arc::new(transport(rate.clone(), config.stream_receive_window));
-                            let connecting = conn.accept_with(Arc::new(quic)).map_err(io::Error::other)?;
-                            let conn = deadline(async { connecting.await.map_err(io::Error::other) }).await?;
+                            let accept=Phase::new("server.accept_initial");
+                            let connecting = conn.accept_with(Arc::new(quic));
+                            accept.finish(connecting.is_ok());
+                            let connecting=connecting.map_err(io::Error::other)?;
+                            let conn = deadline("server.handshake",async {
+                                stage("server.quic_tls",connecting).await.map_err(|error|{
+                                    if matches!(error,quinn::ConnectionError::TimedOut) {diagnostics::expired("server.quic_idle");}
+                                    io::Error::other(error)
+                                })
+                            }).await?;
                             serve_peer(conn, config, rate, sender, limits.udp_burst, credit, children).await
-                        }));
+                        }.instrument(span)));
                     }
                     Some(_) = peers.join_next(), if !peers.is_empty() => {}
                 }
@@ -434,7 +458,11 @@ async fn serve_peer(
 ) -> io::Result<()> {
     // The H3 connection owns control streams. Keep it alive while the raw proxy streams
     // are active and let only one consumer accept bidirectional streams at any instant.
-    let _h3 = deadline(authorize(&conn, &config, &rate)).await?;
+    let _h3 = deadline(
+        "server.auth",
+        stage("server.auth", authorize(&conn, &config, &rate)),
+    )
+    .await?;
     // Use a bounded retransmission queue on short paths. Both RTT and
     // concurrent senders can raise the budget for the rest of the session.
     let adaptive =
@@ -455,9 +483,11 @@ async fn serve_peer(
             Ok(())
         }
     }));
+    let mut waiting = Some(Phase::new("server.first_stream"));
     loop {
         tokio::select! {
             streams = conn.accept_bi() => {
+                if let Some(phase)=waiting.take() {phase.finish(streams.is_ok());}
                 let (send, recv) = streams.map_err(io::Error::other)?;
                 // One datagram router and up to 64 stream handshakes.
                 if !has_room(&mut tasks, 65) { continue; }
@@ -469,15 +499,16 @@ async fn serve_peer(
                 let token = ActivePeer::acquire(&mut inbound_streams);
                 let sender = sender.clone();
                 let writer = credit.writer();
-                tasks.spawn(tracker.track_future(deadline(async move {
-                    let request = tcp_request(
+                let span=diagnostics::span("request");
+                tasks.spawn(tracker.track_future(deadline("server.request", async move {
+                    let request = stage("server.header",tcp_request(
                         send, recv,
                         #[cfg(target_os = "linux")]
                         token,
                         writer,
-                    ).await?;
-                    sender.send(Request::Tcp(request)).await.map_err(|_| invalid("Hysteria2 server closed"))
-                })));
+                    )).await?;
+                    stage("server.request_queue",sender.send(Request::Tcp(request))).await.map_err(|_| invalid("Hysteria2 server closed"))
+                }).instrument(span)));
             }
             // A long-running stream can migrate without opening a new stream.
             // Recheck only while there is an outstanding writer.
@@ -582,6 +613,7 @@ async fn tcp_request(
     wire::address(&destination)?;
     wire::field(&mut recv, 4096).await?;
     Ok(TcpRequest {
+        setup: tracing::Span::current(),
         destination,
         stream: Stream {
             send,
@@ -601,7 +633,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn handshake_timeout_and_cancellation_release_admission_slots() {
         let mut peers = JoinSet::new();
-        let handshake = || deadline(std::future::pending::<io::Result<()>>());
+        let handshake = || deadline("test", std::future::pending::<io::Result<()>>());
         let cancelled = peers.spawn(handshake());
         let expired = peers.spawn(handshake());
         tokio::task::yield_now().await;

@@ -9,6 +9,7 @@ use crate::{
     wire::{Target, encode_addr, invalid, read_addr},
 };
 use bytes::Bytes;
+use hopium_hysteria2::diagnostics::stage;
 use std::{
     io,
     net::{IpAddr, SocketAddr},
@@ -147,10 +148,12 @@ pub(crate) async fn serve(
             let mut payload =
                 crate::sniff::TcpSource::new(async { pending.take().unwrap().accept().await });
             let result = async {
-                let flow = shared
-                    .flow_with(&inbound.tag, &dst, "tcp", None, None, &mut payload)
-                    .await?;
-                let remote = flow.open_tcp().await?;
+                let flow = stage(
+                    "server.route",
+                    shared.flow_with(&inbound.tag, &dst, "tcp", None, None, &mut payload),
+                )
+                .await?;
+                let remote = stage("server.target_tcp", flow.open_tcp()).await?;
                 Ok::<_, io::Error>((flow, remote))
             }
             .await;
@@ -240,9 +243,11 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
                 reply(&mut tcp, 0, zero).await?;
                 Ok(&mut tcp)
             });
-            let route = shared
-                .flow_with(&inbound.tag, &dst, "tcp", None, owner_peer, &mut payload)
-                .await;
+            let route = stage(
+                "client.route",
+                shared.flow_with(&inbound.tag, &dst, "tcp", None, owner_peer, &mut payload),
+            )
+            .await;
             let prefix = payload.into_prefix();
             let result = async {
                 let flow = route?;
@@ -268,7 +273,7 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
             match result {
                 Ok((flow, stream)) => {
                     if !acknowledged {
-                        reply(&mut tcp, 0, zero).await?;
+                        stage("client.socks_ok", reply(&mut tcp, 0, zero)).await?;
                     }
                     let local = crate::sniff::Replay::new(tcp, prefix);
                     // Consecutive Vision handshake fragments can otherwise
@@ -283,14 +288,18 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
                 }
                 Err(e) => {
                     if !acknowledged {
-                        reply(
-                            &mut tcp,
-                            if e.kind() == io::ErrorKind::PermissionDenied {
-                                2
-                            } else {
-                                5
-                            },
-                            zero,
+                        tracing::debug!(kind=?e.kind(),"SOCKS open failed");
+                        stage(
+                            "client.socks_error",
+                            reply(
+                                &mut tcp,
+                                if e.kind() == io::ErrorKind::PermissionDenied {
+                                    2
+                                } else {
+                                    5
+                                },
+                                zero,
+                            ),
                         )
                         .await?;
                     }

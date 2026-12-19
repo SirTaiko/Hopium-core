@@ -220,13 +220,19 @@ impl Pool {
         fast_open: bool,
         until: Instant,
     ) -> io::Result<Stream> {
-        let entry = self.primary(ctx, out, until).await?;
+        let entry =
+            hopium_hysteria2::diagnostics::stage("client.pool", self.primary(ctx, out, until))
+                .await?;
         // Never multiply a configured bandwidth or a negotiated fixed rate.
         let allow_pool = ctx.snapshot.cfg.optimisation == Optimisation::Server
             && out.unlimited_bandwidth()
             && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_));
         let result = if allow_pool {
-            let reservation = self.reserve(&entry, ctx.snapshot.egress).await;
+            let reservation = hopium_hysteria2::diagnostics::stage(
+                "client.credit",
+                self.reserve(&entry, ctx.snapshot.egress),
+            )
+            .await;
             match reservation {
                 // Once a lane is selected, never repeat its destination
                 // request because a different lane happened to close.

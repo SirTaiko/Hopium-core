@@ -1,3 +1,4 @@
+use crate::diagnostics::{expired, stage};
 use crate::{Stream, UdpSession, deadline, invalid, transport, udp::Router, valid_password, wire};
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
@@ -155,7 +156,7 @@ impl ClientConfig {
 
     pub async fn connect(&self) -> io::Result<Client> {
         let until = tokio::time::Instant::now() + crate::DEADLINE;
-        deadline(async {
+        deadline("client.connect", async {
             let peers = lookup_host((self.server.as_str(), self.port)).await?;
             let (client, _, ()) = self
                 .connect_candidates_until(peers.map(|addr| (addr, ())), until, |peer, _| {
@@ -238,7 +239,13 @@ impl ClientConfig {
             socket,
             Arc::new(quinn::TokioRuntime),
         )?;
-        deadline(self.connect_endpoint(peer, endpoint)).await
+        if peer.ip().is_loopback()
+            && tracing::enabled!(tracing::Level::DEBUG)
+            && let Ok(local) = endpoint.local_addr()
+        {
+            tracing::debug!(udp_id = local.port(), "loopback setup");
+        }
+        deadline("client.quic_auth", self.connect_endpoint(peer, endpoint)).await
     }
 
     async fn connect_endpoint(&self, peer: SocketAddr, endpoint: Endpoint) -> io::Result<Client> {
@@ -267,31 +274,41 @@ impl ClientConfig {
         transport.keep_alive_interval(Some(std::time::Duration::from_secs(2)));
         transport.max_idle_timeout(Some(quinn::VarInt::from_u32(8_000).into()));
         quic_config.transport_config(Arc::new(transport));
-        let conn = endpoint
+        let connecting = endpoint
             .connect_with(quic_config, peer, &self.server_name)
-            .map_err(io::Error::other)?
-            .await
             .map_err(io::Error::other)?;
-        let (mut driver, mut sender) = h3::client::builder()
-            .max_field_section_size(16_384)
-            .build::<_, _, Bytes>(h3_quinn::Connection::new(conn.clone()))
+        let conn = stage("client.quic_tls", connecting)
             .await
-            .map_err(io::Error::other)?;
-        let req = http::Request::post("https://hysteria/auth")
-            .header("hysteria-auth", self.password.clone())
-            .header("hysteria-cc-rx", self.receive_bytes_per_second)
-            .body(())
-            .map_err(|_| invalid("invalid auth request"))?;
-        let mut request = sender.send_request(req).await.map_err(io::Error::other)?;
-        request.finish().await.map_err(io::Error::other)?;
-        let resp = request.recv_response().await.map_err(io::Error::other)?;
-        if resp.status().as_u16() != 233 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Hysteria2 authentication rejected",
-            ));
-        }
-        let (udp, rate) = wire::response_limits(resp.headers(), self.transmit_bytes_per_second);
+            .map_err(|error| {
+                if matches!(error, quinn::ConnectionError::TimedOut) {
+                    expired("client.quic_idle");
+                }
+                io::Error::other(error)
+            })?;
+        let (mut driver, sender, udp, rate) = stage("client.auth", async {
+            let (driver, mut sender) = h3::client::builder()
+                .max_field_section_size(16_384)
+                .build::<_, _, Bytes>(h3_quinn::Connection::new(conn.clone()))
+                .await
+                .map_err(io::Error::other)?;
+            let req = http::Request::post("https://hysteria/auth")
+                .header("hysteria-auth", self.password.clone())
+                .header("hysteria-cc-rx", self.receive_bytes_per_second)
+                .body(())
+                .map_err(|_| invalid("invalid auth request"))?;
+            let mut request = sender.send_request(req).await.map_err(io::Error::other)?;
+            request.finish().await.map_err(io::Error::other)?;
+            let resp = request.recv_response().await.map_err(io::Error::other)?;
+            if resp.status().as_u16() != 233 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Hysteria2 authentication rejected",
+                ));
+            }
+            let (udp, rate) = wire::response_limits(resp.headers(), self.transmit_bytes_per_second);
+            Ok::<_, io::Error>((driver, sender, udp, rate))
+        })
+        .await?;
         rate_switch.set(rate);
         let router = Router::new(conn.clone(), false);
         let datagrams = udp.then(|| {
@@ -443,7 +460,11 @@ impl Client {
     /// handshake without risking a replay of destination data.
     pub async fn reserve_tcp_on_any(clients: &[Client]) -> io::Result<TcpReservation> {
         let expires = tokio::time::Instant::now() + crate::DEADLINE;
-        let (client, (send, recv)) = deadline(Self::reserve_stream(clients)).await?;
+        let (client, (send, recv)) = deadline(
+            "client.stream_credit",
+            stage("client.open_bi", Self::reserve_stream(clients)),
+        )
+        .await?;
         Ok(TcpReservation {
             send,
             recv,
@@ -521,6 +542,7 @@ impl TcpReservation {
             expires,
         } = self;
         if tokio::time::Instant::now() >= expires {
+            expired("client.reservation");
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Hysteria2 handshake deadline",
@@ -536,8 +558,10 @@ impl TcpReservation {
             wire::put_number(destination.len(), &mut header);
             header.extend_from_slice(destination.as_bytes());
             header.push(0);
-            send.write_all(&header).await.map_err(io::Error::other)?;
-            let confirmation = async move {
+            stage("client.header", send.write_all(&header))
+                .await
+                .map_err(io::Error::other)?;
+            let confirmation = stage("client.confirm", async move {
                 let status = recv.read_u8().await?;
                 wire::field(&mut recv, 2048).await?;
                 wire::field(&mut recv, 4096).await?;
@@ -548,12 +572,13 @@ impl TcpReservation {
                     ));
                 }
                 Ok(recv)
-            };
+            });
             let recv = if fast_open {
                 crate::Receive::Opening(Box::pin(async move {
                     tokio::time::timeout_at(expires, confirmation)
                         .await
                         .map_err(|_| {
+                            expired("client.fast_confirm");
                             io::Error::new(
                                 io::ErrorKind::TimedOut,
                                 "Hysteria2 TCP confirmation deadline",
@@ -576,6 +601,9 @@ impl TcpReservation {
             })
         })
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Hysteria2 handshake deadline"))?
+        .map_err(|_| {
+            expired("client.request");
+            io::Error::new(io::ErrorKind::TimedOut, "Hysteria2 handshake deadline")
+        })?
     }
 }

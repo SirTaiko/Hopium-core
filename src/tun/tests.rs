@@ -1,32 +1,31 @@
-use super::{
-    fragments::{self, Reassembly},
-    icmp::{Controls, UdpPaths},
-    ip::{self, Ip},
-};
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use super::tcp_limits;
+use crate::config::Optimisation;
+use hopium_netstack::{Incoming, Link, Output, Stack};
+use std::time::{Duration, Instant};
 
-fn endpoints(v6: bool) -> (SocketAddr, SocketAddr) {
-    if v6 {
-        (
-            "[fd00::1]:12001".parse().unwrap(),
-            "[fd00::7]:12002".parse().unwrap(),
-        )
-    } else {
-        (
-            "192.0.2.1:12001".parse().unwrap(),
-            "192.0.2.7:12002".parse().unwrap(),
-        )
-    }
-}
-
-fn udp_packet(src: SocketAddr, dst: SocketAddr, data: &[u8]) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    ip::write_udp_packet(&mut bytes, src, dst, data)?;
-    Some(bytes)
+#[test]
+fn profiles_keep_the_original_tun_limits() {
+    let client = tcp_limits(Optimisation::Client);
+    assert_eq!(client.rx_limit, 512 * 1024);
+    assert_eq!(
+        client.tx_limit,
+        if cfg!(windows) {
+            128 * 1024
+        } else {
+            512 * 1024
+        }
+    );
+    assert_eq!(
+        (client.scale, client.flows, client.memory),
+        (4, 4096, 64 * 1024 * 1024)
+    );
+    let server = tcp_limits(Optimisation::Server);
+    assert_eq!(server.rx_limit, 2 * 1024 * 1024);
+    assert_eq!(server.tx_limit, server.rx_limit);
+    assert_eq!(
+        (server.scale, server.flows, server.memory),
+        (6, 16384, 256 * 1024 * 1024)
+    );
 }
 
 #[tokio::test]
@@ -46,14 +45,26 @@ async fn vless_eof_drains_complete_udp_replies_to_tun() -> std::io::Result<()> {
     let (input, rx) = mpsc::channel(1);
     let (back, mut output) = mpsc::channel(32);
     let (ptb, _rx) = mpsc::channel(1);
-    let (src, dst) = endpoints(false);
+    let src = "192.0.2.1:12001".parse().unwrap();
+    let dst = "192.0.2.7:12002".parse().unwrap();
+    let now = Instant::now();
+    let link = Link::new(1500)?;
+    let mut stack = Stack::new(&[], tcp_limits(Optimisation::Client), now)?;
+    let mut wire = Output::default();
+    stack
+        .udp_sender()
+        .send(src, dst, b"start", link, now, &mut wire)?;
+    let Some(Incoming::Udp(datagram)) = stack.input(
+        wire.packets().next().unwrap().bytes,
+        link,
+        now,
+        &mut Output::default(),
+    ) else {
+        panic!("no UDP event");
+    };
     let service = super::udp_flows(rx, back, ptb, &engine.shared, "test");
     let exchange = async {
-        let packet = Captured {
-            packet: udp_packet(src, dst, b"start").unwrap().into(),
-            offset: 28,
-            can_fragment: true,
-        };
+        let packet = Captured::from(datagram);
         input.send((src, dst, packet)).await.unwrap();
         let (mut peer, _) = remote.accept().await?;
         vless::accept(&mut peer, &[[1; 16]]).await?;
@@ -84,197 +95,158 @@ async fn vless_eof_drains_complete_udp_replies_to_tun() -> std::io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn reused_udp_output_has_no_trailing_data_or_headers_from_previous_packets() {
-    let mut buf = Vec::new();
-    for (v6, len) in [(true, 65527), (false, 0), (true, 160), (false, 1152)] {
-        let (s, d) = endpoints(v6);
-        let payload = vec![len as u8; len];
-        let before = buf.as_ptr();
-        ip::write_udp_packet(&mut buf, s, d, &payload).unwrap();
-        if len < 65527 {
-            assert_eq!(buf.as_ptr(), before);
-        }
-        let ip = Ip::parse(&buf, false).unwrap();
-        assert_eq!(ip.ports(&buf), Some((s, d)));
-        assert_eq!(ip.header, if v6 { 40 } else { 20 });
-        assert!(ip.udp_valid(&buf));
-        assert_eq!(&buf[ip.header + 8..], payload);
-    }
-}
+use etherparse::{IpHeaders, PacketBuilder, PacketBuilderStep, TcpOptionElement, TcpSlice};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn ingest(r: &mut Reassembly, wire: &[u8], now: Instant) -> Option<Vec<u8>> {
-    r.push(wire, Ip::parse(wire, false)?, now)
-}
-
-#[test]
-fn reverse_order_reassembly_at_ip_limits_and_empty_udp() {
-    for v6 in [false, true] {
-        let (s, d) = endpoints(v6);
-        for size in [0, 30_123, if v6 { 65527 } else { 65507 }] {
-            let payload = vec![42; size];
-            let packet = udp_packet(s, d, &payload).unwrap();
-            let meta = Ip::parse(&packet, false).unwrap();
-            assert!(meta.udp_valid(&packet));
-            assert!(udp_packet(s, d, &vec![0; if v6 { 65528 } else { 65508 }]).is_none());
-            if size == 0 {
-                continue;
-            }
-            let parts = fragments::split(&packet, 1280, 0xdead1234).unwrap();
-            assert!(parts.iter().all(|p| p.len() <= 1280));
-            let mut r = Reassembly::default();
-            let parsed = parts
-                .iter()
-                .rev()
-                .filter_map(|p| ingest(&mut r, p, Instant::now()))
-                .collect::<Vec<_>>();
-            assert_eq!(parsed.len(), 1);
-            let assembled = &parsed[0];
-            let meta = Ip::parse(assembled, false).unwrap();
-            assert!(meta.fragment.is_none() && meta.udp_valid(assembled));
-            assert_eq!(meta.ports(assembled), Some((s, d)));
-            assert_eq!(&assembled[meta.header + 8..], payload);
-        }
-    }
-}
-
-#[test]
-fn overlaps_poison_one_id_atomic_packets_bypass_that_state() {
-    let (s, d) = endpoints(true);
-    let whole = udp_packet(s, d, &[9; 5000]).unwrap();
-    let fragments = fragments::split(&whole, 1280, 0x1234).unwrap();
-    let now = Instant::now();
-    let mut r = Reassembly::default();
-    assert!(ingest(&mut r, &fragments[0], now).is_none());
-    let mut overlap = fragments[1].clone();
-    overlap[42..44].copy_from_slice(&9u16.to_be_bytes());
-    assert!(ingest(&mut r, &overlap, now).is_none());
-    for frag in &fragments {
-        assert!(ingest(&mut r, frag, now).is_none());
-    }
-    let short = udp_packet(s, d, &[2]).unwrap();
-    let mut atomic = short[..40].to_vec();
-    atomic[6] = 44;
-    atomic.extend_from_slice(&[17, 0, 0, 0, 0, 0, 0x12, 0x34]);
-    atomic.extend_from_slice(&short[40..]);
-    let len = atomic.len() - 40;
-    atomic[4..6].copy_from_slice(&(len as u16).to_be_bytes());
-    assert_eq!(ingest(&mut r, &atomic, now).unwrap(), short);
-    assert!(r.expire(now + Duration::from_secs(60)).is_empty());
-    assert_eq!(
-        fragments
-            .iter()
-            .filter_map(|p| ingest(&mut r, p, now + Duration::from_secs(60)))
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn bounded_queues_expire_from_first_fragment_without_refresh() {
-    let (s, d) = endpoints(false);
-    let pkt = udp_packet(s, d, &[1; 3000]).unwrap();
-    let now = Instant::now();
-    let mut r = Reassembly::default();
-    for id in 0..80 {
-        let f = fragments::split(&pkt, 1280, id).unwrap();
-        assert!(ingest(&mut r, &f[0], now).is_none());
-        assert!(ingest(&mut r, &f[1], now + Duration::from_secs(58)).is_none());
-    }
-    assert!(r.expire(now + Duration::from_secs(59)).is_empty());
-    let quotes = r.expire(now + Duration::from_secs(60));
-    assert_eq!(quotes.len(), 64);
-    let mut ctl = Controls::new(&[
-        "192.0.2.11/30".parse().unwrap(),
-        "198.18.30.1/30".parse().unwrap(),
-    ]);
-    let msg = ctl.error(&quotes[0], None, now).unwrap();
-    let meta = Ip::parse(&msg, false).unwrap();
-    assert_eq!(meta.dst, s.ip());
-    assert_eq!(&msg[meta.header..meta.header + 2], &[11, 1]);
-    assert_eq!(ip::checksum(&msg[meta.header..]), 0);
-}
-
-#[test]
-fn validates_copied_v4_options_and_v6_extension_chain() {
-    for v6 in [false, true] {
-        let (s, d) = endpoints(v6);
-        let mut b = udp_packet(s, d, &[3; 4000]).unwrap();
-        if v6 {
-            b.splice(40..40, [17, 0, 1, 4, 0, 0, 0, 0]);
-            b[6] = 0;
-            let len = b.len() - 40;
-            b[4..6].copy_from_slice(&(len as u16).to_be_bytes());
-        } else {
-            // Router Alert (copy) and NOP padding (not copied).
-            b.splice(20..20, [148, 4, 0, 0, 1, 1, 1, 0]);
-            b[0] = 0x47;
-            ip::finish_v4(&mut b);
-        }
-        let parts = fragments::split(&b, 1400, 7).unwrap();
-        let mut r = Reassembly::default();
-        let got = parts
-            .iter()
-            .rev()
-            .find_map(|p| ingest(&mut r, p, Instant::now()))
-            .unwrap();
-        let meta = Ip::parse(&got, false).unwrap();
-        assert_eq!(meta.header, if v6 { 48 } else { 28 });
-        assert!(meta.udp_valid(&got));
-    }
-}
-
-fn ptb(src: IpAddr, dst: IpAddr, mtu: u32, quote: &[u8]) -> Vec<u8> {
-    let proto = if src.is_ipv4() { 1 } else { 58 };
-    let mut body = if src.is_ipv4() {
-        vec![3, 4, 0, 0]
+fn packet(v6: bool) -> PacketBuilderStep<IpHeaders> {
+    if v6 {
+        PacketBuilder::ipv6([1; 16], [2; 16], 64)
     } else {
-        vec![2, 0, 0, 0]
-    };
-    body.extend_from_slice(&mtu.to_be_bytes());
-    body.extend_from_slice(quote);
-    let sum = if src.is_ipv4() {
-        ip::checksum(&body)
-    } else {
-        ip::transport_sum(src, dst, proto, &body)
-    };
-    body[2..4].copy_from_slice(&sum.to_be_bytes());
-    ip::base_packet(src, dst, proto, &body)
+        PacketBuilder::ipv4([192, 0, 2, 1], [198, 51, 100, 2], 64)
+    }
 }
 
-#[test]
-fn udp_ptb_admits_only_recent_matching_wire_quote_and_valid_mtu() {
-    let (s, d) = endpoints(true);
-    let data = udp_packet(s, d, &[4; 5000]).unwrap();
-    let p = Mutex::new(UdpPaths::default());
-    let now = Instant::now();
-    let mut c = Controls::new(&["fd00::1/126".parse().unwrap()]);
+// Exercise the public L3 boundary, including the direction of the SYN+ACK.
+fn accepted(v6: bool, link: Link, now: Instant) -> (Stack, hopium_netstack::Stream, u32) {
+    let mut stack = Stack::new(&[], tcp_limits(Optimisation::Client), now).unwrap();
+    let mut out = Output::default();
+    let mut bytes = vec![];
+    packet(v6)
+        .tcp(12001, 443, 40, 65535)
+        .syn()
+        .options(&[
+            TcpOptionElement::MaximumSegmentSize(1460),
+            TcpOptionElement::WindowScale(4),
+        ])
+        .unwrap()
+        .write(&mut bytes, &[])
+        .unwrap();
+    assert!(stack.input(&bytes, link, now, &mut out).is_none());
+    let h = if v6 { 40 } else { 20 };
+    let wire = out.packets().next().unwrap();
+    let reply = TcpSlice::from_slice(&wire.bytes[h..]).unwrap();
+    assert!(reply.ack() && reply.syn());
     assert_eq!(
-        p.lock().unwrap().sending((s, d), &data, 1500, 77, now),
-        1500
+        (reply.source_port(), reply.destination_port()),
+        (443, 12001)
     );
-    let frames = fragments::split(&data, 1500, 77).unwrap();
-    let notify = |ctl: &mut Controls, q: &[u8], mtu: u32, t: Instant| {
-        let b = ptb("fd00::99".parse().unwrap(), s.ip(), mtu, q);
-        ctl.incoming(&b, Ip::parse(&b, false).unwrap(), None, &p, t);
+    assert_eq!(reply.acknowledgment_number(), 41);
+    let ack = reply.sequence_number().wrapping_add(1);
+    bytes.clear();
+    packet(v6)
+        .tcp(12001, 443, 41, 65535)
+        .ack(ack)
+        .write(&mut bytes, &[])
+        .unwrap();
+    let Some(Incoming::Tcp {
+        stream,
+        source,
+        destination,
+    }) = stack.input(&bytes, link, now, &mut out)
+    else {
+        panic!("no stream after handshake");
     };
-    notify(&mut c, &frames[0][..56], 900, now);
-    let mut wrong = frames[0][..56].to_vec();
-    wrong[47] ^= 0xff;
-    notify(&mut c, &wrong, 1280, now);
-    assert_eq!(
-        p.lock().unwrap().sending((s, d), &data, 1500, 78, now),
-        1500
-    );
-    notify(&mut c, &frames[0][..56], 1280, now);
-    assert_eq!(
-        p.lock().unwrap().sending((s, d), &data, 1500, 79, now),
-        1280
-    );
-    let stale = now + Duration::from_secs(601);
-    notify(&mut c, &frames[0][..56], 1280, stale);
-    assert_eq!(
-        p.lock().unwrap().sending((s, d), &data, 1500, 80, stale),
-        1500
-    );
+    assert_eq!((source.port(), destination.port()), (12001, 443));
+    (stack, stream, ack)
+}
+
+#[tokio::test]
+async fn direct_relay_handles_partial_writes_sniff_replay_and_simultaneous_half_close() {
+    use crate::meter::{Counters, Meter};
+    use std::sync::Arc;
+    let now = Instant::now();
+    let link = Link::new(1500).unwrap();
+    let (mut stack, stream, ack) = accepted(true, link, now);
+    let mut out = Output::default();
+    let mut packet_bytes = vec![];
+    packet(true)
+        .tcp(12001, 443, 41, 65535)
+        .ack(ack)
+        .fin()
+        .write(&mut packet_bytes, &[0x55; 150])
+        .unwrap();
+    stack.input(&packet_bytes, link, now, &mut out);
+    let prefix = bytes::BytesMut::from(&[0x42; 127][..]);
+    let (remote, mut server) = tokio::io::duplex(7);
+    let remote_data: Vec<u8> = (0..1800).map(|i| (i % 247) as u8).collect();
+    let totals = Arc::new(Counters::default());
+    let session = Arc::new(Counters::default());
+    let metered = Meter {
+        stream: Box::new(remote),
+        totals: totals.clone(),
+        session: session.clone(),
+    };
+    let flow = super::relay::run(stream, Box::new(metered), prefix);
+    let server_task = async {
+        // Intentionally fill the other direction before reading the prefix.
+        server.write_all(&remote_data).await.unwrap();
+        server.shutdown().await.unwrap();
+        let mut buf = Vec::new();
+        server.read_to_end(&mut buf).await.unwrap();
+        assert_eq!(buf, [&[0x42; 127][..], &[0x55; 150][..]].concat());
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(flow, server_task)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    let mut recv = Vec::new();
+    let mut fins = 0;
+    while stack.poll(link, now, &mut out) {
+        for frame in out.packets() {
+            let seg = TcpSlice::from_slice(&frame.bytes[40..]).unwrap();
+            fins += usize::from(seg.fin());
+            recv.extend_from_slice(seg.payload());
+        }
+    }
+    assert_eq!(recv, remote_data);
+    assert_eq!(fins, 1);
+    assert_eq!(totals.bytes(), (277, 1800));
+    assert_eq!(totals.bytes(), session.bytes());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn gso_survives_translation_and_mtu_decrease() {
+    for v6 in [false, true] {
+        let now = Instant::now();
+        let link = Link::new(1500).unwrap().with_tcp_gso(24);
+        let (mut stack, mut stream, _) = accepted(v6, link, now);
+        let reduced = Link::new(1400).unwrap().with_tcp_gso(24);
+        let data = vec![0x5a; 4097];
+        assert_eq!(stream.try_write(&data).unwrap(), data.len());
+        let mut out = Output::default();
+        assert!(stack.poll(reduced, now, &mut out));
+        let frame = out.packets().next().unwrap();
+        let mss = frame.gso.expect("negotiated TCP GSO");
+        let hdr = super::gro::tcp_gso(!v6, mss);
+        assert_eq!(hdr.hdr_len + hdr.gso_size, 1400);
+        let mut payload = Vec::new();
+        let mut packets = vec![vec![0; 1400]; 4];
+        let mut sizes = [0; 4];
+        let count = tun_rs::gso_split(
+            &mut frame.bytes.to_vec(),
+            hdr,
+            &mut packets,
+            &mut sizes,
+            0,
+            v6,
+        )
+        .unwrap();
+        assert_eq!(count, 4);
+        for (packet, len) in packets.iter().zip(sizes) {
+            let h = if v6 { 40 } else { 20 };
+            let tcp = TcpSlice::from_slice(&packet[h..len]).unwrap();
+            let checksum = if v6 {
+                tcp.calc_checksum_ipv6([2; 16], [1; 16]).unwrap()
+            } else {
+                tcp.calc_checksum_ipv4([198, 51, 100, 2], [192, 0, 2, 1])
+                    .unwrap()
+            };
+            assert_eq!(checksum, tcp.checksum());
+            payload.extend_from_slice(tcp.payload());
+        }
+        assert_eq!(payload, data);
+    }
 }

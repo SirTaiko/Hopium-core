@@ -115,6 +115,7 @@ heck	0.5.0	MIT OR Apache-2.0	https://github.com/withoutboats/heck	https://crates
 hickory-proto	0.25.2	MIT OR Apache-2.0	https://github.com/hickory-dns/hickory-dns	https://crates.io/crates/hickory-proto/0.25.2
 hkdf	0.13.0	MIT OR Apache-2.0	https://github.com/RustCrypto/KDFs/	https://crates.io/crates/hkdf/0.13.0
 hmac	0.13.0	MIT OR Apache-2.0	https://github.com/RustCrypto/MACs	https://crates.io/crates/hmac/0.13.0
+hopium-netstack	0.1.0	MIT OR Apache-2.0	https://github.com/SirTaiko/Hopium-netstack	git+https://github.com/SirTaiko/Hopium-netstack.git?rev=f783ede618ecac44b5bf41fb6e1536ececc32432#f783ede618ecac44b5bf41fb6e1536ececc32432
 htrio-h3	0.0.11	MIT	https://github.com/nowledge-co/htrio	https://crates.io/crates/htrio-h3/0.0.11
 htrio-h3-quinn	0.0.13	MIT	https://github.com/nowledge-co/htrio	https://crates.io/crates/htrio-h3-quinn/0.0.13
 htrio-quinn	0.11.19	MIT OR Apache-2.0	https://github.com/nowledge-co/htrio	vendor/htrio-quinn (99ac9e20e75f65a042f79d3d5440d221995b5912 + local Linux GSO and Windows USO patch, see UPSTREAM.md)

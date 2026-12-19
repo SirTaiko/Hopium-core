@@ -47,7 +47,7 @@ async fn main() {
     ))
     assert not any(p["name"].startswith("tonic") for p in metadata["packages"])
     names = {p["name"] for p in metadata["packages"]}
-    assert {"tun-rs", "rusqlite"} <= names
+    assert {"tun-rs", "rusqlite", "hopium-netstack"} <= names
     assert names.isdisjoint({"netstack-smoltcp", "smoltcp", "jsonschema", "hopium-cli"})
     core = next(p for p in metadata["packages"] if p["name"] == "hopium-core")
     # xray-transport still brings in prost via xray-proxy. The engine
@@ -66,6 +66,19 @@ async fn main() {
     [tls] = [p for p in metadata["packages"] if p["name"] == "shaped-rustls"]
     assert Path(tls["manifest_path"]).resolve() == root / "vendor/shaped-rustls/Cargo.toml"
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+    [stack] = [p for p in metadata["packages"] if p["name"] == "hopium-netstack"]
+    # The independent workspace must resolve the exact Git revision even
+    # when a developer happens to have a sibling stack checkout.
+    [dependency] = [d for d in core["dependencies"] if d["name"] == "hopium-netstack"]
+    prefix = "git+https://github.com/SirTaiko/Hopium-netstack.git?rev="
+    source = dependency["source"] or ""
+    assert dependency.get("path") is None and source.startswith(prefix)
+    assert stack["source"] == f"{source}#{source.removeprefix(prefix)}"
+    assert stack["id"] in nodes[core["id"]]["dependencies"]
+    assert "tokio" in nodes[stack["id"]]["features"]
+    stack_deps = {d["name"] for d in stack["dependencies"] if d["kind"] is None}
+    assert stack_deps.isdisjoint({"hopium-core", "hopium-hysteria2", "hopium-reality-server",
+                                  "tun-rs", "netconfig-rs", "windows-sys", "libloading"})
     [transport] = [p for p in metadata["packages"] if p["name"] == "xray-transport"]
     assert tls["id"] in nodes[transport["id"]]["dependencies"]
     assert "hopium-reality-hrr" in nodes[tls["id"]]["features"]

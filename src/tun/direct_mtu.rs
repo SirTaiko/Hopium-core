@@ -1,6 +1,5 @@
 //! Connected Direct UDP has a measurable physical IP path. Only a synchronous
 //! EMSGSIZE that agrees with that path and the exact submitted payload is eligible.
-use super::ip::{Ip, u16be};
 use std::io;
 use tokio::net::UdpSocket;
 
@@ -123,19 +122,5 @@ mod os {
 pub(crate) use os::{fragmentation, too_large};
 
 pub(crate) fn inner_limit(s: &UdpSocket, v6: bool, quote: &[u8], payload: usize) -> Option<usize> {
-    let inner = Ip::parse(quote, true)?;
-    let hdr = quote.get(inner.header..inner.header + 8)?;
-    if inner.protocol != 17 || usize::from(u16be(&hdr[4..])) != payload + 8 {
-        return None;
-    }
-    let physical = os::path_mtu(s, v6)?;
-    let outer_header = if v6 { 40 } else { 20 };
-    // An earlier ICMP error can surface on a later send. Verify that this
-    // payload really is too large for the connected socket's current route.
-    if payload + 8 + outer_header <= physical {
-        return None;
-    }
-    let advertised = (physical.checked_sub(outer_header)? + inner.header)
-        .max(if inner.src.is_ipv4() { 68 } else { 1280 });
-    (advertised < inner.length).then_some(advertised)
+    hopium_netstack::udp_inner_mtu(quote, payload, v6, os::path_mtu(s, v6)?)
 }

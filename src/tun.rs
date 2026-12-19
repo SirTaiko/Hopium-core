@@ -1,13 +1,12 @@
 pub(crate) mod direct_mtu;
-mod fragments;
 #[cfg(target_os = "linux")]
 mod gro;
-mod icmp;
-mod ip;
-mod tcp;
+mod relay;
 #[cfg(windows)]
 mod wintun;
 use bytes::Bytes;
+pub(crate) use hopium_netstack::control_peer;
+use hopium_netstack::{Incoming, Limits, Link, Output, Stack};
 use ipnet::IpNet;
 use std::{
     collections::HashMap,
@@ -17,6 +16,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU16, Ordering},
     },
+    time::Instant,
 };
 use tokio::{sync::mpsc, task::JoinSet};
 use tun_rs::AsyncDevice;
@@ -32,52 +32,33 @@ use crate::{
     wire::{Target, invalid},
 };
 
-/// A neighbour for automatic DNS, ICMP and routes. A /32 or /128 TUN still supports
-/// TCP and UDP even if the owner provided no on-link peer address.
-pub(crate) fn control_peer(prefixes: &[IpNet], v6: bool) -> Option<std::net::IpAddr> {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    for prefix in prefixes.iter().filter(|p| p.addr().is_ipv6() == v6) {
-        let local = prefix.addr();
-        let (x, lo, hi) = match *prefix {
-            IpNet::V4(net) => {
-                let reserve = u128::from(net.prefix_len() <= 30);
-                (
-                    u128::from(u32::from(net.addr())),
-                    u128::from(u32::from(net.network())) + reserve,
-                    u128::from(u32::from(net.broadcast())) - reserve,
-                )
-            }
-            IpNet::V6(net) => (
-                u128::from(net.addr()),
-                u128::from(net.network()) + u128::from(net.prefix_len() <= 126),
-                u128::from(net.broadcast()),
-            ),
-        };
-        // An IPv6 interface may itself use the all-zero host identifier.
-        // Keep it out of the candidate set, without discarding the prefix.
-        if local.is_ipv4() && !(lo..=hi).contains(&x) {
-            continue;
-        }
-        let candidate = (1..=prefixes.len() + 1)
-            .flat_map(|d| [x.checked_add(d as u128), x.checked_sub(d as u128)])
-            .flatten()
-            .filter(|n| (lo..=hi).contains(n))
-            .map(|n| match local {
-                IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::from(n as u32)),
-                IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::from(n)),
-            })
-            .find(|a| ip::unicast(*a) && !prefixes.iter().any(|net| net.addr() == *a));
-        if candidate.is_some() {
-            return candidate;
-        }
+fn tcp_limits(mode: Optimisation) -> Limits {
+    match mode {
+        Optimisation::Client => Limits {
+            rx_limit: 512 * 1024,
+            // Wintun shares a transmit ring across all connections.
+            tx_limit: if cfg!(windows) {
+                128 * 1024
+            } else {
+                512 * 1024
+            },
+            scale: 4,
+            flows: 4096,
+            memory: 64 * 1024 * 1024,
+        },
+        Optimisation::Server => Limits {
+            rx_limit: 2 * 1024 * 1024,
+            tx_limit: 2 * 1024 * 1024,
+            scale: 6,
+            flows: 16384,
+            memory: 256 * 1024 * 1024,
+        },
     }
-    None
 }
 
 pub(crate) struct Prepared {
     control: Arc<Control>,
-    tcp: tcp::Stack,
-    addresses: Vec<IpNet>,
+    stack: Stack,
 }
 
 // The data-plane task owns this handle. The Engine keeps a weak reference so TUN
@@ -106,9 +87,7 @@ type Delivery<'a> = Received;
 struct Received {
     len: usize,
     #[cfg(target_os = "linux")]
-    gso: Option<gro::TcpGso>,
-    #[cfg(target_os = "linux")]
-    parsed: Option<ip::Ip>,
+    offload: hopium_netstack::RxOffload,
 }
 
 #[cfg(not(windows))]
@@ -117,9 +96,7 @@ impl Received {
         Self {
             len,
             #[cfg(target_os = "linux")]
-            gso: None,
-            #[cfg(target_os = "linux")]
-            parsed: None,
+            offload: Default::default(),
         }
     }
 }
@@ -151,10 +128,13 @@ impl Control {
         if let Some(io) = &self.session {
             return io.send(packet).await;
         }
-        self.device.send(packet).await.map(|_| ())
+        if self.device.send(packet).await? != packet.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        Ok(())
     }
 
-    fn link(&self) -> tcp::Link {
+    fn link(&self) -> Link {
         #[cfg(target_os = "linux")]
         let segments = match self.offload {
             Some(Optimisation::Server) => 48,
@@ -163,11 +143,23 @@ impl Control {
         };
         #[cfg(not(target_os = "linux"))]
         let segments = 1;
-        tcp::Link {
-            mtu: self.mtu(),
-            segments,
-        }
+        Link::new(self.mtu.load(Ordering::Acquire))
+            .expect("validated TUN MTU")
+            .with_tcp_gso(segments)
     }
+
+    fn output(&self) -> Output<'_> {
+        #[cfg(target_os = "linux")]
+        if self.offload.is_some() {
+            return Output::with_writer(self);
+        }
+        #[cfg(windows)]
+        if let Some(session) = &self.session {
+            return Output::with_writer(session);
+        }
+        Output::default()
+    }
+
     fn try_recv(&self, buf: &mut [u8]) -> io::Result<Delivery<'_>> {
         #[cfg(target_os = "linux")]
         if self.offload.is_some() {
@@ -179,26 +171,33 @@ impl Control {
         }
         self.device.try_recv(buf).map(Delivery::plain)
     }
-    async fn send_tcp(&self, out: &mut tcp::Output<'_>) -> io::Result<()> {
-        if out.bytes.is_empty() {
-            return Ok(());
+    async fn send_output(&self, out: &Output<'_>) -> io::Result<()> {
+        for packet in out.packets() {
+            if let Some(mss) = packet.gso {
+                #[cfg(target_os = "linux")]
+                if self.offload.is_some() {
+                    gro::send_tcp(&self.device, packet.bytes, mss).await?;
+                    continue;
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("TCP GSO (MSS {mss}) on a plain device"),
+                ));
+            }
+            self.send(packet.bytes).await?;
         }
-        #[cfg(target_os = "linux")]
-        if let Some(mss) = out.gso {
-            return gro::send_tcp(&self.device, &mut out.bytes, mss).await;
-        }
-        self.send(&out.bytes).await
+        Ok(())
     }
 
-    async fn flush_tcp(&self, tcp: &mut tcp::Stack, reply: &mut tcp::Output<'_>) -> io::Result<()> {
+    async fn flush(&self, stack: &mut Stack, reply: &mut Output<'_>) -> io::Result<()> {
         // Bound each turn so a bulk stream cannot monopolize the device.
         for _ in 0..16 {
-            let now = std::time::Instant::now();
-            let Some(event) = tcp.immediate(now) else {
+            if !stack.poll(self.link(), Instant::now(), reply) {
                 break;
-            };
-            tcp.drive(event, self.link(), now, reply);
-            self.send_tcp(reply).await?;
+            }
+            if !reply.is_empty() {
+                self.send_output(reply).await?;
+            }
         }
         Ok(())
     }
@@ -234,10 +233,6 @@ impl Control {
             unchanged.auto_redirect = before.auto_redirect;
         }
         unchanged == *before
-    }
-
-    fn mtu(&self) -> usize {
-        self.mtu.load(Ordering::Acquire).into()
     }
 
     pub fn update(&self, before: &Inbound, after: &Inbound) -> io::Result<()> {
@@ -390,6 +385,7 @@ impl Prepared {
         optimisation: Optimisation,
         supplied: Option<AsyncDevice>,
     ) -> io::Result<Self> {
+        let stack = Stack::new(&cfg.address, tcp_limits(optimisation), Instant::now())?;
         let external = supplied.is_some();
         #[cfg(target_os = "linux")]
         let mut offload = None;
@@ -477,8 +473,7 @@ impl Prepared {
                 #[cfg(target_os = "linux")]
                 redirect,
             }),
-            tcp: tcp::Stack::new(optimisation),
-            addresses: cfg.address.clone(),
+            stack,
         })
     }
     pub fn control(&self) -> &Arc<Control> {
@@ -491,28 +486,12 @@ impl Prepared {
         self.control.device.name()
     }
     pub async fn run(self, owner: &Arc<Shared>, tag: &str) -> io::Result<()> {
-        let mut tcp = self.tcp;
-        use std::{
-            hash::{BuildHasher, RandomState},
-            sync::{
-                Mutex,
-                atomic::{AtomicU32, Ordering},
-            },
-            time::{Duration, Instant},
-        };
-        let id = AtomicU32::new(RandomState::new().hash_one(tag) as u32);
-        let paths = Mutex::new(icmp::UdpPaths::default());
+        let mut stack = self.stack;
+        let udp = stack.udp_sender();
         let (udp_input, udp_rx) = mpsc::channel(UDP_BURST_QUEUE);
         let (udp_output, mut udp_replies) =
             mpsc::channel::<(Bytes, SocketAddr, SocketAddr)>(UDP_BURST_QUEUE);
         let (ptb_output, mut ptb_rx) = mpsc::channel::<(Vec<u8>, usize)>(32);
-        let mut controls = icmp::Controls::new(&self.addresses);
-        // Config validation permits at most one IPv4 prefix per TUN.
-        let broadcast = self.addresses.iter().find_map(|prefix| match prefix {
-            IpNet::V4(net) if net.prefix_len() <= 30 => Some(std::net::IpAddr::V4(net.broadcast())),
-            _ => None,
-        });
-        let mut assembler = fragments::Reassembly::default();
         // Read a complete non-jumbo IP packet even when the OS supplies an
         // oversized frame. Never base a PTB on a truncated device read.
         let buffer_size = 65535 + 40;
@@ -524,21 +503,7 @@ impl Prepared {
         };
         let mut buf = vec![0; buffer_size];
         let upload = async {
-            let mut reply = tcp::Output::default();
-            #[cfg(target_os = "linux")]
-            if self.control.offload.is_some() {
-                reply.writer = Some(&self.control.device);
-            }
-            #[cfg(windows)]
-            {
-                reply.writer = self
-                    .control
-                    .session
-                    .as_ref()
-                    .map(|s| s as &dyn tcp::SegmentWriter);
-            }
-            let mut sweep = tokio::time::interval(Duration::from_secs(1));
-            sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut reply = self.control.output();
             loop {
                 // A Windows read that reaches WouldBlock arms a wait on the
                 // Wintun event. Keep that wait alive across relay wakeups.
@@ -549,23 +514,10 @@ impl Prepared {
                         tokio::task::consume_budget().await;
                         tokio::select! {
                             n=&mut read => break n?,
-                            event=tcp.next()=>{
-                                tcp.drive(event,self.control.link(),Instant::now(),&mut reply);
-                                self.control.send_tcp(&mut reply).await?;
-                                self.control.flush_tcp(&mut tcp,&mut reply).await?;
-                            }
-                            Some((quote,mtu))=ptb_rx.recv()=>{
-                                if let Some(response)=controls.error(&quote,Some(mtu),Instant::now()){
-                                    self.control.send(&response).await?;
-                                }
-                            }
-                            _=sweep.tick()=>{
-                                let now=Instant::now();
-                                for quote in assembler.expire(now){
-                                    if let Some(response)=controls.error(&quote,None,now){
-                                        self.control.send(&response).await?;
-                                    }
-                                }
+                            _ = stack.ready() => self.control.flush(&mut stack, &mut reply).await?,
+                            Some((quote, mtu)) = ptb_rx.recv() => {
+                                stack.packet_too_big(&quote, mtu, Instant::now(), &mut reply);
+                                self.control.send_output(&reply).await?;
                             }
                         }
                     }
@@ -585,151 +537,81 @@ impl Prepared {
                     if n == 0 {
                         continue;
                     }
-                    let mtu = self.control.mtu();
-                    #[cfg(windows)]
-                    let mut packet = received.bytes(&buf);
-                    #[cfg(not(windows))]
-                    let mut packet = &mut buf[..n];
-                    #[cfg(target_os = "linux")]
-                    let gso = received.gso.and_then(|gso| gso.fit_mtu(packet, mtu));
-                    #[cfg(target_os = "linux")]
-                    let (aggregate, partial) = (
-                        gso.is_some(),
-                        gso.is_some_and(|g| g.partial_start().is_some()),
-                    );
-                    #[cfg(not(target_os = "linux"))]
-                    let (aggregate, partial) = (false, false);
-                    let mut assembled = Vec::new();
-                    #[cfg(target_os = "linux")]
-                    let parsed = received.parsed;
-                    #[cfg(not(target_os = "linux"))]
-                    let parsed = None;
-                    let Some(mut meta) = parsed.or_else(|| ip::Ip::parse(packet, false)) else {
-                        continue;
-                    };
-                    // In particular, never reflect a NetBIOS broadcast from
-                    // a newly created Windows adapter back into its own TUN.
-                    if !ip::unicast(meta.src)
-                        || !ip::unicast(meta.dst)
-                        || broadcast.is_some_and(|b| b == meta.src || b == meta.dst)
-                    {
-                        continue;
-                    }
+                    let link = self.control.link();
                     let now = Instant::now();
-                    if !aggregate && n > mtu && (meta.df || meta.src.is_ipv6()) {
-                        if let Some(reply) = controls.error(packet, Some(mtu), now) {
-                            #[cfg(windows)]
-                            drop(received);
-                            self.control.send(&reply).await?;
+                    #[cfg(target_os = "linux")]
+                    let incoming = stack.input_offloaded(
+                        &mut buf[..n],
+                        received.offload,
+                        link,
+                        now,
+                        &mut reply,
+                    );
+                    #[cfg(windows)]
+                    let incoming = stack.input(received.bytes(&buf), link, now, &mut reply);
+                    #[cfg(not(any(windows, target_os = "linux")))]
+                    let incoming = stack.input(&buf[..n], link, now, &mut reply);
+
+                    let mut give_turn = false;
+                    match incoming {
+                        Some(Incoming::Tcp {
+                            stream,
+                            source,
+                            destination,
+                        }) => {
+                            spawn_tcp(owner, tag, stream, source, destination);
                         }
-                        continue;
+                        Some(Incoming::Udp(data)) => {
+                            let len = data.payload().len();
+                            if let Some(permit) = UdpQueueDrops::reserve(
+                                &owner.udp_queue_drops.input,
+                                &udp_input,
+                                len,
+                                64,
+                            ) {
+                                // Only copy an admitted driver frame. A reassembled
+                                // datagram already owns its bytes and header space.
+                                let queued = udp_input.max_capacity() - udp_input.capacity();
+                                give_turn = len > crate::datagram::BURST_PAYLOAD
+                                    && queued.is_multiple_of(UDP_FLOW_QUEUE);
+                                permit.send((
+                                    data.source,
+                                    data.destination,
+                                    crate::sniff::Captured::from(data),
+                                ));
+                            }
+                        }
+                        None => {}
                     }
-                    let fragmented = meta.fragment.is_some();
-                    if fragmented {
-                        let Some(complete) = assembler.push(packet, meta, now) else {
-                            continue;
-                        };
-                        assembled = complete;
-                        packet = assembled.as_mut_slice();
-                        let Some(parsed) = ip::Ip::parse(packet, false) else {
-                            continue;
-                        };
-                        meta = parsed;
+                    // Release the Wintun ring slot before any await.
+                    #[cfg(windows)]
+                    drop(received);
+                    if !reply.is_empty() {
+                        self.control.send_output(&reply).await?;
                     }
-                    if matches!(meta.protocol, 1 | 58) {
-                        if let Some(reply) =
-                            controls.incoming(packet, meta, Some(&mut tcp), &paths, now)
-                        {
-                            // Local control traffic has no remote transport session to
-                            // learn a higher IPv6 PMTU. Use its guaranteed minimum.
-                            let limit = if meta.src.is_ipv6() {
-                                mtu.min(1280)
-                            } else {
-                                mtu
-                            };
-                            #[cfg(windows)]
-                            drop(received);
-                            transmit(&self.control, &reply, limit, &id).await?;
-                        }
-                        continue;
-                    }
-                    if meta.protocol == 17 {
-                        if !meta.udp_valid(packet) {
-                            continue;
-                        }
-                        let Some((source, destination)) = meta.ports(packet) else {
-                            continue;
-                        };
-                        let data = &packet[meta.header + 8..];
-                        let mut give_turn = false;
-                        if let Some(permit) = UdpQueueDrops::reserve(
-                            &owner.udp_queue_drops.input,
-                            &udp_input,
-                            data.len(),
-                            64,
-                        ) {
-                            // The reader and the dispatcher share a task.
-                            // Let the dispatcher run before its input fills.
-                            let queued = udp_input.max_capacity() - udp_input.capacity();
-                            give_turn = data.len() > crate::datagram::BURST_PAYLOAD
-                                && queued.is_multiple_of(UDP_FLOW_QUEUE);
-                            // Copy a borrowed driver slot before the relay
-                            // can await. Reassembled packets are already
-                            // owned. Keep the header as spare space for the
-                            // selected transport.
-                            let packet = if fragmented {
-                                Bytes::from(assembled)
-                            } else {
-                                Bytes::copy_from_slice(packet)
-                            };
-                            permit.send((
-                                source,
-                                destination,
-                                crate::sniff::Captured {
-                                    packet,
-                                    offset: meta.header + 8,
-                                    can_fragment: fragmented || meta.src.is_ipv4() && !meta.df,
-                                },
-                            ));
-                        }
-                        if give_turn {
-                            #[cfg(windows)]
-                            drop(received);
-                            tokio::task::yield_now().await;
-                        }
-                        continue;
-                    }
-                    if meta.protocol == 6 {
-                        if let Some((stream, source, dest)) =
-                            tcp.input(meta, packet, partial, self.control.link(), now, &mut reply)
-                        {
-                            spawn_tcp(owner, tag, stream, source, dest);
-                        }
-                        #[cfg(windows)]
-                        drop(received);
-                        self.control.send_tcp(&mut reply).await?;
+                    if give_turn {
+                        tokio::task::yield_now().await;
                     }
                 }
-                self.control.flush_tcp(&mut tcp, &mut reply).await?;
+                self.control.flush(&mut stack, &mut reply).await?;
             }
         };
         let download = async {
-            // One packet at a time is in flight on this writer. Neither the
-            // device nor the PMTU table borrows it past send_with_id.
-            let mut b = Vec::new();
+            let mut out = Output::default();
             while let Some((data, source, destination)) = udp_replies.recv().await {
-                let Some(()) = ip::write_udp_packet(&mut b, source, destination, &data) else {
-                    continue;
-                };
-                let identification = id.fetch_add(1, Ordering::Relaxed);
-                let mtu = paths.lock().unwrap().sending(
-                    (source, destination),
-                    &b,
-                    self.control.mtu(),
-                    identification,
-                    Instant::now(),
-                );
-                send_with_id(&self.control, &b, mtu, identification).await?;
+                if udp
+                    .send(
+                        source,
+                        destination,
+                        &data,
+                        self.control.link(),
+                        Instant::now(),
+                        &mut out,
+                    )
+                    .is_ok()
+                {
+                    self.control.send_output(&out).await?;
+                }
             }
             Ok(())
         };
@@ -737,40 +619,10 @@ impl Prepared {
     }
 }
 
-async fn transmit(
-    device: &Control,
-    b: &[u8],
-    mtu: usize,
-    id: &std::sync::atomic::AtomicU32,
-) -> io::Result<()> {
-    if b.len() <= mtu {
-        device.send(b).await?;
-        return Ok(());
-    }
-    send_with_id(
-        device,
-        b,
-        mtu,
-        id.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    )
-    .await
-}
-
-async fn send_with_id(device: &Control, b: &[u8], mtu: usize, id: u32) -> io::Result<()> {
-    if b.len() <= mtu {
-        device.send(b).await?;
-    } else if let Some(packets) = fragments::split(b, mtu, id) {
-        for p in packets {
-            device.send(&p).await?;
-        }
-    }
-    Ok(())
-}
-
 fn spawn_tcp(
     owner: &Arc<Shared>,
     tag: &str,
-    stream: tcp::Stream,
+    stream: hopium_netstack::Stream,
     source: SocketAddr,
     dest: SocketAddr,
 ) {
@@ -812,7 +664,7 @@ fn spawn_tcp(
             let (stream, prefix) = stream.into_parts();
             tokio::select! {
                 _=flow.cancel.cancelled()=>{},
-                result=stream.relay(remote,prefix)=>{
+                result=relay::run(stream,remote,prefix)=>{
                     if let Err(e) = result { failed("relay", &e); }
                 },
             }

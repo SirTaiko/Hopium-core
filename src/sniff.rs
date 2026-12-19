@@ -303,6 +303,18 @@ pub(crate) struct Captured {
     #[cfg(feature = "tun")]
     pub can_fragment: bool,
 }
+#[cfg(feature = "tun")]
+impl From<hopium_netstack::Datagram<'_>> for Captured {
+    fn from(data: hopium_netstack::Datagram<'_>) -> Self {
+        let can_fragment = data.can_fragment;
+        let (packet, offset) = data.into_packet();
+        Self {
+            packet,
+            offset,
+            can_fragment,
+        }
+    }
+}
 impl Captured {
     pub fn payload(&self) -> &[u8] {
         &self.packet[self.offset..]
@@ -313,8 +325,7 @@ impl Captured {
         if self.offset == 0 {
             return None;
         }
-        let limit = if self.packet[0] >> 4 == 4 { 548 } else { 1232 };
-        Some(&self.packet[..self.packet.len().min(limit)])
+        hopium_netstack::icmp_quote(&self.packet)
     }
 }
 enum UdpInput {

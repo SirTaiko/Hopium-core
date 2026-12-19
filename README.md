@@ -8,6 +8,8 @@ The command-line program, JSON reader, schema, file examples and local gRPC serv
 
 ## Add the crate
 
+Cargo fetches [Hopium-netstack](https://github.com/SirTaiko/Hopium-netstack/tree/f783ede618ecac44b5bf41fb6e1536ececc32432) directly from GitHub at the revision pinned in [Cargo.toml](Cargo.toml). No separate stack checkout is required. The `tun` feature compiles the stack with its Tokio adapter. Server-only builds leave the stack out of the binary.
+
 Use the [pinned Rust toolchain](rust-toolchain.toml), a C/C++ toolchain and CMake. This checkout uses local patches for two transitive dependencies. Put the patches in the **consuming workspace root**. The following example assumes the application and `Hopium-core` are sibling directories.
 
 ```toml
@@ -54,6 +56,7 @@ Run the [complete example](examples/embed.rs) with `cargo run --locked --example
 | --- | --- |
 | Always available | SOCKS5, HTTP, mixed listeners, Direct, Block, SOCKS5, VLESS and Hysteria2 outbounds, selectors, URL tests, DNS and routing |
 | `client` | `tun`, `process` and `fakeip` |
+| `tun` | TUN and Wintun device integration with [hopium-netstack](doc/native-stack.md) |
 | `server` | `vless-inbound` and `hysteria2-inbound` |
 
 Defaults enable `client` and `server`. To select one role, use `default-features = false, features = ["client"]` or `features = ["server"]` with defaults disabled. Choose a runtime profile separately with `Optimisation::Client` (default) or `Optimisation::Server`. Windows TUN requires Wintun.
@@ -65,6 +68,7 @@ Defaults enable `client` and `server`. To select one role, use `default-features
 ```sh
 cargo build --locked --lib
 cargo test --locked --workspace
+cargo tree --locked -i hopium-netstack
 cargo doc --locked --no-deps -p hopium-core
 python3 tests/check_consumer.py
 ```

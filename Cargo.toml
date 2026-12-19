@@ -20,7 +20,7 @@ description = "Embeddable network proxy engine"
 [features]
 default = ["client", "server"]
 client = ["tun", "fakeip", "process"]
-tun = ["dep:libloading", "dep:tun-rs", "dep:netconfig-rs", "dep:etherparse"]
+tun = ["dep:libloading", "dep:tun-rs", "dep:netconfig-rs", "dep:hopium-netstack"]
 process = ["dep:netstat2"]
 fakeip = ["dep:rusqlite"]
 server = ["vless-inbound", "hysteria2-inbound"]
@@ -30,7 +30,7 @@ vless-inbound = ["dep:hopium-reality-server"]
 [dependencies]
 # Require the HRR-capable backend even when built in a separate workspace.
 shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["hopium-reality-hrr", "hopium-vision-batch"] }
-etherparse = { version = "0.16.1", optional = true }
+hopium-netstack = { git = "https://github.com/SirTaiko/Hopium-netstack.git", rev = "f783ede618ecac44b5bf41fb6e1536ececc32432", version = "=0.1.0", optional = true, default-features = false, features = ["tokio"] }
 async-trait = "0.1"
 httparse = "1"
 flate2 = "1"
@@ -84,6 +84,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 netstat2 = { version = "0.11.2", optional = true }
 
 [dev-dependencies]
+etherparse = "0.16.1"
 serde_json = "1"
 tokio = { version = "1", features = ["test-util", "signal"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }

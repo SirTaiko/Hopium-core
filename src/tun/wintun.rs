@@ -362,7 +362,7 @@ impl Session {
     }
 }
 
-impl super::tcp::SegmentWriter for Session {
+impl hopium_netstack::SegmentWriter for Session {
     fn try_write(&self, header: &[u8], left: &[u8], right: &[u8]) -> io::Result<()> {
         self.try_parts(header, left, right)
     }

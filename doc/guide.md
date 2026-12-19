@@ -4,7 +4,7 @@ Hopium-core поставляется как Rust-крейт. Приложени�
 
 ## Подключение
 
-В этом примере каталог приложения и `Hopium-core` лежат рядом. Укажите зависимость приложения, затем добавьте две подмены в **корневой манифест рабочего пространства приложения**. Cargo берёт `[patch.crates-io]` из корня сборки. Так транспорт получит те же версии [Quinn](../vendor/htrio-quinn/UPSTREAM.md) и [TLS](../vendor/shaped-rustls/UPSTREAM.md), что и само ядро.
+В примере каталоги приложения и `Hopium-core` лежат рядом. Cargo загружает [`hopium-netstack`](https://github.com/SirTaiko/Hopium-netstack/tree/f783ede618ecac44b5bf41fb6e1536ececc32432) с GitHub по точной ревизии из [Cargo.toml](../Cargo.toml). Отдельно клонировать стек не требуется. В сборку стек входит при включении `tun`, в том числе через `client`. Укажите зависимость приложения, затем добавьте две подмены в **корневой манифест рабочего пространства приложения**. Cargo берёт `[patch.crates-io]` из корня сборки. Так транспорт получит те же версии [Quinn](../vendor/htrio-quinn/UPSTREAM.md) и [TLS](../vendor/shaped-rustls/UPSTREAM.md), что и само ядро.
 
 ```toml
 [dependencies]

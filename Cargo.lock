@@ -1109,6 +1109,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hickory-proto",
  "hopium-hysteria2",
+ "hopium-netstack",
  "hopium-reality-server",
  "http-body-util",
  "httparse",
@@ -1168,6 +1169,17 @@ dependencies = [
  "tracing",
  "webpki-roots",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hopium-netstack"
+version = "0.1.0"
+source = "git+https://github.com/SirTaiko/Hopium-netstack.git?rev=f783ede618ecac44b5bf41fb6e1536ececc32432#f783ede618ecac44b5bf41fb6e1536ececc32432"
+dependencies = [
+ "bytes",
+ "etherparse",
+ "ipnet",
+ "tokio",
 ]
 
 [[package]]

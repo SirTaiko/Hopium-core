@@ -829,6 +829,12 @@ impl RecvState {
                         };
                         #[cfg(not(target_os = "linux"))]
                         let mut data: BytesMut = buf[0..meta.len].into();
+                        if meta.len != data.len() || (meta.stride == 0 && !data.is_empty()) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "inconsistent UDP receive metadata",
+                            ));
+                        }
                         while !data.is_empty() {
                             let buf = data.split_to(meta.stride.min(data.len()));
                             let mut response_buffer = Vec::new();
@@ -875,8 +881,17 @@ impl RecvState {
                 }
                 // Ignore ECONNRESET as it's undefined in QUIC and may be injected by an
                 // attacker
-                Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::ConnectionReset => {
-                    continue;
+                Poll::Ready(Err(ref e))
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    // Yield the driver lock even on a stream of soft errors.
+                    return Ok(PollProgress {
+                        received_connection_packet,
+                        keep_going: true,
+                    });
                 }
                 Poll::Ready(Err(e)) => {
                     return Err(e);

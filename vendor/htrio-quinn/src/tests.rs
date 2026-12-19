@@ -1206,3 +1206,67 @@ unsafe fn wake_by_ref_waker(data: *const ()) {
 unsafe fn drop_waker(data: *const ()) {
     drop(Arc::<WakeCounter>::from_raw(data as *const WakeCounter));
 }
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct PreparedSocket(std::sync::Mutex<Option<Vec<(udp::RecvMeta, bytes::BytesMut)>>>);
+
+#[cfg(target_os = "linux")]
+impl AsyncUdpSocket for PreparedSocket {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        Box::pin(ReceiveCapacityPoller)
+    }
+    fn try_send(&self, _: &udp::Transmit<'_>) -> io::Result<()> {
+        Ok(())
+    }
+    fn poll_recv(
+        &self,
+        _: &mut Context<'_>,
+        _: &mut [IoSliceMut<'_>],
+        _: &mut [udp::RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        panic!("direct read raced a prepared reader")
+    }
+    fn poll_prepared(
+        &self,
+        _: &mut Context<'_>,
+    ) -> Option<Poll<io::Result<Vec<(udp::RecvMeta, bytes::BytesMut)>>>> {
+        Some(match self.0.lock().unwrap().take() {
+            Some(data) => Poll::Ready(Ok(data)),
+            None => Poll::Pending,
+        })
+    }
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(([127, 0, 0, 1], 4433).into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn prepared_batch_rejects_mismatched_metadata_and_excess_messages() {
+    for (count, len, stride) in [(1, 2, 1), (1, 1, 0), (udp::BATCH_SIZE + 1, 1, 1)] {
+        let meta = udp::RecvMeta {
+            len,
+            stride,
+            ..Default::default()
+        };
+        let socket = Arc::new(PreparedSocket(std::sync::Mutex::new(Some(vec![
+            (
+                meta,
+                bytes::BytesMut::from(&[0u8][..])
+            );
+            count
+        ]))));
+        let ep = Endpoint::new_with_abstract_socket(
+            EndpointConfig::default(),
+            None,
+            socket,
+            Arc::new(TokioRuntime),
+        )
+        .unwrap();
+        assert!(timeout(Duration::from_secs(1), ep.accept())
+            .await
+            .unwrap()
+            .is_none());
+    }
+}

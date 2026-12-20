@@ -37,8 +37,7 @@ The local change in src/connection.rs raises the Linux GSO and Windows USO
 segment cap from 10 to 44. The socket limit and a size bound of 65,487 bytes
 per UDP payload still apply. The 20-datagram scheduling threshold is checked
 after a complete transmit, so a single batch can exceed it. Other targets
-keep the upstream cap. The QUIC protocol implementation stays at the pinned
-registry version.
+keep the upstream cap. The protocol layer uses the [local patch to htrio-quinn-proto](../htrio-quinn-proto/UPSTREAM.md).
 
 The Linux `AsyncUdpSocket::poll_prepared` hook accepts bounded batches
 from Hopium's opt-in reader group. Each message keeps its source, destination,

@@ -4,7 +4,7 @@ Hopium-core поставляется как Rust-крейт. Приложени�
 
 ## Подключение
 
-В примере каталоги приложения и `Hopium-core` лежат рядом. Cargo загружает [`hopium-netstack`](https://github.com/SirTaiko/Hopium-netstack/tree/f783ede618ecac44b5bf41fb6e1536ececc32432) с GitHub по точной ревизии из [Cargo.toml](../Cargo.toml). Отдельно клонировать стек не требуется. В сборку стек входит при включении `tun`, в том числе через `client`. Укажите зависимость приложения, затем добавьте две подмены в **корневой манифест рабочего пространства приложения**. Cargo берёт `[patch.crates-io]` из корня сборки. Так транспорт получит те же версии [Quinn](../vendor/htrio-quinn/UPSTREAM.md) и [TLS](../vendor/shaped-rustls/UPSTREAM.md), что и само ядро.
+В примере каталоги приложения и `Hopium-core` лежат рядом. Cargo загружает [`hopium-netstack`](https://github.com/SirTaiko/Hopium-netstack/tree/f783ede618ecac44b5bf41fb6e1536ececc32432) с GitHub по точной ревизии из [Cargo.toml](../Cargo.toml). Отдельно клонировать стек не требуется. В сборку стек входит при включении `tun`, в том числе через `client`. Укажите зависимость приложения, затем добавьте три подмены в **корневой манифест рабочего пространства приложения**. Cargo берёт `[patch.crates-io]` из корня сборки. Так транспорт получит те же версии [Quinn](../vendor/htrio-quinn/UPSTREAM.md) и [TLS](../vendor/shaped-rustls/UPSTREAM.md), что и само ядро.
 
 ```toml
 [dependencies]
@@ -13,10 +13,17 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 
 [patch.crates-io]
 htrio-quinn = { path = "../Hopium-core/vendor/htrio-quinn" }
+htrio-quinn-proto = { path = "../Hopium-core/vendor/htrio-quinn-proto" }
 shaped-rustls = { path = "../Hopium-core/vendor/shaped-rustls" }
 ```
 
 Проект закрепляет версию Rust в [rust-toolchain.toml](../rust-toolchain.toml). Для нативных зависимостей нужны C/C++ и CMake.
+
+Если в соседнем Hopium-CLI зафиксирован `htrio-quinn-proto` 0.11.26 из реестра, собирайте CLI из каталога Hopium-core следующей командой. Она подключает исправления отправки ACK и возврата номеров потоков, сохраняя файл блокировки CLI. Обычная сборка из каталога такого CLI возьмёт протокол из реестра.
+
+```sh
+cargo --config .cargo/cli.toml build --manifest-path ../Hopium-CLI/Cargo.toml --release --locked
+```
 
 ## Первый запуск
 

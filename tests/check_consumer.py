@@ -23,6 +23,7 @@ tokio = { version = "1", features = ["macros","rt"] }
 hopium-core = { path = """ + json.dumps(str(root)) + """, default-features = false, features = ["client"] }
 [patch.crates-io]
 htrio-quinn = { path = """ + json.dumps(str(root / "vendor/htrio-quinn")) + """ }
+htrio-quinn-proto = { path = """ + json.dumps(str(root / "vendor/htrio-quinn-proto")) + """ }
 shaped-rustls = { path = """ + json.dumps(str(root / "vendor/shaped-rustls")) + """ }
 [profile.dev]
 incremental = false
@@ -66,6 +67,10 @@ async fn main() {
     [tls] = [p for p in metadata["packages"] if p["name"] == "shaped-rustls"]
     assert Path(tls["manifest_path"]).resolve() == root / "vendor/shaped-rustls/Cargo.toml"
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
+    [proto] = [p for p in metadata["packages"] if p["name"] == "htrio-quinn-proto"]
+    assert Path(proto["manifest_path"]).resolve() == root / "vendor/htrio-quinn-proto/Cargo.toml"
+    assert proto["id"] in nodes[quinn["id"]]["dependencies"]
+    assert proto["id"] in hy_node["dependencies"]
     [stack] = [p for p in metadata["packages"] if p["name"] == "hopium-netstack"]
     # The independent workspace must resolve the exact Git revision even
     # when a developer happens to have a sibling stack checkout.

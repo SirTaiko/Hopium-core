@@ -1,9 +1,10 @@
 [patch.crates-io]
+htrio-quinn-proto = { path = "vendor/htrio-quinn-proto" }
 htrio-quinn = { path = "vendor/htrio-quinn" }
 shaped-rustls = { path = "vendor/shaped-rustls" }
 
 [workspace]
-exclude = ["vendor/shaped-rustls", "vendor/htrio-quinn"]
+exclude = ["vendor/shaped-rustls", "vendor/htrio-quinn", "vendor/htrio-quinn-proto"]
 resolver = "3"
 members = [".", "crates/hysteria2", "crates/reality-server"]
 

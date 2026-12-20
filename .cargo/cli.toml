@@ -1,0 +1,3 @@
+# The sibling CLI pins the registry package. Use the same protocol code
+# when building it from here without changing its manifest or lockfile.
+paths = ["vendor/htrio-quinn-proto"]

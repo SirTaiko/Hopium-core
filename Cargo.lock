@@ -1245,8 +1245,6 @@ dependencies = [
 [[package]]
 name = "htrio-quinn-proto"
 version = "0.11.26"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1bbc339234f04634a9c3b772c250920e923a06a8f67b5386dd675307e063b30"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",

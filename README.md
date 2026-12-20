@@ -10,7 +10,7 @@ The command-line program, JSON reader, schema, file examples and local gRPC serv
 
 Cargo fetches [Hopium-netstack](https://github.com/SirTaiko/Hopium-netstack/tree/f783ede618ecac44b5bf41fb6e1536ececc32432) directly from GitHub at the revision pinned in [Cargo.toml](Cargo.toml). No separate stack checkout is required. The `tun` feature compiles the stack with its Tokio adapter. Server-only builds leave the stack out of the binary.
 
-Use the [pinned Rust toolchain](rust-toolchain.toml), a C/C++ toolchain and CMake. This checkout uses local patches for two transitive dependencies. Put the patches in the **consuming workspace root**. The following example assumes the application and `Hopium-core` are sibling directories.
+Use the [pinned Rust toolchain](rust-toolchain.toml), a C/C++ toolchain and CMake. This checkout uses local patches for three transitive dependencies. Put the patches in the **consuming workspace root**. The following example assumes the application and `Hopium-core` are sibling directories.
 
 ```toml
 [dependencies]
@@ -19,7 +19,17 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 
 [patch.crates-io]
 htrio-quinn = { path = "../Hopium-core/vendor/htrio-quinn" }
+htrio-quinn-proto = { path = "../Hopium-core/vendor/htrio-quinn-proto" }
 shaped-rustls = { path = "../Hopium-core/vendor/shaped-rustls" }
+```
+
+For the sibling CLI with a lockfile that still selects the registry version of
+`htrio-quinn-proto` 0.11.26, run this command **from Hopium-core**. It applies the
+ACK and stream credit fixes without rewriting the CLI lockfile. Building that CLI directly without the
+override still selects the registry implementation.
+
+```sh
+cargo --config .cargo/cli.toml build --manifest-path ../Hopium-CLI/Cargo.toml --release --locked
 ```
 
 ## Start a proxy

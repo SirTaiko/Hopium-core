@@ -485,6 +485,70 @@ fn reset_stream() {
 }
 
 #[test]
+fn stopped_response_while_sibling_holds_send_window() {
+    stopped_response_with_no_connection_credit(true);
+}
+
+#[test]
+fn stopped_response_while_sibling_holds_max_data() {
+    stopped_response_with_no_connection_credit(false);
+}
+
+fn stopped_response_with_no_connection_credit(local_limit: bool) {
+    let mut config = client_config();
+    if !local_limit {
+        let mut transport = TransportConfig::default();
+        transport.receive_window(4u32.into());
+        config.transport_config(transport.into());
+    }
+    let mut pair = Pair::default();
+    let (client, server) = pair.connect_with(config);
+    let busy = pair.client_streams(client).open(Dir::Bi).unwrap();
+    let cancel = pair.client_streams(client).open(Dir::Bi).unwrap();
+    for id in [busy, cancel] {
+        pair.client_send(client, id).write(b"?").unwrap();
+    }
+    pair.drive();
+    for id in [busy, cancel] {
+        assert_eq!(pair.server_streams(server).accept(Dir::Bi), Some(id));
+    }
+
+    if local_limit {
+        pair.server_conn_mut(server).set_send_window(4);
+    }
+    assert_eq!(pair.server_send(server, busy).write(b"data"), Ok(4));
+    assert_eq!(
+        pair.server_send(server, cancel).write(b"reply"),
+        Err(WriteError::Blocked)
+    );
+
+    // Let STOP_SENDING reach the server without an ACK for the busy stream.
+    // The cancelled stream has no data to return to the connection window.
+    let code = VarInt::from_u32(7);
+    pair.client_recv(client, cancel).stop(code).unwrap();
+    pair.drive_client();
+    pair.drive_server();
+    assert!(iter::from_fn(|| pair.server_conn_mut(server).poll()).any(|event| matches!(
+        event,
+        Event::Stream(StreamEvent::Stopped { id, error_code }) if id == cancel && error_code == code
+    )));
+    let mut chunk = [Bytes::from_static(b"reply")];
+    let mut response = pair.server_send(server, cancel);
+    assert_eq!(response.stopped(), Ok(Some(code)));
+    assert_eq!(
+        response.write_chunks(&mut chunk).unwrap_err(),
+        WriteError::Stopped(code)
+    );
+    assert_eq!(&chunk[0][..], b"reply");
+    response.reset(code).unwrap();
+    assert_eq!(response.write(b"x"), Err(WriteError::ClosedStream));
+    assert_eq!(
+        pair.server_send(server, busy).write(b"x"),
+        Err(WriteError::Blocked)
+    );
+}
+
+#[test]
 fn stop_stream() {
     let _guard = subscribe();
     let mut pair = Pair::default();

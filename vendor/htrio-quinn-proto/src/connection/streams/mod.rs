@@ -251,6 +251,9 @@ impl<'a> SendStream<'a> {
             .ok_or(WriteError::ClosedStream)?;
 
         if limit == 0 {
+            // STOP_SENDING wakes a blocked writer only once. Report terminal
+            // stream state before queuing it again behind an unrelated stream.
+            stream.check_write()?;
             trace!(
                 stream = %self.id, max_data = self.state.max_data, data_sent = self.state.data_sent,
                 "write blocked by connection-level flow control or send window"

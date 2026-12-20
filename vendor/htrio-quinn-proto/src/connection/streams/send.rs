@@ -54,17 +54,22 @@ impl Send {
         }
     }
 
-    pub(super) fn write<S: BytesSource>(
-        &mut self,
-        source: &mut S,
-        limit: u64,
-    ) -> Result<Written, WriteError> {
+    pub(super) fn check_write(&self) -> Result<(), WriteError> {
         if !self.is_writable() {
             return Err(WriteError::ClosedStream);
         }
         if let Some(error_code) = self.stop_reason {
             return Err(WriteError::Stopped(error_code));
         }
+        Ok(())
+    }
+
+    pub(super) fn write<S: BytesSource>(
+        &mut self,
+        source: &mut S,
+        limit: u64,
+    ) -> Result<Written, WriteError> {
+        self.check_write()?;
         let budget = self.max_data - self.pending.offset();
         if budget == 0 {
             return Err(WriteError::Blocked);

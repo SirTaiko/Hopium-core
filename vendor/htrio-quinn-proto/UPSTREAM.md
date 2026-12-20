@@ -53,5 +53,10 @@ its last advertised ID. This only exposes credit already released by
 finished streams. The test completes a short bidirectional stream before
 opening 64 long-lived streams and checks that the 65th cannot open.
 
+Check terminal send-stream state even when another stream has used the
+connection credit. A writer woken by STOP_SENDING can now observe the peer's
+error immediately. Two paired endpoint tests cover an exhausted local send
+window and exhausted MAX_DATA on the same connection.
+
 Run the protocol tests from this directory with
 `cargo test --locked --lib --no-default-features --features rustls-ring`.

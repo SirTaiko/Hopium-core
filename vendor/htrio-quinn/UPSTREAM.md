@@ -39,3 +39,14 @@ per UDP payload still apply. The 20-datagram scheduling threshold is checked
 after a complete transmit, so a single batch can exceed it. Other targets
 keep the upstream cap. The QUIC protocol implementation stays at the pinned
 registry version.
+
+The Linux `AsyncUdpSocket::poll_prepared` hook accepts bounded batches
+from Hopium's opt-in reader group. Each message keeps its source, destination,
+ECN and GRO stride. The endpoint still routes every segment by connection ID.
+Other implementations default to the regular receive path.
+
+Tokio returns terminal read errors to the driver. Losing the driver wakes
+accept and idle waiters and invalidates outstanding Initials. UDP sockets
+and writable pollers live with the connection driver, allowing retained
+closed stream handles to release the port. The `quinn::setup` debug target
+reports endpoint lock and processing times without packet contents.

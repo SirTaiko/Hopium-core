@@ -87,6 +87,7 @@ impl Pair {
                 intake: Some(Intake::new(&sockets, &pool, &mode)),
                 sockets,
                 cursor: AtomicUsize::new(0),
+                _pool: None,
             },
             mode,
             inputs: inputs.try_into().unwrap(),
@@ -327,6 +328,7 @@ async fn one_quic_stream_crosses_two_selected_receive_descriptors() {
             intake: Some(Intake::new(&sockets, &pool, &mode)),
             sockets,
             cursor: AtomicUsize::new(0),
+            _pool: None,
             addr: ports[0],
         };
         assert_eq!(mode.readers(), 2);
@@ -499,5 +501,38 @@ async fn failed_reader_pool_keeps_a_working_ordinary_group() -> io::Result<()> {
     )
     .await??;
     assert_eq!(&data[..meta[0].len], b"direct");
+    Ok(())
+}
+
+// The accept task can release the last dispatcher reference just before
+// Quinn finishes its final socket poll. The group still owns its readers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropping_dispatcher_does_not_report_spurious_reader_loss() -> io::Result<()> {
+    let receiver = UdpReceiver::new()?;
+    let runtime = quinn::default_runtime().unwrap();
+    let (socket, mode) = bind(
+        ([127, 0, 0, 1], 0).into(),
+        2,
+        Buffers::default(),
+        runtime.as_ref(),
+        Some((4, &receiver)),
+        true,
+    )?;
+    let addr = socket.local_addr()?;
+    drop(receiver);
+    let peer = UdpSocket::bind("127.0.0.1:0")?;
+    peer.send_to(b"last", addr)?;
+    let batch = timeout(
+        Duration::from_secs(1),
+        poll_fn(|cx| socket.poll_prepared(cx).unwrap()),
+    )
+    .await??;
+    assert_eq!(&batch[0].1[..], b"last");
+    assert_eq!(mode.failure(), None);
+    drop(socket);
+    mode.tasks.close();
+    timeout(Duration::from_secs(1), mode.tasks.wait()).await?;
+    assert_eq!(mode.readers(), 0);
+    drop(UdpSocket::bind(addr)?);
     Ok(())
 }

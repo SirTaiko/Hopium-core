@@ -24,56 +24,58 @@ use timing::{Batch, Totals, Wake};
 
 type SocketRef = Arc<dyn AsyncUdpSocket>;
 
+#[derive(Debug)]
+struct Background(Option<tokio::runtime::Runtime>);
+
+impl Background {
+    fn new(name: &'static str, workers: usize) -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers)
+            .thread_name(name)
+            .enable_all()
+            .build()?;
+        Ok(Self(Some(runtime)))
+    }
+
+    fn handle(&self) -> &tokio::runtime::Handle {
+        self.0.as_ref().unwrap().handle()
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        // The last reference may be released inside a Tokio runtime.
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// One dispatch worker shared by listeners, plus two lazy reader workers
 /// only for parallel intake. All queues of a listener share one endpoint.
 pub struct UdpReceiver {
-    dispatch: Option<tokio::runtime::Runtime>,
-    readers: std::sync::OnceLock<io::Result<tokio::runtime::Runtime>>,
+    dispatch: Background,
+    readers: std::sync::OnceLock<io::Result<Arc<Background>>>,
 }
 
 impl UdpReceiver {
     pub fn new() -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .thread_name("hy2-rx")
-            .enable_all()
-            .build()?;
         Ok(Self {
-            dispatch: Some(runtime),
+            dispatch: Background::new("hy2-rx", 1)?,
             readers: Default::default(),
         })
     }
 
     // One bounded pool for all parallel groups on this receiver. Never
     // queue a ready read behind the application's TLS/relay work.
-    fn readers(&self) -> Result<&tokio::runtime::Handle, &io::Error> {
+    fn readers(&self) -> Result<&Arc<Background>, &io::Error> {
         self.readers
-            .get_or_init(|| {
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .thread_name("hy2-read")
-                    .enable_all()
-                    .build()
-            })
+            .get_or_init(|| Background::new("hy2-read", 2).map(Arc::new))
             .as_ref()
-            .map(|r| r.handle())
     }
 
     pub(super) fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
-        self.dispatch.as_ref().unwrap().enter()
-    }
-}
-
-impl Drop for UdpReceiver {
-    fn drop(&mut self) {
-        // The last listener may be released inside the calling Tokio
-        // runtime, including on a failed bind. Never block that thread.
-        if let Some(runtime) = self.dispatch.take() {
-            runtime.shutdown_background();
-        }
-        if let Some(Ok(runtime)) = self.readers.take() {
-            runtime.shutdown_background();
-        }
+        self.dispatch.handle().enter()
     }
 }
 
@@ -143,10 +145,7 @@ impl UdpIntake {
         }
     }
 
-    fn pool<'a>(
-        &mut self,
-        receiver: Option<&'a UdpReceiver>,
-    ) -> Option<&'a tokio::runtime::Handle> {
+    fn pool<'a>(&mut self, receiver: Option<&'a UdpReceiver>) -> Option<&'a Arc<Background>> {
         if !self.requested || self.fallback.is_some() {
             return None;
         }
@@ -239,7 +238,7 @@ fn group(
     // be delivered while the endpoint lock is held for an Initial.
     let mut mode = UdpIntake::select(count, readers.map(|r| r.0), requested);
     let pool = mode.pool(readers.map(|r| r.1));
-    let _io = pool.map(|r| r.enter());
+    let _io = pool.map(|r| r.handle().enter());
     let mut sockets = Vec::with_capacity(count);
     for queue in 0..count {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
@@ -258,7 +257,7 @@ fn group(
             mode.fallback = Some("unsupported GRO segment count");
             return None;
         }
-        Some(Intake::new(&sockets, pool, &mode))
+        Some(Intake::new(&sockets, pool.handle(), &mode))
     });
     Ok((
         Arc::new(Group {
@@ -266,6 +265,7 @@ fn group(
             sockets,
             cursor: AtomicUsize::new(0),
             addr,
+            _pool: pool.cloned(),
         }),
         mode,
     ))
@@ -277,6 +277,9 @@ struct Group {
     sockets: Vec<SocketRef>,
     cursor: AtomicUsize,
     addr: SocketAddr,
+    // Keep only the reader reactor alive until after Intake cancels its
+    // jobs. Holding the dispatcher here would create an endpoint cycle.
+    _pool: Option<Arc<Background>>,
 }
 
 #[derive(Debug)]
@@ -295,7 +298,7 @@ impl UdpPoller for Writable {
 
 type Prepared = Vec<(RecvMeta, bytes::BytesMut)>;
 
-/// Only the UDP read and copy move to the main pool. Reader completion
+/// Only the UDP read and copy move to the reader pool. Completion
 /// must wake the endpoint independently of space in the batch channel.
 #[derive(Debug)]
 struct Intake {

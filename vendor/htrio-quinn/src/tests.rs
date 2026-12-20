@@ -1339,3 +1339,148 @@ async fn lost_driver_rejects_an_already_dequeued_initial() {
     ));
     assert_eq!(server.stats().accepted_handshakes, 0);
 }
+
+#[derive(Debug)]
+struct FailedWriter;
+
+impl AsyncUdpSocket for FailedWriter {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        Box::pin(ReceiveCapacityPoller)
+    }
+    fn try_send(&self, _: &udp::Transmit<'_>) -> io::Result<()> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+    fn poll_recv(
+        &self,
+        _: &mut Context<'_>,
+        _: &mut [IoSliceMut<'_>],
+        _: &mut [udp::RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Pending
+    }
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(([127, 0, 0, 1], 4433).into())
+    }
+}
+
+#[tokio::test]
+async fn terminal_send_failure_wakes_connecting() {
+    let ep = endpoint();
+    ep.rebind_abstract(Arc::new(FailedWriter)).unwrap();
+    let pending = ep
+        .connect(([127, 0, 0, 1], 4434).into(), "localhost")
+        .unwrap();
+    let result = timeout(Duration::from_secs(1), pending)
+        .await
+        .expect("failed writer left Connecting pending");
+    assert!(matches!(
+        result,
+        Err(crate::ConnectionError::TransportError(_))
+    ));
+    timeout(Duration::from_secs(1), ep.wait_idle())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn terminal_send_failure_releases_an_established_peer_without_dropping_the_handle() {
+    let endpoints = EndpointFactory::new();
+    let server = endpoints.endpoint();
+    let client = endpoints.endpoint();
+    let (a, b) = join!(
+        client
+            .connect(server.local_addr().unwrap(), "localhost")
+            .unwrap(),
+        async { server.accept().await.unwrap().await }
+    );
+    let (a, _b) = (a.unwrap(), b.unwrap());
+    let mut stream = a.open_uni().await.unwrap();
+    client.rebind_abstract(Arc::new(FailedWriter)).unwrap();
+    let _ = stream.write_all(b"message").await;
+    timeout(Duration::from_secs(1), a.closed())
+        .await
+        .expect("failed writer did not close the connection");
+    timeout(Duration::from_secs(1), client.wait_idle())
+        .await
+        .expect("stale handle retained endpoint admission");
+    assert_eq!(client.open_connections(), 0);
+    // Reuse the freed connection index before releasing the stale handle.
+    client
+        .rebind(UdpSocket::bind("127.0.0.1:0").unwrap())
+        .unwrap();
+    let (fresh, other) = join!(
+        client
+            .connect(server.local_addr().unwrap(), "localhost")
+            .unwrap(),
+        async { server.accept().await.unwrap().await }
+    );
+    let (fresh, other) = (fresh.unwrap(), other.unwrap());
+    drop((stream, a));
+    let mut tx = fresh.open_uni().await.unwrap();
+    tx.write_all(b"fresh").await.unwrap();
+    tx.finish().unwrap();
+    let mut rx = timeout(Duration::from_secs(1), other.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rx.read_to_end(5).await.unwrap(), b"fresh");
+    assert_eq!(client.open_connections(), 1);
+}
+
+#[derive(Debug)]
+struct BlockOnce {
+    inner: Arc<dyn AsyncUdpSocket>,
+    attempts: AtomicUsize,
+}
+
+impl AsyncUdpSocket for BlockOnce {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        self.inner.clone().create_io_poller()
+    }
+    fn try_send(&self, t: &udp::Transmit<'_>) -> io::Result<()> {
+        if self.attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.inner.try_send(t)
+    }
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [udp::RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        self.inner.poll_recv(cx, bufs, meta)
+    }
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+}
+
+#[tokio::test]
+async fn send_would_block_preserves_the_pending_initial() {
+    let endpoints = EndpointFactory::new();
+    let server = endpoints.endpoint();
+    let client = endpoints.endpoint();
+    let socket = Arc::new(BlockOnce {
+        inner: crate::Runtime::wrap_udp_socket(
+            &TokioRuntime,
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+        )
+        .unwrap(),
+        attempts: AtomicUsize::new(0),
+    });
+    client.rebind_abstract(socket.clone()).unwrap();
+    let (a, b) = timeout(Duration::from_secs(2), async {
+        join!(
+            client
+                .connect(server.local_addr().unwrap(), "localhost")
+                .unwrap(),
+            async { server.accept().await.unwrap().await }
+        )
+    })
+    .await
+    .unwrap();
+    assert!(a.is_ok() && b.is_ok());
+    assert!(socket.attempts.load(Ordering::Relaxed) > 1);
+    assert_eq!(server.stats().accepted_handshakes, 1);
+}

@@ -48,5 +48,7 @@ Other implementations default to the regular receive path.
 Tokio returns terminal read errors to the driver. Losing the driver wakes
 accept and idle waiters and invalidates outstanding Initials. UDP sockets
 and writable pollers live with the connection driver, allowing retained
-closed stream handles to release the port. The `quinn::setup` debug target
+closed stream handles to release the port. On a fatal transmit failure the
+connection driver wakes waiters and releases its endpoint slot once. A
+temporarily blocked transmit stays pending. The `quinn::setup` debug target
 reports endpoint lock and processing times without packet contents.

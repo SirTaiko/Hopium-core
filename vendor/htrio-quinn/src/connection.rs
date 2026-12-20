@@ -285,7 +285,25 @@ impl Future for ConnectionDriver {
             conn.terminate(e, &driver.conn.shared);
             return Poll::Ready(Ok(()));
         }
-        let mut keep_going = conn.drive_transmit(cx, &mut driver.io)?;
+        let mut keep_going = match conn.drive_transmit(cx, &mut driver.io) {
+            Ok(progress) => progress,
+            Err(error) => {
+                // A fatal send/poller error ends this driver. A retained
+                // stream must not keep accepting endpoint events forever.
+                if conn.error.is_none() {
+                    conn.terminate(
+                        ConnectionError::TransportError(proto::TransportError {
+                            code: proto::TransportErrorCode::INTERNAL_ERROR,
+                            frame: None,
+                            reason: "UDP transmit failed".into(),
+                        }),
+                        &driver.conn.shared,
+                    );
+                }
+                conn.detach();
+                return Poll::Ready(Err(error));
+            }
+        };
         // If a timer expires, there might be more to transmit. When we transmit something, we
         // might need to reset a timer. Hence, we must loop until neither happens.
         keep_going |= conn.drive_timer(cx);
@@ -988,7 +1006,7 @@ impl Drop for ConnectionRef {
 
         let conn = &mut *self.state.lock("drop");
 
-        if !conn.inner.is_closed() {
+        if conn.error.is_none() && !conn.inner.is_closed() {
             // If the driver is alive, it's just it and us, so we'd better shut it down. If it's
             // not, we can't do any harm. If there were any streams being opened, then either
             // the connection will be closed for an unrelated reason or a fresh reference will
@@ -1303,14 +1321,23 @@ impl State {
     }
 }
 
-impl Drop for State {
-    fn drop(&mut self) {
-        if !self.inner.is_drained() {
-            // Ensure the endpoint can tidy up
+impl State {
+    fn detach(&mut self) {
+        // The channel is closed by us after an early error or by the
+        // endpoint when it no longer tracks us. Never drain a handle twice:
+        // the endpoint can immediately reuse its index.
+        if !self.inner.is_drained() && !self.conn_events.is_closed() {
+            self.conn_events.close();
             let _ = self
                 .endpoint_events
                 .send((self.handle, proto::EndpointEvent::drained()));
         }
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.detach();
     }
 }
 

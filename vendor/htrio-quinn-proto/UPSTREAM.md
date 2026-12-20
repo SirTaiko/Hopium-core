@@ -58,5 +58,9 @@ connection credit. A writer woken by STOP_SENDING can now observe the peer's
 error immediately. Two paired endpoint tests cover an exhausted local send
 window and exhausted MAX_DATA on the same connection.
 
+Check read ordering before removing the receive half from the stream map.
+An invalid ordered read following an unordered one still returns
+IllegalOrderedRead and preserves the remaining data and final offset.
+
 Run the protocol tests from this directory with
 `cargo test --locked --lib --no-default-features --features rustls-ring`.

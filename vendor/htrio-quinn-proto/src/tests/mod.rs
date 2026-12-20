@@ -4617,6 +4617,36 @@ fn blocked_sender_ack(paced: bool, padded: bool) {
 }
 
 #[test]
+fn rejected_read_mode_preserves_unread_bytes_and_final_offset() {
+    let mut pair = Pair::default();
+    let (client, server) = pair.connect();
+    let id = pair.client_streams(client).open(Dir::Uni).unwrap();
+    let mut send = pair.client_send(client, id);
+    send.write(b"abcdef").unwrap();
+    send.finish().unwrap();
+    pair.drive();
+    assert_eq!(pair.server_streams(server).accept(Dir::Uni), Some(id));
+
+    let mut recv = pair.server_recv(server, id);
+    let mut first = recv.read(false).unwrap();
+    assert_eq!(first.next(2).unwrap().unwrap().bytes, &b"ab"[..]);
+    let _ = first.finalize();
+    assert!(matches!(
+        recv.read(true),
+        Err(ReadableError::IllegalOrderedRead)
+    ));
+
+    // The failed operation consumes neither the pending payload nor FIN.
+    let mut rest = recv.read(false).unwrap();
+    let chunk = rest.next(usize::MAX).unwrap().unwrap();
+    assert_eq!(chunk.offset, 2);
+    assert_eq!(chunk.bytes, &b"cdef"[..]);
+    assert!(rest.next(usize::MAX).unwrap().is_none());
+    let _ = rest.finalize();
+    assert!(matches!(recv.read(false), Err(ReadableError::ClosedStream)));
+}
+
+#[test]
 fn return_one_stream_id_when_peer_exhausts_advertised_limit() {
     let mut server_config = server_config();
     let mut transport = TransportConfig::default();

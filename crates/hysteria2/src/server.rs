@@ -460,7 +460,8 @@ async fn serve_peer(
 ) -> io::Result<()> {
     // The H3 connection owns control streams. Keep it alive while the raw proxy streams
     // are active and let only one consumer accept bidirectional streams at any instant.
-    let _h3 = deadline(
+    let auth_expires = tokio::time::Instant::now() + crate::DEADLINE;
+    let (_h3, mut auth) = deadline(
         "server.auth",
         stage("server.auth", authorize(&conn, &config, &rate)),
     )
@@ -481,7 +482,26 @@ async fn serve_peer(
     tasks.spawn(tracker.track_future({
         let sender = sender.clone();
         async move {
-            router.run(Some(sender)).await;
+            // Dropping an unread auth stream sends STOP_SENDING(0). A
+            // peer still writing its final HTTP/3 frame would see a reset
+            // even after a valid response. Wait for FIN alongside UDP,
+            // never delaying TCP, allocating another task or extending
+            // the auth deadline. An actual request body is not needed.
+            let datagrams = router.run(Some(sender));
+            tokio::pin!(datagrams);
+            tokio::select! {
+                biased;
+                result=tokio::time::timeout_at(auth_expires,auth.recv_data())=>{
+                    match result {
+                        Err(_) => diagnostics::expired("server.auth_fin"),
+                        Ok(Err(_)) => tracing::debug!("closed auth receive stream"),
+                        Ok(Ok(_)) => {}
+                    }
+                }
+                _=&mut datagrams=>return Ok(()),
+            }
+            drop(auth);
+            datagrams.await;
             Ok(())
         }
     }));
@@ -525,11 +545,14 @@ async fn serve_peer(
     }
 }
 
+type AuthConnection = h3::server::Connection<h3_quinn::Connection, Bytes>;
+type AuthRequest = h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
+
 async fn authorize(
     conn: &Connection,
     config: &ServerConfig,
     rate: &crate::congestion::Rate,
-) -> io::Result<h3::server::Connection<h3_quinn::Connection, Bytes>> {
+) -> io::Result<(AuthConnection, AuthRequest)> {
     let mut h3 = h3::server::builder()
         .max_field_section_size(16_384)
         .build(h3_quinn::Connection::new(conn.clone()))
@@ -598,7 +621,7 @@ async fn authorize(
             "Hysteria2 authentication rejected",
         ));
     }
-    Ok(h3)
+    Ok((h3, stream))
 }
 
 async fn tcp_request(

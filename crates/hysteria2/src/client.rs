@@ -37,6 +37,15 @@ pub struct ClientConfig {
     upload_group: Option<crate::UploadGroup>,
 }
 
+fn auth_builder() -> h3::client::Builder {
+    let mut builder = h3::client::builder();
+    // HY2 sends one bodyless HTTP/3 request. A peer can respond and
+    // stop reading immediately after HEADERS. Do not write an optional
+    // reserved frame in finish() after that point. TLS is unchanged.
+    builder.max_field_section_size(16_384).send_grease(false);
+    builder
+}
+
 impl ClientConfig {
     pub fn new(
         server: String,
@@ -286,8 +295,7 @@ impl ClientConfig {
                 io::Error::other(error)
             })?;
         let (mut driver, sender, udp, rate) = stage("client.auth", async {
-            let (driver, mut sender) = h3::client::builder()
-                .max_field_section_size(16_384)
+            let (driver, mut sender) = auth_builder()
                 .build::<_, _, Bytes>(h3_quinn::Connection::new(conn.clone()))
                 .await
                 .map_err(io::Error::other)?;
@@ -606,4 +614,117 @@ impl TcpReservation {
             io::Error::new(io::ErrorKind::TimedOut, "Hysteria2 handshake deadline")
         })?
     }
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn auth_response_does_not_stop_a_late_request_fin() -> io::Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let cfg = crate::ServerConfig::new(
+            &cert.cert.pem(),
+            &cert.signing_key.serialize_pem(),
+            vec!["fixture".into()],
+        )?;
+        let server = crate::Server::bind(addr, cfg)?;
+        let remote = server.local_addr()?;
+        let client = ClientConfig::new(
+            "127.0.0.1".into(),
+            remote.port(),
+            "localhost".into(),
+            "fixture".into(),
+            Some(cert.cert.pem()),
+        )?;
+        let ep = Endpoint::client(addr)?;
+        let conn = ep
+            .connect_with(client.config, remote, "localhost")
+            .map_err(io::Error::other)?
+            .await
+            .map_err(io::Error::other)?;
+        let (_h3, mut sender) = h3::client::builder()
+            .send_grease(true)
+            .build::<_, _, Bytes>(h3_quinn::Connection::new(conn.clone()))
+            .await
+            .map_err(io::Error::other)?;
+        let auth = http::Request::post("https://hysteria/auth")
+            .header("hysteria-auth", client.password)
+            .header("hysteria-cc-rx", 0)
+            .body(())
+            .unwrap();
+        let mut request = sender.send_request(auth).await.map_err(io::Error::other)?;
+        // Force the server to send the response before the request's
+        // final optional H3 frame. This ordering also occurs on loopback.
+        let response = request.recv_response().await.map_err(io::Error::other)?;
+        assert_eq!(response.status().as_u16(), 233);
+        let (mut send, _recv) = conn.open_bi().await.map_err(io::Error::other)?;
+        let destination = b"127.0.0.1:8001";
+        let mut header = Vec::new();
+        wire::put_number(0x401, &mut header);
+        wire::put_number(destination.len(), &mut header);
+        header.extend_from_slice(destination);
+        header.push(0);
+        send.write_all(&header).await.map_err(io::Error::other)?;
+        let crate::Request::Tcp(tcp) = server.accept().await? else {
+            panic!("expected a TCP request")
+        };
+        assert_eq!(tcp.destination(), "127.0.0.1:8001");
+        request.finish().await.map_err(io::Error::other)?;
+        tcp.reject().await?;
+        server.shutdown().await;
+        Ok::<_, io::Error>(())
+    })
+    .await?
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn bodyless_auth_does_not_write_optional_data_after_headers() -> io::Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.cert.der().clone()).unwrap();
+        let cfg = quinn::ServerConfig::with_single_cert(
+            vec![cert.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+        )
+        .unwrap();
+        let server = Endpoint::server(cfg, addr)?;
+        let mut client = Endpoint::client(addr)?;
+        client.set_default_client_config(
+            quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap(),
+        );
+        let (local, remote) = tokio::join!(
+            client.connect(server.local_addr()?, "localhost").unwrap(),
+            async { server.accept().await.unwrap().await }
+        );
+        let (_h3, mut sender) = auth_builder()
+            .build::<_, _, Bytes>(h3_quinn::Connection::new(local.unwrap()))
+            .await
+            .map_err(io::Error::other)?;
+        let mut req = sender
+            .send_request(
+                http::Request::post("https://hysteria/auth")
+                    .body(())
+                    .unwrap(),
+            )
+            .await
+            .map_err(io::Error::other)?;
+        // A legacy peer releases its request reader immediately after HEADERS.
+        let remote = remote.unwrap();
+        let (_send, mut recv) = remote.accept_bi().await.map_err(io::Error::other)?;
+        assert!(
+            recv.read_chunk(1024, true)
+                .await
+                .map_err(io::Error::other)?
+                .is_some()
+        );
+        recv.stop(0u32.into()).unwrap();
+        let stopped = std::future::poll_fn(|cx| req.poll_stopped(cx)).await;
+        assert!(stopped.is_err());
+        req.finish().await.map_err(io::Error::other)?;
+        Ok::<_, io::Error>(())
+    })
+    .await?
 }

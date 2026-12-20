@@ -648,6 +648,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn partially_open_group_falls_back_to_one_usable_socket() -> io::Result<()> {
+        #[derive(Debug, Default)]
+        struct FailSecond(AtomicUsize);
+
+        impl Runtime for FailSecond {
+            fn new_timer(&self, at: std::time::Instant) -> Pin<Box<dyn quinn::AsyncTimer>> {
+                quinn::TokioRuntime.new_timer(at)
+            }
+
+            fn spawn(&self, task: Pin<Box<dyn std::future::Future<Output = ()> + Send>>) {
+                quinn::TokioRuntime.spawn(task);
+            }
+
+            fn wrap_udp_socket(&self, socket: UdpSocket) -> io::Result<SocketRef> {
+                if self.0.fetch_add(1, Ordering::Relaxed) == 1 {
+                    return Err(io::ErrorKind::OutOfMemory.into());
+                }
+                quinn::TokioRuntime.wrap_udp_socket(socket)
+            }
+        }
+
+        for (count, parallel) in [(6, false), (4, true)] {
+            let runtime = FailSecond::default();
+            let receiver = UdpReceiver::new()?;
+            let local = UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
+            let (socket, mode) = bind(
+                local,
+                count,
+                Buffers::default(),
+                &runtime,
+                Some((6, &receiver)),
+                parallel,
+            )?;
+            assert_eq!(runtime.0.load(Ordering::Relaxed), 3);
+            assert_eq!(
+                (mode.sockets(), mode.dedicated(), mode.readers()),
+                (1, true, 0)
+            );
+            assert_eq!(
+                mode.fallback(),
+                parallel.then_some("SO_REUSEPORT group unavailable")
+            );
+            let peer = UdpSocket::bind("127.0.0.1:0")?;
+            peer.send_to(b"ok", local)?;
+            let mut data = [0; 8];
+            let mut meta = [RecvMeta::default()];
+            timeout(
+                Duration::from_secs(2),
+                poll_fn(|cx| socket.poll_recv(cx, &mut [IoSliceMut::new(&mut data)], &mut meta)),
+            )
+            .await??;
+            assert_eq!(&data[..meta[0].len], b"ok");
+            drop(socket);
+            drop(UdpSocket::bind(local)?);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn port_zero_shares_one_address_and_releases_the_whole_group() {
         let runtime = quinn::default_runtime().unwrap();
         for loopback in ["127.0.0.1:0", "[::1]:0"] {

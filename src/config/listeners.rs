@@ -47,7 +47,7 @@ pub(crate) struct Inbound {
     #[cfg(feature = "hysteria2-inbound")]
     pub quic_peer_limit: Option<u16>,
     #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
-    pub parallel_intake: bool,
+    pub(super) parallel_intake: Option<bool>,
     #[cfg(feature = "hysteria2-inbound")]
     hysteria: Option<Arc<HysteriaBinding>>,
 }
@@ -226,21 +226,28 @@ impl Inbound {
             #[cfg(feature = "hysteria2-inbound")]
             quic_peer_limit,
             #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
-            parallel_intake: false,
+            parallel_intake: None,
             #[cfg(feature = "hysteria2-inbound")]
             hysteria,
         })
     }
 
     pub(crate) fn same_binding(&self, next: &Self) -> bool {
+        if self == next {
+            return true;
+        }
         #[cfg(feature = "hysteria2-inbound")]
-        if self.kind == InboundKind::Hysteria2 && self.quic_peer_limit != next.quic_peer_limit {
-            // Admission is hot. Compare every socket, credential and transport setting.
+        if self.kind == InboundKind::Hysteria2 {
+            // Admission is hot. An explicit opt-out is equivalent to today's default.
             let mut updated = self.clone();
             updated.quic_peer_limit = next.quic_peer_limit;
+            #[cfg(target_os = "linux")]
+            if self.parallel_requested() == next.parallel_requested() {
+                updated.parallel_intake = next.parallel_intake;
+            }
             return updated == *next;
         }
-        self == next
+        false
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -254,7 +261,18 @@ impl Inbound {
         workers: usize,
     ) -> Option<(usize, bool)> {
         let options = &self.hysteria.as_ref()?.options;
-        Some(profile.hysteria_socket_plan(workers, options.udp_sockets, options.udp_receive_thread))
+        Some(profile.hysteria_socket_plan(
+            workers,
+            options.udp_sockets,
+            options.udp_receive_thread,
+            self.parallel_requested(),
+        ))
+    }
+
+    #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
+    pub(crate) fn parallel_requested(&self) -> bool {
+        // Independent readers remain opt-in for every measured worker count.
+        self.parallel_intake.unwrap_or(false)
     }
 
     #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]

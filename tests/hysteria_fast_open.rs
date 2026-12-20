@@ -1810,3 +1810,81 @@ async fn failed_second_bind_releases_the_first_parallel_group() -> io::Result<()
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn server_udp_defaults_and_overrides_survive_admission_reload_and_restart() -> io::Result<()> {
+    use hopium_core::Apply;
+    let (cert, key, password) = credentials();
+    for (workers, sockets, dedicated, readers) in [
+        (1, 1, false, 0),
+        (2, 6, true, 0),
+        (3, 3, false, 0),
+        (4, 4, true, 0),
+        (6, 4, true, 0),
+        (8, 4, true, 0),
+    ] {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers)
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let config = |limit, force| {
+                let mut a = listener(&cert, &key, &password);
+                a.options.quic_peer_limit = Some(limit);
+                let mut b = a.clone();
+                b.options.udp_sockets = Some(1);
+                b.options.udp_receive_thread = Some(false);
+                let cfg = Config::builder()
+                    .optimisation(Optimisation::Server)
+                    .inbound("automatic", Inbound::Hysteria2(a))
+                    .inbound("manual", Inbound::Hysteria2(b))
+                    .build()
+                    .unwrap()
+                    .with_hysteria2_parallel_intake("manual", true)
+                    .unwrap();
+                if force {
+                    cfg.with_hysteria2_parallel_intake("automatic", true)
+                        .unwrap()
+                } else {
+                    cfg
+                }
+            };
+            let engine = Engine::start(config(8, false)).await?;
+            let auto = engine.hysteria2_intake("automatic").unwrap();
+            let manual = engine.hysteria2_intake("manual").unwrap();
+            assert_eq!(
+                (auto.sockets(), auto.dedicated(), auto.readers()),
+                (sockets, dedicated, readers)
+            );
+            assert!(!auto.requested());
+            assert_eq!(auto.fallback(), None);
+            assert_eq!(
+                (manual.sockets(), manual.dedicated(), manual.readers()),
+                (1, false, 0)
+            );
+            assert!(manual.requested() && manual.fallback().unwrap().contains("sockets"));
+            assert_eq!(engine.apply(config(9, false)).await?, Apply::Applied(2));
+            let disabled = config(9, false)
+                .with_hysteria2_parallel_intake("automatic", false)
+                .unwrap();
+            assert_eq!(engine.apply(disabled).await?, Apply::Applied(3));
+            assert_eq!(engine.apply(config(9, true)).await?, Apply::RestartRequired);
+            assert_eq!(engine.status().revision, 3);
+            let addrs = engine.listeners().to_vec();
+            engine.shutdown().await;
+            for (_, addr) in addrs {
+                drop(std::net::UdpSocket::bind(addr)?);
+            }
+            let next = Engine::start(config(9, true)).await?;
+            let state = next.hysteria2_intake("automatic").unwrap();
+            assert!(state.requested());
+            assert_eq!(state.sockets(), workers.min(4));
+            assert_eq!(state.readers(), if workers >= 4 { 4 } else { 0 });
+            assert_eq!(state.fallback().is_some(), workers < 4);
+            next.shutdown().await;
+            Ok::<_, io::Error>(())
+        })?;
+    }
+    Ok(())
+}

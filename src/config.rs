@@ -119,12 +119,19 @@ impl Optimisation {
         workers: usize,
         sockets: Option<usize>,
         separate: Option<bool>,
+        parallel: bool,
     ) -> (usize, bool) {
         let server = self == Self::Server;
-        let count = sockets.unwrap_or(if server { workers.clamp(1, 4) } else { 1 });
-        // On the four-worker server, the endpoint can wait behind a large
-        // batch of busy connections. Smaller runtimes retain their layout.
-        let dedicated = separate.unwrap_or(server && workers >= 4 && count >= 4);
+        // With two workers, six queues and a separate dispatcher reduce
+        // receive drops and keep both directions moving under load.
+        // Keep the old socket layout for opt-in parallel reads (at most four).
+        let count = sockets.unwrap_or(match (self, workers, parallel) {
+            (Self::Client, _, _) => 1,
+            (Self::Server, 2, false) => 6,
+            _ => workers.clamp(1, 4),
+        });
+        let dedicated = separate
+            .unwrap_or(server && ((workers == 2 && count == 6) || (workers >= 4 && count >= 4)));
         (count, dedicated)
     }
 
@@ -165,7 +172,7 @@ impl Config {
 
     /// Opt a validated Hysteria2 listener into parallel UDP reads on Linux.
     /// The tag is the effective inbound tag (its decimal index if omitted).
-    /// This does not change the socket count, receiver thread or peer limit.
+    /// With no explicit socket count, opting in caps the Linux server default at four sockets.
     /// Changing this setting requires a restart. See [`crate::options::Hysteria2ListenerOptions`].
     pub fn with_hysteria2_parallel_intake(
         self,
@@ -188,7 +195,7 @@ impl Config {
                 .iter_mut()
                 .find(|i| i.tag == tag && i.kind == InboundKind::Hysteria2)
                 .ok_or_else(|| error("$/inbounds", "unknown Hysteria2 listener"))?;
-            inbound.parallel_intake = enabled;
+            inbound.parallel_intake = Some(enabled);
             Ok(cfg)
         }
     }
@@ -599,12 +606,31 @@ impl Config {
 mod tests {
     #[cfg(all(feature = "hysteria2-inbound", target_os = "linux"))]
     #[test]
-    fn dedicated_receive_is_automatic_only_on_a_multiqueue_server() {
+    fn linux_udp_defaults_follow_the_runtime_and_explicit_socket_count() {
         use super::Optimisation::{Client, Server};
         for (profile, workers, sockets, requested, expected) in [
             (Client, 8, None, None, (1, false)),
             (Client, 8, Some(4), None, (4, false)),
             (Server, 1, None, None, (1, false)),
+            (Client, 2, None, None, (1, false)),
+            (Client, 6, Some(6), None, (6, false)),
+            (Server, 2, None, None, (6, true)),
+            (Server, 2, Some(1), None, (1, false)),
+            (Server, 2, Some(2), None, (2, false)),
+            (Server, 2, Some(4), None, (4, false)),
+            (Server, 2, Some(8), None, (8, false)),
+            (Server, 2, Some(6), None, (6, true)),
+            (Server, 2, None, Some(false), (6, false)),
+            (Server, 2, Some(2), Some(true), (2, true)),
+            (Server, 3, None, None, (3, false)),
+            (Server, 5, None, None, (4, true)),
+            (Server, 6, None, None, (4, true)),
+            (Server, 6, Some(6), None, (6, true)),
+            (Server, 6, Some(2), None, (2, false)),
+            (Server, 6, Some(4), None, (4, true)),
+            (Server, 6, None, Some(false), (4, false)),
+            (Server, 8, None, None, (4, true)),
+            (Server, 64, None, None, (4, true)),
             (Server, 3, Some(4), None, (4, false)),
             (Server, 4, Some(2), None, (2, false)),
             (Server, 4, None, None, (4, true)),
@@ -613,7 +639,18 @@ mod tests {
             (Client, 1, None, Some(true), (1, true)),
         ] {
             assert_eq!(
-                profile.hysteria_socket_plan(workers, sockets, requested),
+                profile.hysteria_socket_plan(workers, sockets, requested, false),
+                expected
+            );
+        }
+        for (workers, sockets, expected) in [
+            (2, None, (2, false)),
+            (6, None, (4, true)),
+            (6, Some(6), (6, true)),
+            (8, Some(1), (1, false)),
+        ] {
+            assert_eq!(
+                Server.hysteria_socket_plan(workers, sockets, None, true),
                 expected
             );
         }

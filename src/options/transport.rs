@@ -162,9 +162,12 @@ pub struct Hysteria2ListenerOptions {
     /// Admission limit for new connections. Can be changed on a running listener.
     pub quic_peer_limit: Option<u16>,
     /// Number of Linux UDP sockets sharing the listener, from 1 through 16.
+    /// On Linux the server profile normally uses one socket per Tokio worker
+    /// up to four. With two workers and no request for parallel reads it uses six.
     pub udp_sockets: Option<usize>,
-    /// Separate UDP dispatch from connection work. To opt in to parallel
-    /// reads as well, use [`crate::Config::with_hysteria2_parallel_intake`].
+    /// Separate UDP dispatch from connection work. Automatic on Linux servers
+    /// with two workers and six sockets or at least four of each.
+    /// To opt in to parallel reads, use [`crate::Config::with_hysteria2_parallel_intake`].
     pub udp_receive_thread: Option<bool>,
     pub udp_send_buffer_size: Option<usize>,
 }

@@ -1414,7 +1414,7 @@ impl Engine {
                                 .ok_or_else(|| invalid("missing Hysteria2 binding"))?;
                             let server = server
                                 .with_udp_sockets(count)?
-                                .with_parallel_intake(entry.parallel_intake);
+                                .with_parallel_intake(entry.parallel_requested());
                             match &udp_receiver {
                                 Some(rx) if dedicated => server.with_udp_receiver(rx.clone()),
                                 _ => server,

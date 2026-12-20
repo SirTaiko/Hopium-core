@@ -19,6 +19,8 @@ shaped-rustls = { path = "../Hopium-core/vendor/shaped-rustls" }
 
 Проект закрепляет версию Rust в [rust-toolchain.toml](../rust-toolchain.toml). Для нативных зависимостей нужны C/C++ и CMake.
 
+Для Hopium-CLI с тремя локальными подменами в корневом манифесте достаточно выполнить `cargo build --release --locked` из каталога CLI. Проверить обе связи с протоколом можно командой `python3 tests/check_quinn_proto.py`.
+
 Если в соседнем Hopium-CLI зафиксирован `htrio-quinn-proto` 0.11.26 из реестра, собирайте CLI из каталога Hopium-core следующей командой. Она подключает исправления отправки ACK и возврата номеров потоков, сохраняя файл блокировки CLI. Обычная сборка из каталога такого CLI возьмёт протокол из реестра.
 
 ```sh

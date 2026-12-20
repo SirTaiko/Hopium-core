@@ -1481,3 +1481,105 @@ async fn send_would_block_preserves_the_pending_initial() {
     assert!(socket.attempts.load(Ordering::Relaxed) > 1);
     assert_eq!(server.stats().accepted_handshakes, 1);
 }
+
+#[tokio::test]
+async fn receive_batch_time_excludes_time_before_the_read() {
+    // A single driver poll drains two batches. Only the second read
+    // advances the test clock. Its fresh Initial must still be usable.
+    #[derive(Debug)]
+    struct Batch {
+        epoch: Instant,
+        reads: AtomicUsize,
+        data: std::sync::Mutex<Option<Vec<u8>>>,
+    }
+    impl crate::Runtime for Batch {
+        fn now(&self) -> Instant {
+            if self.data.lock().unwrap().is_some() {
+                self.epoch
+            } else {
+                self.epoch + Duration::from_secs(1)
+            }
+        }
+        fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {
+            tokio::spawn(future);
+        }
+        fn new_timer(&self, t: Instant) -> Pin<Box<dyn crate::AsyncTimer>> {
+            crate::Runtime::new_timer(&TokioRuntime, t)
+        }
+        fn wrap_udp_socket(&self, _: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+            unreachable!()
+        }
+    }
+    impl AsyncUdpSocket for Batch {
+        fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+            Box::pin(ReceiveCapacityPoller)
+        }
+        fn try_send(&self, _: &udp::Transmit<'_>) -> io::Result<()> {
+            Ok(())
+        }
+        fn poll_recv(
+            &self,
+            _: &mut Context<'_>,
+            bufs: &mut [IoSliceMut<'_>],
+            metas: &mut [udp::RecvMeta],
+        ) -> Poll<io::Result<usize>> {
+            if self.reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                // A zero-length UDP datagram is a successful socket read.
+                metas[0] = udp::RecvMeta::default();
+                return Poll::Ready(Ok(1));
+            }
+            let Some(data) = self.data.lock().unwrap().take() else {
+                return Poll::Pending;
+            };
+            bufs[0][..data.len()].copy_from_slice(&data);
+            metas[0] = udp::RecvMeta {
+                addr: ([127, 0, 0, 1], 4434).into(),
+                len: data.len(),
+                stride: data.len(),
+                ..Default::default()
+            };
+            Poll::Ready(Ok(1))
+        }
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            Ok(([127, 0, 0, 1], 4433).into())
+        }
+    }
+
+    let factory = EndpointFactory::new();
+    let mut roots = RootCertStore::empty();
+    roots.add(factory.cert.cert.der().clone()).unwrap();
+    let client = ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+    let mut peer = proto::Endpoint::new(Default::default(), None, true, None);
+    let epoch = Instant::now();
+    let (_, mut conn) = peer
+        .connect(epoch, client, ([127, 0, 0, 1], 4433).into(), "localhost")
+        .unwrap();
+    let mut data = Vec::new();
+    let packet = conn.poll_transmit(epoch, 1, &mut data).unwrap();
+    assert_eq!(packet.size, data.len());
+    let socket = Arc::new(Batch {
+        epoch,
+        reads: AtomicUsize::new(0),
+        data: std::sync::Mutex::new(Some(data)),
+    });
+    let key = PrivateKeyDer::Pkcs8(factory.cert.signing_key.serialize_der().into());
+    let mut server =
+        crate::ServerConfig::with_single_cert(vec![factory.cert.cert.der().clone()], key).unwrap();
+    let mut transport = TransportConfig::default();
+    transport.max_idle_timeout(Some(Duration::from_millis(100).try_into().unwrap()));
+    server.transport_config(Arc::new(transport));
+    let endpoint = Endpoint::new_with_abstract_socket(
+        Default::default(),
+        Some(server),
+        socket.clone(),
+        socket,
+    )
+    .unwrap();
+    let initial = timeout(Duration::from_secs(2), endpoint.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let _connecting = initial
+        .accept()
+        .expect("a newly received batch must be fresh");
+}

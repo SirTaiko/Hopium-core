@@ -39,6 +39,12 @@ per UDP payload still apply. The 20-datagram scheduling threshold is checked
 after a complete transmit, so a single batch can exceed it. Other targets
 keep the upstream cap. The protocol layer uses the [local patch to htrio-quinn-proto](../htrio-quinn-proto/UPSTREAM.md).
 
+The endpoint samples the runtime clock immediately after each successful
+socket read. All datagrams and GRO segments in that read share a timestamp.
+A later read within the same driver poll can contain ACKs for packets sent
+concurrently by another worker. Reusing the earlier timestamp can yield a
+zero or artificially small RTT. The receive work limiter keeps its own clock.
+
 The Linux `AsyncUdpSocket::poll_prepared` hook accepts bounded batches
 from Hopium's opt-in reader group. Each message keeps its source, destination,
 ECN and GRO stride. The endpoint still routes every segment by connection ID.

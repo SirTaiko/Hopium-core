@@ -379,9 +379,8 @@ impl Future for EndpointDriver {
             endpoint.driver = Some(cx.waker().clone());
         }
 
-        let now = endpoint.runtime.now();
         let mut keep_going = false;
-        keep_going |= endpoint.drive_recv(cx, now)?;
+        keep_going |= endpoint.drive_recv(cx)?;
         keep_going |= endpoint.handle_events(cx, &self.0.shared);
 
         if !endpoint.recv_state.incoming.is_empty() {
@@ -525,21 +524,21 @@ pub(crate) struct Shared {
 }
 
 impl State {
-    fn drive_recv(&mut self, cx: &mut Context, now: Instant) -> Result<bool, io::Error> {
+    fn drive_recv(&mut self, cx: &mut Context) -> Result<bool, io::Error> {
         let get_time = || self.runtime.now();
         self.recv_state.recv_limiter.start_cycle(get_time);
         if let Some(socket) = &self.prev_socket {
             // We don't care about the `PollProgress` from old sockets.
             let poll_res =
                 self.recv_state
-                    .poll_socket(cx, &mut self.inner, &**socket, &*self.runtime, now);
+                    .poll_socket(cx, &mut self.inner, &**socket, &*self.runtime);
             if poll_res.is_err() {
                 self.prev_socket = None;
             }
         };
         let poll_res =
             self.recv_state
-                .poll_socket(cx, &mut self.inner, &*self.socket, &*self.runtime, now);
+                .poll_socket(cx, &mut self.inner, &*self.socket, &*self.runtime);
         self.recv_state.recv_limiter.finish_cycle(get_time);
         let poll_res = poll_res?;
         if poll_res.received_connection_packet {
@@ -807,7 +806,6 @@ impl RecvState {
         endpoint: &mut proto::Endpoint,
         socket: &dyn AsyncUdpSocket,
         runtime: &dyn Runtime,
-        now: Instant,
     ) -> Result<PollProgress, io::Error> {
         let mut received_connection_packet = false;
         let mut metas = [RecvMeta::default(); BATCH_SIZE];
@@ -846,6 +844,10 @@ impl RecvState {
             let result = socket.poll_recv(cx, &mut iovs, &mut metas);
             match result {
                 Poll::Ready(Ok(msgs)) => {
+                    // A drive can drain several batches while a connection
+                    // sends more packets on another worker. A later ACK may
+                    // refer to a send after the start of this drive.
+                    let now = runtime.now();
                     self.recv_limiter.record_work(msgs);
                     for (meta, buf) in metas.iter().zip(iovs.iter()).take(msgs) {
                         #[cfg(target_os = "linux")]

@@ -23,7 +23,11 @@ htrio-quinn-proto = { path = "../Hopium-core/vendor/htrio-quinn-proto" }
 shaped-rustls = { path = "../Hopium-core/vendor/shaped-rustls" }
 ```
 
-For the sibling CLI with a lockfile that still selects the registry version of
+A matching Hopium-CLI checkout with all three patches builds directly with
+`cargo build --release --locked` from its own root. Run
+`python3 tests/check_quinn_proto.py` there to check both dependency edges.
+
+For an older sibling CLI with a lockfile that still selects the registry version of
 `htrio-quinn-proto` 0.11.26, run this command **from Hopium-core**. It applies the
 ACK and stream credit fixes without rewriting the CLI lockfile. Building that CLI directly without the
 override still selects the registry implementation.

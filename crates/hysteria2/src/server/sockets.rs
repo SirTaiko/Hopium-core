@@ -106,7 +106,82 @@ fn wrap(
         || sock.send_buffer_size(),
         |n| sock.set_send_buffer_size(n),
     );
-    runtime.wrap_udp_socket(s)
+    Ok(server_socket(runtime.wrap_udp_socket(s)?))
+}
+
+type ReadDelay = std::sync::Mutex<Option<Pin<Box<tokio::time::Sleep>>>>;
+
+/// The same Linux listener receives datagrams from unrelated peers.
+/// Apply the retry policy per descriptor, before ordinary and parallel
+/// intake diverge. Client sockets keep their original error handling.
+#[derive(Debug)]
+struct ServerSocket {
+    io: SocketRef,
+    // Allocate a timer and take a lock only after a burst of soft errors.
+    backoff: std::sync::OnceLock<ReadDelay>,
+}
+
+fn server_socket(io: SocketRef) -> SocketRef {
+    Arc::new(ServerSocket {
+        io,
+        backoff: Default::default(),
+    })
+}
+
+impl AsyncUdpSocket for ServerSocket {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        self.io.clone().create_io_poller()
+    }
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.io.local_addr()
+    }
+    fn max_transmit_segments(&self) -> usize {
+        self.io.max_transmit_segments()
+    }
+    fn max_receive_segments(&self) -> usize {
+        self.io.max_receive_segments()
+    }
+    fn may_fragment(&self) -> bool {
+        self.io.may_fragment()
+    }
+    fn try_send(&self, t: &Transmit<'_>) -> io::Result<()> {
+        self.io.try_send(t)
+    }
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        use io::ErrorKind::{ConnectionRefused, ConnectionReset, Interrupted, WouldBlock};
+        if let Some(wait) = self.backoff.get() {
+            let mut slot = wait.lock().unwrap();
+            if let Some(timer) = slot.as_mut() {
+                std::task::ready!(timer.as_mut().poll(cx));
+                *slot = None;
+            }
+        }
+        // A refusal can describe an earlier datagram. Retry once for a
+        // queued packet, then park only this descriptor on repeated errors.
+        for _ in 0..2 {
+            match self.io.poll_recv(cx, bufs, meta) {
+                Poll::Ready(Err(e))
+                    if matches!(
+                        e.kind(),
+                        ConnectionRefused | ConnectionReset | Interrupted | WouldBlock
+                    ) => {}
+                result => return result,
+            }
+        }
+        let wait = self.backoff.get_or_init(Default::default);
+        let mut timer = Box::pin(tokio::time::sleep(std::time::Duration::from_millis(2)));
+        if timer.as_mut().poll(cx).is_pending() {
+            *wait.lock().unwrap() = Some(timer);
+        } else {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    }
 }
 
 /// A live, socket-independent view of one Linux listener.
@@ -407,17 +482,6 @@ async fn read_batches(
                 continue;
             }
             Ok(n) => n,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::Interrupted
-                        | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                tokio::task::yield_now().await;
-                continue;
-            }
             Err(err) => return Err(err),
         };
         let sampled = (measure && sequence.is_multiple_of(32)).then(std::time::Instant::now);

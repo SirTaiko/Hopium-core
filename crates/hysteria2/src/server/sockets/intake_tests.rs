@@ -78,7 +78,7 @@ impl Pair {
         })
         .into_iter()
         .unzip::<_, _, Vec<_>, Vec<_>>();
-        let sockets: Vec<SocketRef> = readers.iter().map(|s| s.clone() as SocketRef).collect();
+        let sockets: Vec<SocketRef> = readers.iter().map(|s| server_socket(s.clone())).collect();
         let pool = tokio::runtime::Handle::current();
         let mode = UdpIntake::select(sockets.len(), Some(4), true);
         Self {
@@ -535,4 +535,122 @@ async fn dropping_dispatcher_does_not_report_spurious_reader_loss() -> io::Resul
     assert_eq!(mode.readers(), 0);
     drop(UdpSocket::bind(addr)?);
     Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_read_survives_peer_refusal_and_still_reports_fatal_errors() {
+    let mut pair = Pair::new();
+    drop(pair.group.intake.take());
+    pair.mode.tasks.close();
+    pair.mode.tasks.wait().await;
+    pair.send(0, Action::Error(io::ErrorKind::ConnectionRefused));
+    pair.send(0, Action::Data(37));
+    let mut data = [0; 8];
+    let mut meta = [RecvMeta::default()];
+    let read = poll_fn(|cx| {
+        pair.group
+            .poll_recv(cx, &mut [IoSliceMut::new(&mut data)], &mut meta)
+    });
+    assert_eq!(
+        timeout(Duration::from_secs(1), read)
+            .await
+            .unwrap()
+            .unwrap(),
+        1
+    );
+    assert_eq!((data[0], meta[0].len, meta[0].stride), (37, 7, 3));
+    pair.send(1, Action::Error(io::ErrorKind::PermissionDenied));
+    let read = poll_fn(|cx| {
+        pair.group
+            .poll_recv(cx, &mut [IoSliceMut::new(&mut data)], &mut meta)
+    });
+    assert_eq!(
+        timeout(Duration::from_secs(1), read)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+#[tokio::test]
+async fn parallel_read_survives_peer_refusal_with_a_full_queue() {
+    let pair = Pair::new();
+    for i in 0..5 {
+        pair.send(0, Action::Data(i));
+    }
+    pair.consumed(0, 5).await;
+    pair.send(1, Action::Error(io::ErrorKind::ConnectionRefused));
+    pair.send(1, Action::Data(37));
+    pair.consumed(1, 2).await;
+    let mut got = Vec::new();
+    for _ in 0..6 {
+        got.push(pair.next().await.unwrap()[0].1[0]);
+    }
+    got.sort_unstable();
+    assert_eq!(got, [0, 1, 2, 3, 4, 37]);
+    assert_eq!(pair.mode.failure(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn refusal_storm_parks_only_the_affected_descriptor() {
+    for parallel in [false, true] {
+        let mut pair = Pair::new();
+        if !parallel {
+            drop(pair.group.intake.take());
+            pair.mode.tasks.close();
+            pair.mode.tasks.wait().await;
+        }
+        for _ in 0..16 {
+            pair.send(0, Action::Error(io::ErrorKind::ConnectionRefused));
+        }
+        pair.send(0, Action::Data(1));
+        pair.send(1, Action::Data(2));
+        let next = || async {
+            if parallel {
+                pair.next().await.unwrap()[0].1[0]
+            } else {
+                let mut data = [0; 8];
+                let mut meta = [RecvMeta::default()];
+                poll_fn(|cx| {
+                    pair.group
+                        .poll_recv(cx, &mut [IoSliceMut::new(&mut data)], &mut meta)
+                })
+                .await
+                .unwrap();
+                data[0]
+            }
+        };
+        let start = tokio::time::Instant::now();
+        assert_eq!(next().await, 2);
+        // No timer can advance while this task is runnable.
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert!(pair.readers[0].calls.load(Ordering::Acquire) <= 2);
+        assert_eq!(next().await, 1);
+        assert!(start.elapsed() >= Duration::from_millis(8));
+        assert_eq!(pair.mode.failure(), None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_interrupts_peer_error_backoff() {
+    let pair = Pair::new();
+    for _ in 0..16 {
+        pair.send(0, Action::Error(io::ErrorKind::ConnectionRefused));
+    }
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(pair.readers[0].calls.load(Ordering::Acquire), 2);
+    let monitor = pair.mode.clone();
+    let start = tokio::time::Instant::now();
+    drop(pair);
+    monitor.tasks.close();
+    monitor.tasks.wait().await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert_eq!(monitor.readers(), 0);
+    assert_eq!(monitor.failure(), None);
 }

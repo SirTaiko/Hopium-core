@@ -130,6 +130,14 @@ impl Stream {
         }
     }
 
+    fn failed_confirmation(&mut self) {
+        // A cancelled fast-open write can leave a partial pool grant behind.
+        // The read half may observe rejection before the writer is polled.
+        if let Some(writer) = self.credit.as_mut().and_then(credit::Writer::release_wait) {
+            writer.wake();
+        }
+    }
+
     #[cfg(windows)]
     fn uploaded(&self, n: usize) {
         if self._client.as_ref().is_some_and(|c| c.long_upload) {
@@ -210,7 +218,10 @@ impl AsyncRead for Stream {
         if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        std::task::ready!(self.recv.poll_confirm(cx))?;
+        if let Err(error) = std::task::ready!(self.recv.poll_confirm(cx)) {
+            self.failed_confirmation();
+            return Poll::Ready(Err(error));
+        }
         AsyncRead::poll_read(Pin::new(self.recv.confirmed()), cx, buf)
     }
 }

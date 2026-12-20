@@ -186,7 +186,11 @@ impl Stream {
             }
             output.shutdown().await
         };
-        tokio::try_join!(upload, download).map(|_| ())
+        let result = tokio::try_join!(upload, download).map(|_| ());
+        if matches!(self.recv, crate::Receive::Failed) {
+            self.failed_confirmation();
+        }
+        result
     }
 }
 

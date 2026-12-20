@@ -3,9 +3,11 @@
 use bytes::{Buf, Bytes};
 use quinn::SendStream;
 use std::{
+    future::Future,
     io,
+    pin::Pin,
     sync::Arc,
-    task::{Context, Poll, ready},
+    task::{Context, Poll, Waker, ready},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::PollSemaphore;
@@ -35,6 +37,7 @@ impl Pool {
         Writer {
             permits: PollSemaphore::new(self.0.clone()),
             queued: None,
+            waiting: None,
         }
     }
 }
@@ -42,6 +45,12 @@ impl Pool {
 pub(crate) struct Writer {
     permits: PollSemaphore,
     queued: Option<u32>,
+    waiting: Option<CreditWait>,
+}
+
+struct CreditWait {
+    stopped: Pin<Box<dyn Future<Output = quinn::WriteError> + Send + Sync>>,
+    writer: Waker,
 }
 
 // The owner stays alive through Bytes::split_to, including selective ACKs.
@@ -95,13 +104,59 @@ impl Writer {
         })))
     }
 
+    // A wait for shared credit has no pending Quinn write. Listen for
+    // STOP_SENDING or connection loss while unrelated streams hold the pool.
+    // Allocate the notification only on actual contention.
+    fn retain_for_send(
+        &mut self,
+        cx: &mut Context<'_>,
+        send: &SendStream,
+        len: usize,
+        make: impl FnOnce(usize) -> Bytes,
+    ) -> Poll<io::Result<Bytes>> {
+        let result = self.retain(cx, len, make);
+        if result.is_ready() {
+            self.waiting = None;
+            return result;
+        }
+
+        let wait = self.waiting.get_or_insert_with(|| {
+            let stopped = send.stopped();
+            CreditWait {
+                stopped: Box::pin(async move {
+                    match stopped.await {
+                        Ok(Some(code)) => quinn::WriteError::Stopped(code),
+                        Ok(None) => quinn::WriteError::ClosedStream,
+                        Err(error) => error.into(),
+                    }
+                }),
+                writer: cx.waker().clone(),
+            }
+        });
+        wait.writer.clone_from(cx.waker());
+        let error = ready!(wait.stopped.as_mut().poll(cx));
+        self.release_wait();
+        Poll::Ready(Err(error.into()))
+    }
+
+    pub(crate) fn release_wait(&mut self) -> Option<Waker> {
+        let wait = self.waiting.take()?;
+        // Drop just this queued acquisition, returning any partial grant.
+        // Payload already held for retransmission retains its own permits.
+        self.permits = PollSemaphore::new(self.permits.clone_inner());
+        self.queued = None;
+        Some(wait.writer)
+    }
+
     pub(crate) fn poll_slice(
         &mut self,
         cx: &mut Context<'_>,
         send: &mut SendStream,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let bytes = ready!(self.retain(cx, buf.len(), |n| Bytes::copy_from_slice(&buf[..n])))?;
+        let bytes = ready!(
+            self.retain_for_send(cx, send, buf.len(), |n| Bytes::copy_from_slice(&buf[..n]))
+        )?;
         Poll::Ready(Ok(ready!(send.poll_write_chunks(cx, &mut [bytes]))?.bytes))
     }
 }
@@ -113,7 +168,7 @@ pub(crate) fn poll_chunk(
     chunk: &mut Bytes,
 ) -> Poll<io::Result<usize>> {
     let n = if let Some(writer) = credit {
-        let bytes = ready!(writer.retain(cx, chunk.len(), |n| {
+        let bytes = ready!(writer.retain_for_send(cx, send, chunk.len(), |n| {
             // External callers may supply a whole file. Do not retain it
             // just to retransmit a small prefix.
             if chunk.len() > n * 2 {
@@ -335,6 +390,132 @@ mod tests {
         )?
         .with_upload_group(UploadGroup(pool.clone()));
         Ok((pool, config, server))
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    async fn cancel_credit_wait(server_writes: bool, disconnect: bool) -> io::Result<()> {
+        use crate::Request;
+        use std::time::Duration;
+        use tokio::io::AsyncWriteExt;
+
+        let (_, config, server) = loopback(512, crate::STREAM_RECEIVE_WINDOW)?;
+        let client = config.connect().await?;
+        let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
+        let Request::Tcp(req) = server.accept().await? else {
+            panic!("expected TCP");
+        };
+        let remote = req.accept().await?;
+        poll_fn(|cx| local.recv.poll_confirm(cx)).await?;
+        let (mut writer, mut reader) = if server_writes {
+            (remote, local)
+        } else {
+            (local, remote)
+        };
+
+        // Other streams retain all but 64 bytes. Nothing will release their
+        // credit during this test. Only QUIC can notify the blocked writer.
+        let pool = writer.credit.as_ref().unwrap().permits.clone_inner();
+        let size = pool.available_permits();
+        let held = pool
+            .clone()
+            .acquire_many_owned((size - 64) as u32)
+            .await
+            .unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let mut chunk = Bytes::from(vec![9; 128]);
+            let error = {
+                let mut write = std::pin::pin!(async {
+                    if server_writes {
+                        poll_fn(|cx| writer.poll_write_chunk(cx, &mut chunk)).await
+                    } else {
+                        writer.write(&chunk).await
+                    }
+                });
+                assert!(futures_util::poll!(write.as_mut()).is_pending());
+                tx.send(()).unwrap();
+                write.await.unwrap_err()
+            };
+            assert_eq!(chunk, &[9; 128][..]);
+            (error, writer)
+        });
+        rx.await.unwrap();
+        assert_eq!(pool.available_permits(), 0);
+        if disconnect {
+            drop(server);
+        } else {
+            reader.recv.confirmed().stop(7u32.into()).unwrap();
+        }
+
+        let (error, writer) = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("blocked writer waited for unrelated pool credit")
+            .unwrap();
+        assert_eq!(
+            error.kind(),
+            if disconnect {
+                io::ErrorKind::NotConnected
+            } else {
+                io::ErrorKind::ConnectionReset
+            }
+        );
+        assert!(!writer.credit.as_ref().unwrap().waiting_for_credit());
+        assert_eq!(pool.available_permits(), 64);
+        drop(held);
+        assert_eq!(pool.available_permits(), size);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    #[tokio::test]
+    async fn peer_stop_interrupts_server_chunk_credit_wait() -> io::Result<()> {
+        cancel_credit_wait(true, false).await
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    #[tokio::test]
+    async fn peer_stop_interrupts_client_slice_credit_wait() -> io::Result<()> {
+        cancel_credit_wait(false, false).await
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    #[tokio::test]
+    async fn connection_close_interrupts_client_credit_wait() -> io::Result<()> {
+        cancel_credit_wait(false, true).await
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    #[tokio::test]
+    async fn rejected_fast_open_interrupts_cancelled_credit_wait() -> io::Result<()> {
+        use crate::Request;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (pool, config, server) = loopback(512, crate::STREAM_RECEIVE_WINDOW)?;
+        let client = config.connect().await?;
+        let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
+        let Request::Tcp(req) = server.accept().await? else {
+            panic!("expected TCP");
+        };
+        let held = pool.0.clone().acquire_many_owned(448).await.unwrap();
+        {
+            let mut write = std::pin::pin!(local.write(&[9; 128]));
+            assert!(futures_util::poll!(write.as_mut()).is_pending());
+        }
+        assert_eq!(pool.0.available_permits(), 0);
+        req.reject().await?;
+        assert_eq!(
+            local.read_u8().await.unwrap_err().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
+        // Even if the caller retains the stream, this write cannot resume.
+        assert_eq!(pool.0.available_permits(), 64);
+        assert_eq!(
+            local.write(b"more").await.unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        drop(held);
+        assert_eq!(pool.0.available_permits(), 512);
+        Ok(())
     }
 
     #[cfg(all(feature = "server", target_os = "linux"))]

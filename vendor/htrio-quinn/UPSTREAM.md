@@ -52,3 +52,13 @@ closed stream handles to release the port. On a fatal transmit failure the
 connection driver wakes waiters and releases its endpoint slot once. A
 temporarily blocked transmit stays pending. The `quinn::setup` debug target
 reports endpoint lock and processing times without packet contents.
+
+The `terminal_send_failure_*` tests inject a failing `AsyncUdpSocket`.
+They cover what the connection driver does when that interface returns a
+terminal error. The Tokio adapter uses `htrio-quinn-udp` 0.5.17's `send`
+on Unix. Only `WouldBlock` escapes that call. MTU probe errors (EMSGSIZE)
+are absorbed silently. Other errors are eligible for a rate-limited warning
+at the UDP layer, then reported as success to Quinn. GSO fallback remains
+in the UDP layer. The Linux test `tokio_send_preserves_udp_error_policy`
+checks real send errors and subsequent delivery. Count socket and kernel
+drops independently of driver failures.

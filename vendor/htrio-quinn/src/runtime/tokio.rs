@@ -135,3 +135,48 @@ async fn read_io_surfaces_permanent_errors_without_spinning() {
     assert_eq!(calls, 1);
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn tokio_send_preserves_udp_error_policy() -> io::Result<()> {
+    use std::time::Duration;
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_ansi(false)
+            .finish(),
+    );
+    let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let io = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let socket = UdpSocket {
+        inner: udp::UdpSocketState::new((&io).into())?,
+        io,
+    };
+    let oversized = vec![0; 65536];
+    let mut tx = udp::Transmit {
+        destination: receiver.local_addr()?,
+        ecn: None,
+        contents: &oversized,
+        segment_size: None,
+        src_ip: None,
+    };
+    // A real sendmsg error does not imply a failed endpoint. The Unix
+    // adapter absorbs MTU probes and other errors except WouldBlock.
+    for invalid_port in [false, true] {
+        if invalid_port {
+            tx.contents = b"bad port";
+            tx.destination.set_port(0);
+        }
+        socket.io.writable().await?;
+        let err = socket.inner.try_send((&socket.io).into(), &tx).unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::WouldBlock);
+        socket.try_send(&tx)?;
+    }
+    tx.contents = b"ok";
+    tx.destination = receiver.local_addr()?;
+    socket.try_send(&tx)?;
+    let mut data = [0; 16];
+    let n = tokio::time::timeout(Duration::from_secs(1), receiver.recv(&mut data)).await??;
+    assert_eq!(&data[..n], b"ok");
+    Ok(())
+}

@@ -6,7 +6,7 @@
 mod timing;
 use crate::socket_buffer::configure;
 use quinn::{
-    AsyncUdpSocket, Runtime, UdpPoller,
+    AsyncUdpSocket, PreparedBatch as Prepared, Runtime, UdpPoller,
     udp::{RecvMeta, Transmit},
 };
 use socket2::{Domain, Protocol, Socket, Type};
@@ -295,8 +295,6 @@ impl UdpPoller for Writable {
         Poll::Pending
     }
 }
-
-type Prepared = Vec<(RecvMeta, bytes::BytesMut)>;
 
 /// Only the UDP read and copy move to the reader pool. Completion
 /// must wake the endpoint independently of space in the batch channel.

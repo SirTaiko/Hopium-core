@@ -1209,7 +1209,7 @@ unsafe fn drop_waker(data: *const ()) {
 
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
-struct PreparedSocket(std::sync::Mutex<Option<Vec<(udp::RecvMeta, bytes::BytesMut)>>>);
+struct PreparedSocket(std::sync::Mutex<Option<crate::PreparedBatch>>);
 
 #[cfg(target_os = "linux")]
 impl AsyncUdpSocket for PreparedSocket {
@@ -1227,10 +1227,7 @@ impl AsyncUdpSocket for PreparedSocket {
     ) -> Poll<io::Result<usize>> {
         panic!("direct read raced a prepared reader")
     }
-    fn poll_prepared(
-        &self,
-        _: &mut Context<'_>,
-    ) -> Option<Poll<io::Result<Vec<(udp::RecvMeta, bytes::BytesMut)>>>> {
+    fn poll_prepared(&self, _: &mut Context<'_>) -> Option<Poll<io::Result<crate::PreparedBatch>>> {
         Some(match self.0.lock().unwrap().take() {
             Some(data) => Poll::Ready(Ok(data)),
             None => Poll::Pending,
@@ -1244,7 +1241,7 @@ impl AsyncUdpSocket for PreparedSocket {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn prepared_batch_rejects_mismatched_metadata_and_excess_messages() {
-    for (count, len, stride) in [(1, 2, 1), (1, 1, 0), (udp::BATCH_SIZE + 1, 1, 1)] {
+    for (count, len, stride) in [(1, 2, 1), (1, 1, 0), (udp::BATCH_SIZE + 1, 1, 1), (0, 0, 0)] {
         let meta = udp::RecvMeta {
             len,
             stride,

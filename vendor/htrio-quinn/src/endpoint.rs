@@ -829,10 +829,10 @@ impl RecvState {
             let result = match socket.poll_prepared(cx) {
                 Some(Poll::Ready(Ok(packets))) => {
                     let count = packets.len();
-                    if count > BATCH_SIZE {
+                    if !(1..=BATCH_SIZE).contains(&count) {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            "oversized batch",
+                            "invalid prepared UDP batch size",
                         ));
                     }
                     ready = Some(packets.into_iter());

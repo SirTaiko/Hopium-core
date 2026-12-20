@@ -38,6 +38,11 @@ pub trait AsyncTimer: Send + Debug + 'static {
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<()>;
 }
 
+/// One nonempty group of at most [`udp::BATCH_SIZE`] receive messages.
+/// Each buffer must have the length indicated by its metadata.
+#[cfg(target_os = "linux")]
+pub type PreparedBatch = Vec<(RecvMeta, bytes::BytesMut)>;
+
 /// Abstract implementation of a UDP socket for runtime independence
 pub trait AsyncUdpSocket: Send + Sync + Debug + 'static {
     /// Create a [`UdpPoller`] that can register a single task for write-readiness notifications
@@ -70,10 +75,7 @@ pub trait AsyncUdpSocket: Send + Sync + Debug + 'static {
     /// Each buffer is equivalent to one unmodified UDP receive message.
     /// A default socket keeps using the normal poll_recv implementation.
     #[cfg(target_os = "linux")]
-    fn poll_prepared(
-        &self,
-        _cx: &mut Context<'_>,
-    ) -> Option<Poll<io::Result<Vec<(RecvMeta, bytes::BytesMut)>>>> {
+    fn poll_prepared(&self, _cx: &mut Context<'_>) -> Option<Poll<io::Result<PreparedBatch>>> {
         None
     }
 

@@ -80,7 +80,7 @@ impl Pair {
         .unzip::<_, _, Vec<_>, Vec<_>>();
         let sockets: Vec<SocketRef> = readers.iter().map(|s| s.clone() as SocketRef).collect();
         let pool = tokio::runtime::Handle::current();
-        let mode = UdpIntake::select(&sockets, Some(&pool), true);
+        let mode = UdpIntake::select(sockets.len(), Some(4), true);
         Self {
             group: Group {
                 addr: sockets[0].local_addr().unwrap(),
@@ -248,6 +248,7 @@ async fn real_dual_stack_readers_preserve_addresses_ecn_and_datagram_boundaries(
 {
     let runtime = quinn::default_runtime().unwrap();
     let pool = tokio::runtime::Handle::current();
+    let receiver = UdpReceiver::new()?;
     for host in ["127.0.0.1:0", "[::1]:0"] {
         let local: SocketAddr = host.parse().unwrap();
         let (socket, mode) = group(
@@ -255,7 +256,7 @@ async fn real_dual_stack_readers_preserve_addresses_ecn_and_datagram_boundaries(
             4,
             Buffers::default(),
             runtime.as_ref(),
-            Some(&pool),
+            Some((pool.metrics().num_workers(), &receiver)),
             true,
         )?;
         assert_eq!((mode.sockets(), mode.readers()), (4, 4));
@@ -321,7 +322,7 @@ async fn one_quic_stream_crosses_two_selected_receive_descriptors() {
             sockets[1].local_addr().unwrap(),
         ];
         assert_ne!(ports[0], ports[1]);
-        let mode = UdpIntake::select(&sockets, Some(&pool), true);
+        let mode = UdpIntake::select(sockets.len(), Some(4), true);
         let group = Group {
             intake: Some(Intake::new(&sockets, &pool, &mode)),
             sockets,
@@ -390,4 +391,113 @@ async fn one_quic_stream_crosses_two_selected_receive_descriptors() {
     })
     .await
     .unwrap();
+}
+
+// Isolate the same scheduling dependency as a burst of simultaneous
+// handshakes. All application workers are busy. The endpoint remains free.
+#[test]
+fn ready_udp_is_serviced_while_the_application_pool_is_busy() -> io::Result<()> {
+    check_reader_isolation(false)
+}
+
+#[test]
+fn readiness_is_delivered_while_the_endpoint_worker_is_busy() -> io::Result<()> {
+    check_reader_isolation(true)
+}
+
+fn check_reader_isolation(block_endpoint: bool) -> io::Result<()> {
+    use std::sync::mpsc;
+    let app = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()?;
+    let receiver = UdpReceiver::new()?;
+    let (sender, ready) = mpsc::channel();
+    let mut release = Vec::new();
+    let _context = receiver.enter();
+    let dispatch = tokio::runtime::Handle::current();
+    let (busy, free) = if block_endpoint {
+        (&dispatch, app.handle())
+    } else {
+        (app.handle(), &dispatch)
+    };
+    let runtime = quinn::default_runtime().unwrap();
+    let (socket, mode) = bind(
+        ([127, 0, 0, 1], 0).into(),
+        4,
+        Buffers::default(),
+        runtime.as_ref(),
+        Some((app.metrics().num_workers(), &receiver)),
+        true,
+    )?;
+    assert_eq!(mode.readers(), 4);
+    let peer = UdpSocket::bind("127.0.0.1:0")?;
+    let (send, recv) = mpsc::channel();
+    let addr = socket.local_addr()?;
+    free.spawn(async move {
+        for _ in 0..2 {
+            let packet = poll_fn(|cx| socket.poll_prepared(cx).unwrap()).await;
+            if send.send(packet).is_err() {
+                break;
+            }
+        }
+    });
+    let exchange = || -> io::Result<()> {
+        peer.send_to(b"ready", addr)?;
+        let batch = recv
+            .recv_timeout(Duration::from_millis(500))
+            .map_err(|_| io::ErrorKind::TimedOut)??;
+        assert_eq!(&batch[0].1[..], b"ready");
+        Ok(())
+    };
+    exchange()?;
+    for _ in 0..busy.metrics().num_workers() {
+        let (tx, rx) = mpsc::channel::<()>();
+        release.push(tx);
+        let sender = sender.clone();
+        busy.spawn(async move {
+            sender.send(()).unwrap();
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+        });
+    }
+    for _ in 0..release.len() {
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+    let result = exchange();
+    drop(release);
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_reader_pool_keeps_a_working_ordinary_group() -> io::Result<()> {
+    let receiver = UdpReceiver::new()?;
+    receiver
+        .readers
+        .set(Err(io::ErrorKind::OutOfMemory.into()))
+        .unwrap();
+    let runtime = quinn::default_runtime().unwrap();
+    let (socket, mode) = bind(
+        ([127, 0, 0, 1], 0).into(),
+        2,
+        Buffers::default(),
+        runtime.as_ref(),
+        Some((4, &receiver)),
+        true,
+    )?;
+    assert_eq!(mode.fallback(), Some("reader pool unavailable"));
+    assert_eq!(mode.readers(), 0);
+    let peer = UdpSocket::bind("127.0.0.1:0")?;
+    peer.send_to(b"direct", socket.local_addr()?)?;
+    let mut data = [0u8; 32];
+    let mut meta = [RecvMeta::default()];
+    timeout(
+        Duration::from_secs(1),
+        poll_fn(|cx| {
+            assert!(socket.poll_prepared(cx).is_none());
+            socket.poll_recv(cx, &mut [IoSliceMut::new(&mut data)], &mut meta)
+        }),
+    )
+    .await??;
+    assert_eq!(&data[..meta[0].len], b"direct");
+    Ok(())
 }

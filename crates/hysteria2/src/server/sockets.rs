@@ -24,9 +24,12 @@ use timing::{Batch, Totals, Wake};
 
 type SocketRef = Arc<dyn AsyncUdpSocket>;
 
-/// One optional I/O worker shared by the listeners of a busy server. The
-/// listener still uses a single endpoint for all of its socket queues.
-pub struct UdpReceiver(Option<tokio::runtime::Runtime>);
+/// One dispatch worker shared by listeners, plus two lazy reader workers
+/// only for parallel intake. All queues of a listener share one endpoint.
+pub struct UdpReceiver {
+    dispatch: Option<tokio::runtime::Runtime>,
+    readers: std::sync::OnceLock<io::Result<tokio::runtime::Runtime>>,
+}
 
 impl UdpReceiver {
     pub fn new() -> io::Result<Self> {
@@ -35,11 +38,29 @@ impl UdpReceiver {
             .thread_name("hy2-rx")
             .enable_all()
             .build()?;
-        Ok(Self(Some(runtime)))
+        Ok(Self {
+            dispatch: Some(runtime),
+            readers: Default::default(),
+        })
+    }
+
+    // One bounded pool for all parallel groups on this receiver. Never
+    // queue a ready read behind the application's TLS/relay work.
+    fn readers(&self) -> Result<&tokio::runtime::Handle, &io::Error> {
+        self.readers
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_name("hy2-read")
+                    .enable_all()
+                    .build()
+            })
+            .as_ref()
+            .map(|r| r.handle())
     }
 
     pub(super) fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
-        self.0.as_ref().unwrap().enter()
+        self.dispatch.as_ref().unwrap().enter()
     }
 }
 
@@ -47,7 +68,10 @@ impl Drop for UdpReceiver {
     fn drop(&mut self) {
         // The last listener may be released inside the calling Tokio
         // runtime, including on a failed bind. Never block that thread.
-        if let Some(runtime) = self.0.take() {
+        if let Some(runtime) = self.dispatch.take() {
+            runtime.shutdown_background();
+        }
+        if let Some(Ok(runtime)) = self.readers.take() {
             runtime.shutdown_background();
         }
     }
@@ -96,37 +120,43 @@ pub struct UdpIntake {
 }
 
 impl UdpIntake {
-    fn select(
-        sockets: &[SocketRef],
-        pool: Option<&tokio::runtime::Handle>,
-        requested: bool,
-    ) -> Self {
+    fn select(count: usize, workers: Option<usize>, requested: bool) -> Self {
         let fallback = if !requested {
             None
-        } else if !(2..=4).contains(&sockets.len()) {
+        } else if !(2..=4).contains(&count) {
             Some("requires two to four sockets")
-        } else if let Some(pool) = pool {
-            if pool.metrics().num_workers() < 4 {
-                Some("requires four runtime workers")
-            } else if sockets
-                .iter()
-                .any(|s| !(1..=64).contains(&s.max_receive_segments()))
-            {
-                Some("unsupported GRO segment count")
-            } else {
-                None
-            }
         } else {
-            Some("requires a dedicated UDP receiver")
+            match workers {
+                None => Some("requires a dedicated UDP receiver"),
+                Some(0..=3) => Some("requires four runtime workers"),
+                Some(_) => None,
+            }
         };
         Self {
-            sockets: sockets.len(),
-            dedicated: pool.is_some(),
+            sockets: count,
+            dedicated: workers.is_some(),
             requested,
             fallback,
             active: Arc::default(),
             tasks: tokio_util::task::TaskTracker::new(),
             failure: Arc::default(),
+        }
+    }
+
+    fn pool<'a>(
+        &mut self,
+        receiver: Option<&'a UdpReceiver>,
+    ) -> Option<&'a tokio::runtime::Handle> {
+        if !self.requested || self.fallback.is_some() {
+            return None;
+        }
+        match receiver?.readers() {
+            Ok(pool) => Some(pool),
+            Err(error) => {
+                tracing::warn!(kind=?error.kind(),"parallel UDP pool unavailable");
+                self.fallback = Some("reader pool unavailable");
+                None
+            }
         }
     }
 
@@ -166,13 +196,13 @@ pub(super) fn bind(
     count: usize,
     buffers: Buffers,
     runtime: &dyn Runtime,
-    readers: Option<&tokio::runtime::Handle>,
+    readers: Option<(usize, &UdpReceiver)>,
     requested: bool,
 ) -> io::Result<(SocketRef, UdpIntake)> {
     let single = || {
         let socket = wrap(UdpSocket::bind(addr)?, runtime, buffers, 0)?;
         tracing::info!(requested = count, sockets = 1, "Hysteria2 UDP listener");
-        let mut mode = UdpIntake::select(std::slice::from_ref(&socket), readers, requested);
+        let mut mode = UdpIntake::select(1, readers.map(|r| r.0), requested);
         if requested && count > 1 {
             mode.fallback = Some("SO_REUSEPORT group unavailable");
         }
@@ -202,9 +232,14 @@ fn group(
     count: usize,
     buffers: Buffers,
     runtime: &dyn Runtime,
-    readers: Option<&tokio::runtime::Handle>,
+    readers: Option<(usize, &UdpReceiver)>,
     requested: bool,
 ) -> io::Result<(SocketRef, UdpIntake)> {
+    // Register the descriptors on their own reactor. Readiness can now
+    // be delivered while the endpoint lock is held for an Initial.
+    let mut mode = UdpIntake::select(count, readers.map(|r| r.0), requested);
+    let pool = mode.pool(readers.map(|r| r.1));
+    let _io = pool.map(|r| r.enter());
     let mut sockets = Vec::with_capacity(count);
     for queue in 0..count {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
@@ -215,10 +250,16 @@ fn group(
         sockets.push(socket);
     }
     tracing::info!(requested = count, sockets = count, "Hysteria2 UDP listener");
-    let mode = UdpIntake::select(&sockets, readers, requested);
-    let intake = readers
-        .filter(|_| requested && mode.fallback.is_none())
-        .map(|r| Intake::new(&sockets, r, &mode));
+    let intake = pool.and_then(|pool| {
+        if sockets
+            .iter()
+            .any(|s| !(1..=64).contains(&s.max_receive_segments()))
+        {
+            mode.fallback = Some("unsupported GRO segment count");
+            return None;
+        }
+        Some(Intake::new(&sockets, pool, &mode))
+    });
     Ok((
         Arc::new(Group {
             intake,

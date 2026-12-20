@@ -277,12 +277,14 @@ impl Server {
         };
         #[cfg(target_os = "linux")]
         let (endpoint, intake, tasks) = {
-            // Read individual sockets on the caller's pool. The shared
-            // endpoint and all CID decisions stay on the dedicated runtime.
-            let pool = config
-                .udp_receiver
-                .as_ref()
-                .map(|_| tokio::runtime::Handle::current());
+            // Eligibility depends on the application pool, even though
+            // server reads and CID dispatch run independently of it.
+            let readers = config.udp_receiver.as_deref().map(|receiver| {
+                (
+                    tokio::runtime::Handle::current().metrics().num_workers(),
+                    receiver,
+                )
+            });
             let _context = config.udp_receiver.as_ref().map(|r| r.enter());
             tracing::info!(dedicated = _context.is_some(), "Hysteria2 UDP receiver");
             let (socket, intake) = sockets::bind(
@@ -290,7 +292,7 @@ impl Server {
                 config.udp_sockets,
                 config.udp_buffers,
                 runtime.as_ref(),
-                pool.as_ref(),
+                readers,
                 config.parallel_intake,
             )?;
             tracing::info!(

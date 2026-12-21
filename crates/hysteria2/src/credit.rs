@@ -6,7 +6,10 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, Waker, ready},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -26,17 +29,65 @@ impl Default for UploadGroup {
 }
 
 #[derive(Clone)]
-pub(crate) struct Pool(Arc<Semaphore>);
+pub(crate) struct Pool(Arc<Semaphore>, Option<Arc<Reserve>>);
+
+/// Part of a listener's existing budget. A new response can use this
+/// without queuing behind bulk writes from unrelated connections. Once
+/// the last reserved bytes drain, bulk writes may borrow the entire pool.
+struct Reserve {
+    bytes: Arc<Semaphore>,
+    capacity: usize,
+    starting: AtomicBool,
+}
+
+impl Reserve {
+    fn try_take(&self, len: usize, first: usize) -> Option<OwnedSemaphorePermit> {
+        let available = self.bytes.available_permits();
+        if first != 0 {
+            self.starting.store(true, Ordering::Relaxed);
+        } else if self.starting.load(Ordering::Relaxed) {
+            if available != self.capacity {
+                return None;
+            }
+            self.starting.store(false, Ordering::Relaxed);
+        }
+        let count = if first != 0 { len.min(first) } else { len };
+        if available < count {
+            return None;
+        }
+        self.bytes.clone().try_acquire_many_owned(count as u32).ok()
+    }
+}
 
 impl Pool {
     pub(crate) fn new(bytes: usize) -> Self {
-        Self(Arc::new(Semaphore::new(bytes)))
+        Self(Arc::new(Semaphore::new(bytes)), None)
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn listener(bytes: usize) -> Self {
+        // Keep at least two full connection windows in the ordinary FIFO.
+        let capacity =
+            (bytes / 4).min(bytes.saturating_sub(2 * crate::CONNECTION_SEND_WINDOW as usize));
+        if capacity == 0 {
+            return Self::new(bytes);
+        }
+        Self(
+            Arc::new(Semaphore::new(bytes - capacity)),
+            Some(Arc::new(Reserve {
+                bytes: Arc::new(Semaphore::new(capacity)),
+                capacity,
+                starting: AtomicBool::new(false),
+            })),
+        )
     }
 
     pub(crate) fn writer(&self) -> Writer {
         Writer {
             permits: PollSemaphore::new(self.0.clone()),
             queued: None,
+            first: 64 * 1024,
+            reserve: self.1.clone(),
             waiting: None,
         }
     }
@@ -45,6 +96,8 @@ impl Pool {
 pub(crate) struct Writer {
     permits: PollSemaphore,
     queued: Option<u32>,
+    first: usize,
+    reserve: Option<Arc<Reserve>>,
     waiting: Option<CreditWait>,
 }
 
@@ -79,6 +132,18 @@ impl Writer {
     ) -> Poll<io::Result<Bytes>> {
         // Bound each FIFO reservation to one existing server relay read.
         let len = len.min(128 * 1024);
+        // Never race two queued acquisitions. Once in the FIFO, wait for
+        // that grant even if a separate reservation becomes available.
+        if self.queued.is_none()
+            && let Some(reserve) = &self.reserve
+            && self.permits.available_permits() < len
+            && let Some(permit) = reserve.try_take(len, self.first)
+        {
+            return Poll::Ready(Ok(Bytes::from_owner(Retained {
+                bytes: make(permit.num_permits()),
+                _permit: permit,
+            })));
+        }
         // Keep our FIFO position on growth and claim any ready grant first.
         let request = *self.queued.get_or_insert(len as u32);
         let permit = match self.permits.poll_acquire_many(cx, request) {
@@ -156,7 +221,9 @@ impl Writer {
         let bytes = ready!(
             self.retain_for_send(cx, send, buf.len(), |n| Bytes::copy_from_slice(&buf[..n]))
         )?;
-        Poll::Ready(Ok(ready!(send.poll_write_chunks(cx, &mut [bytes]))?.bytes))
+        let n = ready!(send.poll_write_chunks(cx, &mut [bytes]))?.bytes;
+        self.first = self.first.saturating_sub(n);
+        Poll::Ready(Ok(n))
     }
 }
 
@@ -179,6 +246,7 @@ pub(crate) fn poll_chunk(
         // A pending/failed write drops the reservation and leaves the caller's
         // bytes alone. A partial write retains the backing block until ACK.
         let n = ready!(send.poll_write_chunks(cx, &mut [bytes]))?.bytes;
+        writer.first = writer.first.saturating_sub(n);
         chunk.advance(n);
         n
     } else {
@@ -191,6 +259,116 @@ pub(crate) fn poll_chunk(
 mod tests {
     use super::*;
     use std::{future::poll_fn, task::Waker};
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn exhausted_reserve_preserves_fifo_and_cancellation_returns_partial_grant() {
+        let minimum = 2 * crate::CONNECTION_SEND_WINDOW as usize;
+        assert!(Pool::listener(minimum).1.is_none());
+        let pool = Pool::listener(minimum * 2);
+        let reserve = pool.1.as_ref().unwrap();
+        let normal = pool.0.available_permits();
+        let held = pool
+            .0
+            .clone()
+            .try_acquire_many_owned((normal - 64) as u32)
+            .unwrap();
+        let reserved = reserve
+            .bytes
+            .clone()
+            .try_acquire_many_owned(reserve.capacity as u32)
+            .unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let make = |n| Bytes::from(vec![1; n]);
+        let mut bulk = pool.writer();
+        bulk.first = 0;
+        let mut short = pool.writer();
+        assert!(bulk.retain(&mut cx, 8192, make).is_pending());
+        assert!(short.retain(&mut cx, 64, make).is_pending());
+        drop(reserved);
+        // A refund cannot replace the older queued acquisition.
+        assert!(bulk.retain(&mut cx, 8192, make).is_pending());
+        assert!(short.retain(&mut cx, 64, make).is_pending());
+        drop(bulk);
+        let Poll::Ready(Ok(bytes)) = short.retain(&mut cx, 64, make) else {
+            panic!("cancelled reservation stranded the next writer");
+        };
+        assert_eq!(bytes.len(), 64);
+        assert_eq!(pool.0.available_permits(), 0);
+        drop((held, short, bytes));
+        assert_eq!(pool.0.available_permits(), normal);
+        assert_eq!(reserve.bytes.available_permits(), reserve.capacity);
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn short_loan_uses_only_the_remaining_prefix_and_never_charges_the_client() {
+        let pool = Pool::listener(64 * 1024 * 1024);
+        let reserve = pool.1.as_ref().unwrap();
+        let _held = pool
+            .0
+            .clone()
+            .try_acquire_many_owned(pool.0.available_permits() as u32)
+            .unwrap();
+        let mut writer = pool.writer();
+        writer.first = 123;
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(Ok(bytes)) = writer.retain(&mut cx, 4096, |n| Bytes::from(vec![3; n]))
+        else {
+            panic!("no first block");
+        };
+        assert_eq!(bytes.len(), 123);
+        assert_eq!(reserve.bytes.available_permits(), reserve.capacity - 123);
+        drop(bytes);
+        assert_eq!(reserve.bytes.available_permits(), reserve.capacity);
+        assert!(Pool::new(32 * 1024 * 1024).writer().reserve.is_none());
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn listener_reserve_is_bounded_and_lent_back_after_ack() {
+        let budget = 64 * 1024 * 1024;
+        let pool = Pool::listener(budget);
+        let reserve = pool.1.as_ref().unwrap();
+        let normal = pool.0.available_permits();
+        assert_eq!(normal + reserve.capacity, budget);
+        let held = pool
+            .0
+            .clone()
+            .acquire_many_owned(normal as u32)
+            .await
+            .unwrap();
+        let mut bulk = pool.writer();
+        bulk.first = 0;
+        let mut first = pool.writer();
+        let mut cx = Context::from_waker(Waker::noop());
+        let make = |n| Bytes::from(vec![7; n]);
+        let Poll::Ready(Ok(reply)) = first.retain(&mut cx, 512, make) else {
+            panic!("new stream queued behind a full ordinary pool");
+        };
+        assert_eq!(reserve.bytes.available_permits(), reserve.capacity - 512);
+        assert!(bulk.retain(&mut cx, 128 * 1024, make).is_pending());
+        let keep = reply.slice(..1);
+        drop((reply, first));
+        assert_eq!(reserve.bytes.available_permits(), reserve.capacity - 512);
+        drop(keep);
+        assert_eq!(reserve.bytes.available_permits(), reserve.capacity);
+        assert!(bulk.retain(&mut cx, 128 * 1024, make).is_pending());
+        let mut other = pool.writer();
+        other.first = 0;
+        let Poll::Ready(Ok(loan)) = other.retain(&mut cx, 128 * 1024, make) else {
+            panic!("idle reserve unavailable to an established stream");
+        };
+        assert_eq!(
+            reserve.bytes.available_permits(),
+            reserve.capacity - loan.len()
+        );
+        drop((loan, held, bulk, other));
+        assert_eq!(
+            pool.0.available_permits() + reserve.bytes.available_permits(),
+            budget
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn smaller_retry_can_use_credit_without_waiting_for_the_old_size() {
@@ -413,7 +591,15 @@ mod tests {
 
         // Other streams retain all but 64 bytes. Nothing will release their
         // credit during this test. Only QUIC can notify the blocked writer.
-        let pool = writer.credit.as_ref().unwrap().permits.clone_inner();
+        let credit = writer.credit.as_ref().unwrap();
+        let _reserved = credit.reserve.as_ref().map(|reserve| {
+            reserve
+                .bytes
+                .clone()
+                .try_acquire_many_owned(reserve.capacity as u32)
+                .unwrap()
+        });
+        let pool = credit.permits.clone_inner();
         let size = pool.available_permits();
         let held = pool
             .clone()

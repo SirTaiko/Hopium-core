@@ -318,7 +318,7 @@ impl Server {
         };
         let (sender, receiver) = mpsc::channel(64);
         let incoming = endpoint.clone();
-        let credit = crate::credit::Pool::new(config.stream_send_budget);
+        let credit = crate::credit::Pool::listener(config.stream_send_budget);
         tracing::info!(
             bytes = config.stream_send_budget,
             "Hysteria2 stream send budget"

@@ -240,6 +240,7 @@ impl<'a> SendStream<'a> {
         }
 
         let limit = self.state.write_limit();
+        let bulk = self.state.bulk_limit();
 
         let max_send_data = self.state.max_send_data(self.id);
 
@@ -250,6 +251,8 @@ impl<'a> SendStream<'a> {
             .map(get_or_insert_send(max_send_data))
             .ok_or(WriteError::ClosedStream)?;
 
+        let prefix = StreamsState::PREFIX.saturating_sub(stream.offset());
+        let limit = limit.min(bulk.max(prefix));
         if limit == 0 {
             // STOP_SENDING wakes a blocked writer only once. Report terminal
             // stream state before queuing it again behind an unrelated stream.
@@ -260,7 +263,11 @@ impl<'a> SendStream<'a> {
             );
             if !stream.connection_blocked {
                 stream.connection_blocked = true;
-                self.state.connection_blocked.push(self.id);
+                if prefix > 0 {
+                    self.state.opening_blocked.push(self.id);
+                } else {
+                    self.state.connection_blocked.push(self.id);
+                }
             }
             // Only report blocking on the peer's limit, not on our own send window
             if self.state.data_sent == self.state.max_data

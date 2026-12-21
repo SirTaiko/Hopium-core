@@ -110,6 +110,7 @@ pub struct StreamsState {
     ///
     /// Streams are only added to this list when a write fails.
     pub(super) connection_blocked: Vec<StreamId>,
+    pub(super) opening_blocked: Vec<StreamId>,
     /// Connection-level flow control budget dictated by the peer
     pub(super) max_data: u64,
     /// The initial receive window
@@ -175,6 +176,7 @@ impl StreamsState {
             stream_turn: 1,
             events: VecDeque::new(),
             connection_blocked: Vec::new(),
+            opening_blocked: Vec::new(),
             max_data: 0,
             receive_window: receive_window.into(),
             local_max_data: receive_window.into(),
@@ -273,6 +275,7 @@ impl StreamsState {
         self.data_sent = 0;
         self.buffered_data = 0;
         self.connection_blocked.clear();
+        self.opening_blocked.clear();
         self.data_blocked_limit = None;
     }
 
@@ -872,7 +875,11 @@ impl StreamsState {
                     // window. In order to get unblocked when the window relaxes
                     // it needs to be in the connection blocked list.
                     ss.connection_blocked = true;
-                    self.connection_blocked.push(id);
+                    if ss.offset() < Self::PREFIX {
+                        self.opening_blocked.push(id);
+                    } else {
+                        self.connection_blocked.push(id);
+                    }
                 }
             }
         } else if id.initiator() == self.side && self.is_local_unopened(id) {
@@ -893,6 +900,24 @@ impl StreamsState {
             .min(self.send_window.saturating_sub(self.buffered_data))
     }
 
+    pub(super) const PREFIX: u64 = 8192;
+
+    // Keep at most 1/64 of a busy local send window for short prefixes.
+    // The full limit, including peer flow control, still applies to every
+    // write. Stop withholding space as soon as the scheduler drains.
+    pub(super) fn bulk_limit(&self) -> u64 {
+        let reserve = if self.stream_turn > 1 && self.pending.len() > 1 {
+            (self.send_window / 64).min(64 * 1024)
+        } else {
+            0
+        };
+        self.write_limit().min(
+            self.send_window
+                .saturating_sub(self.buffered_data)
+                .saturating_sub(reserve),
+        )
+    }
+
     /// Yield stream events
     pub(crate) fn poll(&mut self) -> Option<StreamEvent> {
         if let Some(dir) = Dir::iter().find(|&i| mem::replace(&mut self.opened[i as usize], false))
@@ -901,7 +926,14 @@ impl StreamsState {
         }
 
         if self.write_limit() > 0 {
-            while let Some(id) = self.connection_blocked.pop() {
+            let bulk = self.bulk_limit() != 0;
+            while let Some(id) = self.opening_blocked.pop().or_else(|| {
+                if bulk {
+                    self.connection_blocked.pop()
+                } else {
+                    None
+                }
+            }) {
                 let stream = match self.send.get_mut(&id).and_then(|s| s.as_mut()) {
                     None => continue,
                     Some(s) => s,
@@ -1122,6 +1154,73 @@ mod tests {
             (1024 * 1024u32).into(),
             (1024 * 1024u32).into(),
         )
+    }
+
+    #[test]
+    fn new_stream_can_use_the_last_bytes_of_a_contended_local_window() {
+        let mut server = make(Side::Server);
+        server.set_params(&TransportParameters {
+            initial_max_streams_uni: 4u32.into(),
+            initial_max_data: VarInt::MAX,
+            initial_max_stream_data_uni: VarInt::MAX,
+            ..TransportParameters::default()
+        });
+        let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            ids.push(
+                Streams {
+                    state: &mut server,
+                    conn_state: &state,
+                }
+                .open(Dir::Uni)
+                .unwrap(),
+            );
+        }
+        let mut write = |server: &mut StreamsState, index: usize, n: usize| {
+            SendStream {
+                id: ids[index],
+                state: server,
+                pending: &mut pending,
+                conn_state: &state,
+            }
+            .write(&vec![1; n])
+        };
+        let half = server.send_window as usize / 2;
+        for i in 0..2 {
+            assert_eq!(write(&mut server, i, 32768), Ok(32768));
+            assert_eq!(
+                write(&mut server, i, half - 32768 - 8192),
+                Ok(half - 32768 - 8192)
+            );
+        }
+        server.tune_stream_turn(12, 44, 1200, Some(100_000_000));
+        assert_eq!(
+            write(&mut server, 0, 16384),
+            Err(WriteError::Blocked),
+            "bulk consumed the startup allowance"
+        );
+        assert_eq!(server.poll(), None);
+        assert_eq!(write(&mut server, 2, 16384), Ok(8192));
+        assert_eq!(write(&mut server, 2, 1), Err(WriteError::Blocked));
+        server.max_data = server.data_sent;
+        assert_eq!(write(&mut server, 3, 32), Err(WriteError::Blocked));
+        assert_eq!(server.poll(), None);
+        server.received_max_data(VarInt::MAX);
+        assert_eq!(server.poll(), Some(StreamEvent::Writable { id: ids[3] }));
+        assert_eq!(write(&mut server, 3, 8192), Ok(8192));
+        assert_eq!(server.buffered_data, server.send_window);
+        assert_eq!(server.poll(), None);
+        let send = server.send.get_mut(&ids[0]).unwrap().as_mut().unwrap();
+        assert_eq!(send.pending.poll_transmit(32768).0, 0..32768);
+        server.received_ack_of(frame::StreamMeta {
+            id: ids[0],
+            offsets: 0..32768,
+            fin: false,
+        });
+        assert_eq!(server.poll(), Some(StreamEvent::Writable { id: ids[2] }));
+        assert_eq!(server.poll(), Some(StreamEvent::Writable { id: ids[0] }));
+        assert_eq!(server.poll(), None);
     }
 
     #[test]

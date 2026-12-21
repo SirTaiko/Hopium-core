@@ -1114,12 +1114,13 @@ impl State {
                 Err(e) => return Err(e),
             };
             if retry {
-                // We thought the socket was writable, but it wasn't. Retry so that either another
-                // `poll_writable` call determines that the socket is indeed not writable and
-                // registers us for a wakeup, or the send succeeds if this really was just a
-                // transient failure.
+                // Another connection can consume readiness on a shared
+                // socket. Retrying here would bypass the datagram budget
+                // indefinitely on repeated false positives. End this turn
+                // and let the next poll recheck readiness (and register the
+                // waker if needed) before retrying exactly this transmit.
                 self.buffered_transmit = Some(t);
-                continue;
+                return Ok(true);
             }
 
             if transmits >= MAX_TRANSMIT_DATAGRAMS {
@@ -1407,4 +1408,107 @@ fn transmit_segments(mtu: u16) -> usize {
 #[cfg(not(any(target_os = "linux", windows)))]
 fn transmit_segments(_mtu: u16) -> usize {
     10
+}
+
+#[cfg(all(test, any(feature = "rustls-aws-lc-rs", feature = "rustls-ring")))]
+#[tokio::test]
+async fn spurious_writable_yields_with_the_same_transmit() {
+    use crate::udp::{RecvMeta, Transmit};
+    use std::{io::IoSliceMut, sync::Mutex};
+
+    #[derive(Debug, Default)]
+    struct Backpressure {
+        attempts: AtomicUsize,
+        contents: Mutex<Option<Vec<u8>>>,
+        polls: AtomicUsize,
+        waiter: Mutex<Option<Waker>>,
+    }
+    #[derive(Debug)]
+    struct Readiness(Arc<Backpressure>);
+    impl UdpPoller for Readiness {
+        fn poll_writable(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            match self.0.polls.fetch_add(1, Ordering::Relaxed) {
+                3 => {
+                    *self.0.waiter.lock().unwrap() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+                _ => Poll::Ready(Ok(())),
+            }
+        }
+    }
+    impl AsyncUdpSocket for Backpressure {
+        fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+            Box::pin(Readiness(self))
+        }
+
+        fn try_send(&self, t: &Transmit<'_>) -> io::Result<()> {
+            let mut first = self.contents.lock().unwrap();
+            if let Some(data) = first.as_ref() {
+                assert!(data.as_slice() == t.contents, "changed buffered datagram");
+            } else {
+                *first = Some(t.contents.to_vec());
+            }
+            if self.attempts.fetch_add(1, Ordering::Relaxed) < 3 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        }
+
+        fn poll_recv(
+            &self,
+            _: &mut Context<'_>,
+            _: &mut [IoSliceMut<'_>],
+            _: &mut [RecvMeta],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            Ok(([127, 0, 0, 1], 4433).into())
+        }
+    }
+
+    // No await on this current-thread runtime: drive one deterministic
+    // step at a time before the spawned driver gets its first turn.
+    let ep = crate::tests::endpoint();
+    let pending = ep
+        .connect(([127, 0, 0, 1], 4434).into(), "localhost")
+        .unwrap();
+    let sock = Arc::new(Backpressure::default());
+    let mut io = DriverIo::new(sock.clone());
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut drive = || {
+        let mut state = pending.conn.as_ref().unwrap().state.lock("test transmit");
+        let result = state.drive_transmit(&mut cx, &mut io);
+        (result, state.buffered_transmit.is_some())
+    };
+    for attempt in 1..=3 {
+        let (again, buffered) = drive();
+        assert_eq!(
+            sock.attempts.load(Ordering::Relaxed),
+            attempt,
+            "repeated send under the same lock"
+        );
+        assert!(
+            again.unwrap(),
+            "a ready poll must schedule the buffered send"
+        );
+        assert!(buffered);
+    }
+    let (again, buffered) = drive();
+    assert!(!again.unwrap());
+    assert!(buffered);
+    let wake = sock
+        .waiter
+        .lock()
+        .unwrap()
+        .take()
+        .expect("missing readiness subscription");
+    assert!(wake.will_wake(Waker::noop()));
+    wake.wake();
+    let (result, buffered) = drive();
+    result.unwrap();
+    assert!(!buffered);
+    assert_eq!(sock.attempts.load(Ordering::Relaxed), 4);
+    assert_eq!(sock.polls.load(Ordering::Relaxed), 5);
 }

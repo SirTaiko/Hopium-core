@@ -268,7 +268,7 @@ async fn ip_blocking() {
 }
 
 /// Construct an endpoint suitable for connecting to itself
-fn endpoint() -> Endpoint {
+pub(super) fn endpoint() -> Endpoint {
     EndpointFactory::new().endpoint()
 }
 

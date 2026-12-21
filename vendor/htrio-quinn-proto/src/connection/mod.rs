@@ -468,6 +468,7 @@ impl Connection {
             false => 1,
             true => max_datagrams,
         };
+        self.stats.path.can_segment_udp = max_datagrams > 1;
         // One snapshot per call: a controller may retune pacing as packets are sent, but a stale
         // rate only governs the rest of this batch.
         let metrics = self.path.congestion.metrics();

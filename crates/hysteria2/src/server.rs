@@ -29,6 +29,8 @@ pub struct ServerConfig {
     ignore_client_bandwidth: bool,
     stream_send_budget: usize,
     stream_receive_window: u32,
+    #[cfg(test)]
+    pub(crate) disable_gso: bool,
     crypto: quinn::ServerConfig,
     #[cfg(target_os = "linux")]
     udp_sockets: usize,
@@ -71,6 +73,8 @@ impl ServerConfig {
             ignore_client_bandwidth: false,
             stream_send_budget: 64 * 1024 * 1024,
             stream_receive_window: crate::STREAM_RECEIVE_WINDOW,
+            #[cfg(test)]
+            disable_gso: false,
             crypto,
             #[cfg(target_os = "linux")]
             udp_sockets: 1,
@@ -350,6 +354,10 @@ impl Server {
                             let rate = Arc::new(crate::congestion::Rate::new(config.bbr_profile));
                             let mut quic = config.crypto.clone();
                             quic.transport = Arc::new(transport(rate.clone(), config.stream_receive_window));
+                            #[cfg(test)]
+                            if config.disable_gso {
+                                Arc::get_mut(&mut quic.transport).unwrap().enable_segmentation_offload(false);
+                            }
                             let accept=Phase::new("server.accept_initial");
                             let connecting = conn.accept_with(Arc::new(quic));
                             accept.finish(connecting.is_ok());
@@ -602,7 +610,7 @@ async fn authorize(
             .status(233)
             .header("hysteria-udp", "true")
             .header("hysteria-cc-rx", receive_header);
-        if rate.select_stream_turns(true) {
+        if rate.select_stream_turns(conn.stats().path.can_segment_udp) {
             response.header(wire::STREAM_TURN, "1")
         } else {
             response

@@ -31,6 +31,8 @@ pub struct ClientConfig {
     config: quinn::ClientConfig,
     receive_window: Option<u32>,
     stream_receive_window: u32,
+    #[cfg(test)]
+    pub(crate) disable_gso: bool,
     #[cfg(target_os = "linux")]
     receive_buffer: Option<usize>,
     #[cfg(any(target_os = "linux", windows))]
@@ -103,6 +105,8 @@ impl ClientConfig {
             config,
             receive_window: None,
             stream_receive_window: crate::STREAM_RECEIVE_WINDOW,
+            #[cfg(test)]
+            disable_gso: false,
             #[cfg(target_os = "linux")]
             receive_buffer: None,
             #[cfg(any(target_os = "linux", windows))]
@@ -264,6 +268,10 @@ impl ClientConfig {
         ));
         let mut quic_config = self.config.clone();
         let mut transport = transport(rate_switch.clone(), self.stream_receive_window);
+        #[cfg(test)]
+        if self.disable_gso {
+            transport.enable_segmentation_offload(false);
+        }
         if let Some(bytes) = self.receive_window {
             // Advertise the smaller MAX_DATA at the handshake. Shrinking
             // after authentication cannot revoke credit already granted.
@@ -319,7 +327,7 @@ impl ClientConfig {
         })
         .await?;
         rate_switch.set(rate);
-        rate_switch.select_stream_turns(turns);
+        rate_switch.select_stream_turns(turns && conn.stats().path.can_segment_udp);
         let router = Router::new(conn.clone(), false);
         let datagrams = udp.then(|| {
             tokio::spawn(router.clone().run(
@@ -746,26 +754,36 @@ async fn stream_turns_follow_the_authenticated_peer_and_local_profile() -> io::R
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
         let pem = cert.cert.pem();
         let auth = fastrand::u64(..).to_string();
-        for server_profile in [Standard, Conservative] {
-            let config = crate::ServerConfig::new(
+        // Loopback uses the same runtime for both endpoints. Linux kernels
+        // without UDP_SEGMENT must also pass the disabled-capability cases.
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let local_gso = quinn::Runtime::wrap_udp_socket(&quinn::TokioRuntime, socket)?
+            .max_transmit_segments() > 1;
+        let modes = [(Standard, false), (Standard, true), (Conservative, false)];
+        for (server_profile, server_off) in modes {
+            let mut config = crate::ServerConfig::new(
                 &pem,
                 &cert.signing_key.serialize_pem(),
                 vec![auth.clone()],
             )?
             .with_bbr(server_profile);
+            config.disable_gso = server_off;
             let server = crate::Server::bind(([127, 0, 0, 1], 0).into(), config)?;
-            for client_profile in [Standard, Conservative] {
-                let client = ClientConfig::new(
+            for (client_profile, client_off) in modes {
+                let mut config = ClientConfig::new(
                     "127.0.0.1".into(),
                     server.local_addr()?.port(),
                     "localhost".into(),
                     auth.clone(),
                     Some(pem.clone()),
                 )?
-                .with_bbr(client_profile)
-                .connect()
-                .await?;
+                .with_bbr(client_profile);
+                config.disable_gso = client_off;
+                let client = config.connect().await?;
                 let expected = if cfg!(target_os = "linux")
+                    && local_gso
+                    && !server_off
+                    && !client_off
                     && server_profile == Standard
                     && client_profile == Standard
                 {
@@ -775,7 +793,8 @@ async fn stream_turns_follow_the_authenticated_peer_and_local_profile() -> io::R
                 };
                 assert_eq!(
                     client.lifetime.conn.congestion_state().max_stream_turn(),
-                    expected
+                    expected,
+                    "server={server_profile:?} off={server_off}, client={client_profile:?} off={client_off}"
                 );
             }
             server.shutdown().await;

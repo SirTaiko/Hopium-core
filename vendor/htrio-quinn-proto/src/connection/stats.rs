@@ -157,6 +157,9 @@ pub struct PathStats {
     pub black_holes_detected: u64,
     /// Largest UDP payload size the path currently supports
     pub current_mtu: u16,
+    /// The latest transmit poll allowed UDP segmentation on this socket
+    /// and transport, before applying the controller's current send budget.
+    pub can_segment_udp: bool,
 }
 
 /// Connection statistics

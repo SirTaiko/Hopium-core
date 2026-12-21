@@ -75,3 +75,8 @@ this feedback is applied before the next MTU update.
 
 Run the protocol tests from this directory with
 `cargo test --locked --lib --no-default-features --features rustls-ring`.
+
+`PathStats::can_segment_udp` records whether the most recent transmit poll
+allowed multiple UDP segments after applying the transport policy and the
+socket limit. It is independent of temporary pacing limits. HY2 uses this
+observation when negotiating stream turns during authentication.

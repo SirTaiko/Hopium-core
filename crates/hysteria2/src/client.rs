@@ -294,7 +294,7 @@ impl ClientConfig {
                 }
                 io::Error::other(error)
             })?;
-        let (mut driver, sender, udp, rate) = stage("client.auth", async {
+        let (mut driver, sender, udp, rate, turns) = stage("client.auth", async {
             let (driver, mut sender) = auth_builder()
                 .build::<_, _, Bytes>(h3_quinn::Connection::new(conn.clone()))
                 .await
@@ -314,10 +314,12 @@ impl ClientConfig {
                 ));
             }
             let (udp, rate) = wire::response_limits(resp.headers(), self.transmit_bytes_per_second);
-            Ok::<_, io::Error>((driver, sender, udp, rate))
+            let turns = wire::supports_stream_turns(resp.headers());
+            Ok::<_, io::Error>((driver, sender, udp, rate, turns))
         })
         .await?;
         rate_switch.set(rate);
+        rate_switch.select_stream_turns(turns);
         let router = Router::new(conn.clone(), false);
         let datagrams = udp.then(|| {
             tokio::spawn(router.clone().run(
@@ -614,6 +616,54 @@ impl TcpReservation {
             io::Error::new(io::ErrorKind::TimedOut, "Hysteria2 handshake deadline")
         })?
     }
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn stream_turns_follow_the_authenticated_peer_and_local_profile() -> io::Result<()> {
+    use crate::BbrProfile::{Conservative, Standard};
+
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let pem = cert.cert.pem();
+        let auth = fastrand::u64(..).to_string();
+        for server_profile in [Standard, Conservative] {
+            let config = crate::ServerConfig::new(
+                &pem,
+                &cert.signing_key.serialize_pem(),
+                vec![auth.clone()],
+            )?
+            .with_bbr(server_profile);
+            let server = crate::Server::bind(([127, 0, 0, 1], 0).into(), config)?;
+            for client_profile in [Standard, Conservative] {
+                let client = ClientConfig::new(
+                    "127.0.0.1".into(),
+                    server.local_addr()?.port(),
+                    "localhost".into(),
+                    auth.clone(),
+                    Some(pem.clone()),
+                )?
+                .with_bbr(client_profile)
+                .connect()
+                .await?;
+                let expected = if cfg!(target_os = "linux")
+                    && server_profile == Standard
+                    && client_profile == Standard
+                {
+                    12
+                } else {
+                    1
+                };
+                assert_eq!(
+                    client.lifetime.conn.congestion_state().max_stream_turn(),
+                    expected
+                );
+            }
+            server.shutdown().await;
+        }
+        Ok::<_, io::Error>(())
+    })
+    .await?
 }
 
 #[cfg(feature = "server")]

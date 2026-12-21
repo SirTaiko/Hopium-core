@@ -102,6 +102,8 @@ pub struct StreamsState {
     pub(super) send_streams: usize,
     /// Streams with outgoing data queued, sorted by priority
     pub(super) pending: PendingStreamsQueue,
+    /// Maximum STREAM fragments per equal-priority turn in this transmit poll.
+    stream_turn: u8,
 
     events: VecDeque<StreamEvent>,
     /// Streams blocked on connection-level flow control or stream window space
@@ -170,6 +172,7 @@ impl StreamsState {
             next_reported_remote: [0, 0],
             send_streams: 0,
             pending: PendingStreamsQueue::new(),
+            stream_turn: 1,
             events: VecDeque::new(),
             connection_blocked: Vec::new(),
             max_data: 0,
@@ -615,6 +618,25 @@ impl StreamsState {
         }
     }
 
+    pub(crate) fn tune_stream_turn(
+        &mut self,
+        cap: u8,
+        datagrams: usize,
+        mtu: u16,
+        rate: Option<u64>,
+    ) {
+        // Divide a nominal 2 ms pacing budget across queued streams.
+        // Congestion control and pacing still govern every datagram.
+        const ROUNDS_PER_SECOND: u64 = 500;
+        let n = self.pending.len();
+        self.stream_turn = if cap <= 1 || datagrams <= 1 || n < 2 {
+            1
+        } else {
+            let budget = rate.unwrap_or_default() / ROUNDS_PER_SECOND / u64::from(mtu) / n as u64;
+            budget.clamp(1, u64::from(cap)) as u8
+        };
+    }
+
     pub(crate) fn write_stream_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -632,11 +654,11 @@ impl StreamsState {
 
             // Pop the stream of the highest priority that currently has pending data
             // If the stream still has some pending data left after writing, it will be reinserted, otherwise not
-            let Some(stream) = self.pending.pop() else {
+            let Some(queued) = self.pending.pop() else {
                 break;
             };
 
-            let id = stream.id;
+            let id = queued.id;
 
             let stream = match self.send.get_mut(&id).and_then(|s| s.as_mut()) {
                 Some(s) => s,
@@ -662,14 +684,20 @@ impl StreamsState {
             }
 
             if stream.is_pending() {
-                // If the stream still has pending data, reinsert it, possibly with an updated priority value
-                // Fairness with other streams is achieved by implementing round-robin scheduling,
-                // so that the other streams will have a chance to write data
-                // before we touch this stream again.
-                if fair {
-                    self.pending.push_pending(id, stream.priority);
-                } else {
+                // Keep the existing unfair path. In fair mode, rotate when
+                // this turn is spent or the application changed the priority.
+                if !fair {
                     self.pending.reinsert_pending(id, stream.priority);
+                } else if queued.turns + 1 < self.stream_turn && queued.priority == stream.priority
+                {
+                    // Preserve recency for a bounded turn. A new higher-priority
+                    // stream can preempt this one even between adjacent packets.
+                    self.pending.streams.push(super::PendingStream {
+                        turns: queued.turns + 1,
+                        ..queued
+                    });
+                } else {
+                    self.pending.push_pending(id, stream.priority);
                 }
             }
 
@@ -1786,6 +1814,110 @@ mod tests {
 
         assert!(!server.can_send_stream_data());
         assert_eq!(server.pending.len(), 0);
+    }
+
+    #[test]
+    fn equal_priority_streams_rotate_after_the_selected_turn() {
+        let mut server = make(Side::Server);
+        server.set_params(&TransportParameters {
+            initial_max_streams_uni: 8u32.into(),
+            initial_max_data: VarInt::MAX,
+            initial_max_stream_data_uni: VarInt::MAX,
+            ..TransportParameters::default()
+        });
+        let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+        let mut ids = Vec::new();
+        for _ in 0..8 {
+            let id = Streams {
+                state: &mut server,
+                conn_state: &state,
+            }
+            .open(Dir::Uni)
+            .unwrap();
+            ids.push(id);
+            let mut s = SendStream {
+                id,
+                state: &mut server,
+                pending: &mut pending,
+                conn_state: &state,
+            };
+            assert_eq!(s.write(&[1; 40 * 1024]), Ok(40 * 1024));
+        }
+        server.tune_stream_turn(12, 44, 1200, Some(100_000_000));
+        let mut order = Vec::new();
+        for _ in 0..192 {
+            let frames = server.write_stream_frames(&mut Vec::new(), 1200, true);
+            assert_eq!(frames.len(), 1);
+            order.push(frames[0].id);
+        }
+        let expected = ids
+            .iter()
+            .copied()
+            .cycle()
+            .take(16)
+            .flat_map(|id| [id; 12])
+            .collect::<Vec<_>>();
+        assert_eq!(order, expected);
+    }
+
+    #[test]
+    fn stream_turn_respects_pacing_and_preemption() {
+        let mut server = make(Side::Server);
+        server.set_params(&TransportParameters {
+            initial_max_streams_uni: 3u32.into(),
+            initial_max_data: VarInt::MAX,
+            initial_max_stream_data_uni: VarInt::MAX,
+            ..TransportParameters::default()
+        });
+        let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            ids.push(
+                Streams {
+                    state: &mut server,
+                    conn_state: &state,
+                }
+                .open(Dir::Uni)
+                .unwrap(),
+            );
+        }
+        for &id in &ids[..2] {
+            let mut s = SendStream {
+                id,
+                state: &mut server,
+                pending: &mut pending,
+                conn_state: &state,
+            };
+            s.write(&[1; 32768]).unwrap();
+        }
+        assert_eq!(server.stream_turn, 1);
+        for (limit, segments, rate, want) in [
+            (12, 1, Some(100_000_000), 1),
+            (12, 44, None, 1),
+            (12, 44, Some(100_000), 1),
+            (1, 44, Some(100_000_000), 1),
+            (12, 44, Some(3_600_000), 3),
+            (12, 44, Some(100_000_000), 12),
+        ] {
+            server.tune_stream_turn(limit, segments, 1200, rate);
+            assert_eq!(server.stream_turn, want);
+        }
+        assert_eq!(
+            server.write_stream_frames(&mut Vec::new(), 1200, true)[0].id,
+            ids[0]
+        );
+        let mut urgent = SendStream {
+            id: ids[2],
+            state: &mut server,
+            pending: &mut pending,
+            conn_state: &state,
+        };
+        urgent.set_priority(1).unwrap();
+        urgent.write(&[3; 4096]).unwrap();
+        assert_eq!(
+            server.write_stream_frames(&mut Vec::new(), 1200, true)[0].id,
+            ids[2]
+        );
     }
 
     #[test]

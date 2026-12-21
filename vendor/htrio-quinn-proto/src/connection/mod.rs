@@ -479,6 +479,12 @@ impl Connection {
             None => max_datagrams,
         };
 
+        self.streams.tune_stream_turn(
+            self.path.congestion.max_stream_turn(),
+            max_datagrams,
+            self.path.current_mtu(),
+            metrics.pacer_rate,
+        );
         let mut num_datagrams = 0;
         // Position in `buf` of the first byte of the current UDP datagram. When coalescing QUIC
         // packets, this can be earlier than the start of the current QUIC packet.

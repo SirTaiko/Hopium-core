@@ -412,6 +412,7 @@ impl PendingStreamsQueue {
 
         self.next = Some(PendingStream {
             priority,
+            turns: 0,
             recency: self.recency, // the value here doesn't really matter
             id,
         });
@@ -430,6 +431,7 @@ impl PendingStreamsQueue {
         self.recency -= 1;
         self.streams.push(PendingStream {
             priority,
+            turns: 0,
             recency: self.recency,
             id,
         });
@@ -448,7 +450,6 @@ impl PendingStreamsQueue {
         self.next.iter().chain(self.streams.iter())
     }
 
-    #[cfg(test)]
     fn len(&self) -> usize {
         self.streams.len() + self.next.is_some() as usize
     }
@@ -467,6 +468,8 @@ struct PendingStream {
     /// previous lowest recency value, such that all other streams of this priority will get processed once before we get back
     /// round to this one
     recency: u64,
+    /// Packets already issued on this turn. Recency remains unique.
+    turns: u8,
     /// The ID of the stream
     // The way this type is used ensures that every instance has a unique `recency` value, so this field should be kept below
     // the `priority` and `recency` fields, so that it does not interfere with the behaviour of the `Ord` derive

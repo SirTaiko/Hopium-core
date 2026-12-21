@@ -5,6 +5,16 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(crate) const MAX_ADDRESS: usize = 2048;
 
+// Optional scheduling capability on a successful HY2 authentication response.
+// Legacy servers and unknown or repeated values retain the original behavior.
+pub(crate) const STREAM_TURN: &str = "hopium-stream-turn";
+
+pub(crate) fn supports_stream_turns(headers: &http::HeaderMap) -> bool {
+    let values = headers.get_all(STREAM_TURN);
+    let mut iter = values.iter();
+    iter.next().is_some_and(|v| v == "1") && iter.next().is_none()
+}
+
 // These are optional transport hints on an authenticated HTTP/3 exchange.
 // A missing or unrecognised hint cannot grant UDP or raise a local rate.
 pub(crate) fn peer_rate(headers: &http::HeaderMap) -> u64 {
@@ -105,6 +115,20 @@ pub(crate) async fn field(
 mod tests {
     use super::*;
     use http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn scheduling_capability_is_optional_and_unambiguous() {
+        let mut h = HeaderMap::new();
+        assert!(!supports_stream_turns(&h));
+        for value in ["", "2", "1, 1", "true"] {
+            h.insert(STREAM_TURN, value.parse().unwrap());
+            assert!(!supports_stream_turns(&h));
+        }
+        h.insert(STREAM_TURN, "1".parse().unwrap());
+        assert!(supports_stream_turns(&h));
+        h.append(STREAM_TURN, "1".parse().unwrap());
+        assert!(!supports_stream_turns(&h));
+    }
 
     #[test]
     fn response_accepts_only_positive_udp_spellings() {

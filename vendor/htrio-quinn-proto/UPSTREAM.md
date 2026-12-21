@@ -62,5 +62,11 @@ Check read ordering before removing the receive half from the stream map.
 An invalid ordered read following an unordered one still returns
 IllegalOrderedRead and preserves the remaining data and final offset.
 
+A controller can opt into bounded turns for equal-priority STREAM frames.
+The default remains one frame. A larger turn requires explicit pacing and
+segmentation support. It retains the original queue position for a bounded
+number of transmissions, so higher-priority streams can still preempt it.
+The pacing and congestion checks are unchanged.
+
 Run the protocol tests from this directory with
 `cargo test --locked --lib --no-default-features --features rustls-ring`.

@@ -598,10 +598,15 @@ async fn authorize(
         } else {
             config.receive_bytes_per_second.to_string()
         };
-        http::Response::builder()
+        let response = http::Response::builder()
             .status(233)
             .header("hysteria-udp", "true")
-            .header("hysteria-cc-rx", receive_header)
+            .header("hysteria-cc-rx", receive_header);
+        if rate.select_stream_turns(true) {
+            response.header(wire::STREAM_TURN, "1")
+        } else {
+            response
+        }
     } else {
         http::Response::builder().status(404)
     }

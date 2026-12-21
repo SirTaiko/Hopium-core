@@ -105,6 +105,12 @@ pub trait Controller: Send + Sync {
     /// Number of ack-eliciting bytes that may be in flight
     fn window(&self) -> u64;
 
+    /// Optional upper bound on packets per equal-priority STREAM turn.
+    /// The default keeps packet-by-packet round robin.
+    fn max_stream_turn(&self) -> u8 {
+        1
+    }
+
     /// Retrieve implementation-specific metrics
     ///
     /// Populates `qlog` traces, and is read on every transmit poll for pacing controls, so it must

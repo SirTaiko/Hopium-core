@@ -11,7 +11,7 @@ use std::{
     io,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -26,6 +26,9 @@ pub(crate) fn bytes_per_second(mbps: u64) -> io::Result<u64> {
 }
 
 const HANDSHAKE: u64 = u64::MAX;
+// A dozen normal path MTUs cover approximately one 16 KiB TLS record.
+// Quinn shortens the turn for a low pacing budget or many queued streams.
+const MAX_STREAM_TURN: u8 = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CongestionControl {
@@ -36,6 +39,7 @@ pub enum CongestionControl {
 pub(crate) struct Rate {
     probe: bool,
     selected: AtomicU64,
+    stream_turn: AtomicU8,
     profile: crate::BbrProfile,
 }
 impl Rate {
@@ -43,6 +47,7 @@ impl Rate {
         Self {
             profile,
             selected: AtomicU64::new(HANDSHAKE),
+            stream_turn: AtomicU8::new(1),
             probe: false,
         }
     }
@@ -55,8 +60,22 @@ impl Rate {
         }
     }
     pub fn set(&self, bytes_per_second: u64) {
+        self.stream_turn.store(1, Ordering::Relaxed);
         self.selected.store(bytes_per_second, Ordering::Relaxed);
     }
+
+    // A compatible peer cannot set our pacing rate or turn size.
+    pub(crate) fn select_stream_turns(&self, compatible: bool) -> bool {
+        let enabled = compatible
+            && cfg!(target_os = "linux")
+            && self.profile == crate::BbrProfile::Standard
+            && self.get() == 0;
+        let cap = if enabled { MAX_STREAM_TURN } else { 1 };
+        self.stream_turn.store(cap, Ordering::Relaxed);
+        tracing::debug!(cap, "Hysteria2 stream scheduler");
+        enabled
+    }
+
     fn get(&self) -> u64 {
         self.selected.load(Ordering::Relaxed)
     }
@@ -285,6 +304,10 @@ impl Controller for Negotiated {
         (bdp as u64).saturating_add(u64::from(self.mtu) + 1)
     }
 
+    fn max_stream_turn(&self) -> u8 {
+        self.mode.stream_turn.load(Ordering::Relaxed)
+    }
+
     fn metrics(&self) -> ControllerMetrics {
         if self.mode.get() == HANDSHAKE {
             return self.handshake.metrics();
@@ -337,6 +360,27 @@ impl Controller for Negotiated {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stream_turns_require_compatible_standard_bbr() {
+        use crate::BbrProfile::*;
+        for profile in [Standard, Conservative, Aggressive] {
+            let rate = Arc::new(Rate::new(profile));
+            let controller = rate.clone().build(Instant::now(), 1200);
+            assert!(!rate.select_stream_turns(true));
+            assert_eq!(controller.max_stream_turn(), 1);
+            rate.set(0);
+            assert_eq!(controller.max_stream_turn(), 1);
+            let enabled = cfg!(target_os = "linux") && profile == Standard;
+            assert!(!rate.select_stream_turns(false));
+            assert_eq!(controller.max_stream_turn(), 1);
+            assert_eq!(rate.select_stream_turns(true), enabled);
+            assert_eq!(controller.max_stream_turn(), if enabled { 12 } else { 1 });
+            rate.set(125_000);
+            assert!(!rate.select_stream_turns(true));
+            assert_eq!(controller.max_stream_turn(), 1);
+        }
+    }
+
     #[test]
     fn pacing_is_independent_of_window_and_compensates_observed_packet_loss() {
         let rate = Arc::new(Rate::new(Default::default()));

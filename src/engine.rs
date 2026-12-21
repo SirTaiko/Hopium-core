@@ -906,6 +906,48 @@ pub(crate) struct Flow {
     id: u64,
     pub cancel: CancellationToken,
 }
+#[cfg(target_os = "linux")]
+fn tune_hy2_local_producer(tcp: &TcpStream) {
+    // Loopback can autotune a multi-MiB receive queue before other
+    // sessions join. Keep backpressure close to the local producer.
+    // Leave network paths and smaller existing limits untouched.
+    const LOCAL_BUFFER: usize = 64 * 1024;
+    if tcp
+        .local_addr()
+        .is_ok_and(|a| a.ip().to_canonical().is_loopback())
+        && tcp
+            .peer_addr()
+            .is_ok_and(|a| a.ip().to_canonical().is_loopback())
+    {
+        let sock = socket2::SockRef::from(tcp);
+        if sock.recv_buffer_size().is_ok_and(|n| n >= LOCAL_BUFFER * 2) {
+            let _ = sock.set_recv_buffer_size(LOCAL_BUFFER);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn hy2_local_producer_does_not_accumulate_multi_megabyte_receive_windows() -> io::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let _peer = TcpStream::connect(listener.local_addr()?).await?;
+    let (tcp, _) = listener.accept().await?;
+    let sock = socket2::SockRef::from(&tcp);
+    sock.set_recv_buffer_size(192 * 1024)?;
+    let large = sock.recv_buffer_size()?;
+    assert!(large > 128 * 1024);
+    tune_hy2_local_producer(&tcp);
+    assert!(
+        sock.recv_buffer_size()? <= 128 * 1024,
+        "unbounded local autotuning"
+    );
+    sock.set_recv_buffer_size(8 * 1024)?;
+    let small = sock.recv_buffer_size()?;
+    tune_hy2_local_producer(&tcp);
+    assert_eq!(sock.recv_buffer_size()?, small);
+    Ok(())
+}
+
 impl Flow {
     pub fn out(&self) -> Option<&Outbound> {
         self.index.map(|i| &self.snapshot.cfg.outbounds[i])
@@ -1024,6 +1066,11 @@ impl Flow {
                 }
                 // This path bypasses Meter. Count accepted QUIC writes and
                 // ordered QUIC reads, including the sniffed TCP prefix.
+                if self.snapshot.clients.len() > 1
+                    && let Some(tcp) = local.plain_socket()
+                {
+                    tune_hy2_local_producer(tcp);
+                }
                 let (input, output) = local.split_for_relay();
                 Some(
                     quic.relay_tcp(input, output, |n| self.sent(n), |n| self.received(n))
@@ -1036,6 +1083,7 @@ impl Flow {
                 // path. Do not start consuming QUIC a second time in that case.
                 let quic = source.downcast_mut::<Replay<hy::Stream>>()?.drained_mut()?;
                 let dst = (&mut *meter.stream as &mut dyn Any).downcast_mut::<TcpStream>()?;
+                tune_hy2_local_producer(dst);
                 if let Err(e) = dst.set_nodelay(true) {
                     return Some(Err(e));
                 }

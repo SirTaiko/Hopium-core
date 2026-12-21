@@ -259,6 +259,12 @@ impl Controller for Negotiated {
             _ => self.update_delivery(now),
         }
     }
+    fn on_ack_frame_complete(&mut self) {
+        if self.mode.get() == 0 {
+            self.feedback.get_mut().unwrap().finish();
+        }
+    }
+
     fn on_congestion_event(&mut self, now: Instant, sent: Instant, persistent: bool, lost: u64) {
         match self.mode.get() {
             HANDSHAKE => self
@@ -289,8 +295,7 @@ impl Controller for Negotiated {
             // Quinn counts the pending datagram in its admission test. The reference
             // permits sending one datagram whenever prior flight is below cwnd.
             0 => {
-                let mut feedback = self.feedback.lock().unwrap();
-                feedback.finish();
+                let feedback = self.feedback.lock().unwrap();
                 return feedback.sender.window().saturating_add(u64::from(self.mtu));
             }
             _ => {}
@@ -314,8 +319,7 @@ impl Controller for Negotiated {
         }
         let mut metrics = ControllerMetrics::default();
         if self.mode.get() == 0 {
-            let mut feedback = self.feedback.lock().unwrap();
-            feedback.finish();
+            let feedback = self.feedback.lock().unwrap();
             metrics.congestion_window =
                 feedback.sender.window().saturating_add(u64::from(self.mtu));
             let mut pace = (feedback.sender.pacing() / 8).max(65_536);
@@ -360,6 +364,73 @@ impl Controller for Negotiated {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn feedback_controller(start: Instant) -> Box<Negotiated> {
+        let mode = Arc::new(Rate::new(Default::default()));
+        mode.set(0);
+        mode.build(start, 1200)
+            .into_any()
+            .downcast::<Negotiated>()
+            .ok()
+            .unwrap()
+    }
+
+    #[test]
+    fn statistics_cannot_change_the_next_mtu_update() {
+        let run = |observe| {
+            let start = Instant::now();
+            let mut cc = feedback_controller(start);
+            let sent = start + Duration::from_millis(1);
+            let ack = start + Duration::from_millis(2);
+            let later = start + Duration::from_millis(3);
+            cc.on_packet_sent(sent, 1200, 10, SpaceId::Data);
+            cc.on_packet_sent(sent, 1452, 11, SpaceId::Data);
+            cc.feedback
+                .get_mut()
+                .unwrap()
+                .acked(Negotiated::nanos(start, ack), 10, 1200);
+            cc.on_end_acks(ack, 1452, false, Some(10));
+            cc.on_ack_frame_complete();
+            // No intervening poll_transmit while a UDP transmit is buffered.
+            if observe {
+                let _ = cc.window();
+            }
+            // Quinn reports a successful MTU probe before the corresponding
+            // packet acknowledgement reaches the congestion controller.
+            cc.on_mtu_update(1452);
+            cc.feedback
+                .get_mut()
+                .unwrap()
+                .acked(Negotiated::nanos(start, later), 11, 1452);
+            cc.on_end_acks(later, 0, false, Some(11));
+            cc.on_ack_frame_complete();
+            cc.window()
+        };
+        assert_eq!(run(false), run(true));
+        assert_eq!(run(false), 32 * 1200 + 1200 + 1452 + 1452);
+    }
+
+    #[test]
+    fn window_queries_do_not_split_ack_and_loss_feedback() {
+        let start = Instant::now();
+        let mut cc = feedback_controller(start);
+        let sent = start + Duration::from_millis(1);
+        let now = start + Duration::from_millis(2);
+        let before = cc.window();
+        cc.on_packet_sent(sent, 1200, 10, SpaceId::Data);
+        cc.on_packet_sent(sent, 1200, 11, SpaceId::Data);
+        cc.feedback
+            .get_mut()
+            .unwrap()
+            .acked(Negotiated::nanos(start, now), 11, 1200);
+        cc.on_end_acks(now, 1200, false, Some(11));
+        assert_eq!(cc.window(), before);
+        assert_eq!(cc.metrics().congestion_window, before);
+        cc.on_packet_lost(now, 1200, 10, SpaceId::Data);
+        cc.on_congestion_event(now, sent, false, 1200);
+        cc.on_ack_frame_complete();
+        assert_eq!(cc.window(), before + 1200);
+    }
+
     #[test]
     fn stream_turns_require_compatible_standard_bbr() {
         use crate::BbrProfile::*;

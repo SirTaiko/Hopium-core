@@ -1,8 +1,8 @@
 use crate::{BbrProfile, bbr::Sender};
 
 /// Quinn emits an ACK batch before detecting packets lost by that same ACK.
-/// Keep the batch until loss detection or the next model read, so recovery sees
-/// both halves together. Data packet numbers preceding activation belong to the handshake.
+/// Apply it after loss detection even if the socket cannot send. Statistics
+/// only read the committed model. Data packets before activation belong to the handshake.
 #[derive(Clone)]
 pub(crate) struct Feedback {
     pub(super) probe: Option<Box<super::startup::Probe>>,
@@ -56,6 +56,9 @@ impl Feedback {
         }
         if size != 0 && self.first_number.is_some_and(|first| number >= first) {
             self.time = Some(now);
+            // Withdraw an unconfirmed upload estimate on the loss itself,
+            // even for loss-only feedback with no subsequent ACK frame.
+            self.sender.cancel_upload_start();
             self.lost.push((number, size));
         }
     }

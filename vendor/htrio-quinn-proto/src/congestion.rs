@@ -47,6 +47,11 @@ pub trait Controller: Send + Sync {
     ) {
     }
 
+    /// One ACK frame and its associated loss and ECN processing are complete.
+    /// This also fires for a batch without losses, before a later ACK or
+    /// application observation can change the pending controller state.
+    fn on_ack_frame_complete(&mut self) {}
+
     /// One ack-eliciting packet was just sent
     ///
     /// Unlike [`Controller::on_sent`], which summarizes a batch of datagrams, this is called once

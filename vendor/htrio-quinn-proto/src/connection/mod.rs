@@ -1650,6 +1650,7 @@ impl Connection {
             }
         }
 
+        self.path.congestion.on_ack_frame_complete();
         self.set_loss_detection_timer(now);
         Ok(())
     }

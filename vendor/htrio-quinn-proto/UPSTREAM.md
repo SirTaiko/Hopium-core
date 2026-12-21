@@ -68,5 +68,10 @@ segmentation support. It retains the original queue position for a bounded
 number of transmissions, so higher-priority streams can still preempt it.
 The pacing and congestion checks are unchanged.
 
+The default no-op Controller::on_ack_frame_complete hook runs after the
+frame's ACK, loss and ECN processing. The HY2 adapter commits any pending
+feedback there. Reading connection statistics no longer determines whether
+this feedback is applied before the next MTU update.
+
 Run the protocol tests from this directory with
 `cargo test --locked --lib --no-default-features --features rustls-ring`.

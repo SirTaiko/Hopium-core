@@ -584,17 +584,20 @@ impl TcpReservation {
                 Ok(recv)
             });
             let recv = if fast_open {
-                crate::Receive::Opening(Box::pin(async move {
-                    tokio::time::timeout_at(expires, confirmation)
-                        .await
-                        .map_err(|_| {
-                            expired("client.fast_confirm");
-                            io::Error::new(
-                                io::ErrorKind::TimedOut,
-                                "Hysteria2 TCP confirmation deadline",
-                            )
-                        })?
-                }))
+                crate::Receive::Opening {
+                    blocked: None,
+                    confirmation: Box::pin(async move {
+                        tokio::time::timeout_at(expires, confirmation)
+                            .await
+                            .map_err(|_| {
+                                expired("client.fast_confirm");
+                                io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "Hysteria2 TCP confirmation deadline",
+                                )
+                            })?
+                    }),
+                }
             } else {
                 crate::Receive::Ready(confirmation.await?)
             };
@@ -616,6 +619,122 @@ impl TcpReservation {
             io::Error::new(io::ErrorKind::TimedOut, "Hysteria2 handshake deadline")
         })?
     }
+}
+
+#[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn fast_open_timeout_wakes_transport_writer_without_group() -> io::Result<()> {
+    transport_timeout(false).await
+}
+
+#[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn fast_open_timeout_wakes_transport_writer_with_group() -> io::Result<()> {
+    transport_timeout(true).await
+}
+
+#[cfg(all(test, feature = "server", any(target_os = "linux", windows)))]
+async fn transport_timeout(grouped: bool) -> io::Result<()> {
+    use std::{
+        pin::Pin,
+        task::{Context, Poll, Wake, Waker},
+        time::Duration,
+    };
+    use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    const WINDOW: u32 = 256 * 1024;
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let pem = cert.cert.pem();
+    let auth = fastrand::u64(..).to_string();
+    let server = crate::Server::bind(
+        ([127, 0, 0, 1], 0).into(),
+        crate::ServerConfig::new(&pem, &cert.signing_key.serialize_pem(), vec![auth.clone()])?
+            .with_quic_stream_receive_window(WINDOW)?,
+    )?;
+    let config = ClientConfig::new(
+        "127.0.0.1".into(),
+        server.local_addr()?.port(),
+        "localhost".into(),
+        auth,
+        Some(pem),
+    )?;
+
+    {
+        let mut config = config;
+        if grouped {
+            config = config.with_upload_group(crate::UploadGroup::default());
+        }
+        let client = config.connect().await?;
+        let mut slot = Client::reserve_tcp_on_any(std::slice::from_ref(&client)).await?;
+        // Expire only this reservation. The QUIC idle timer stays well in the future.
+        slot.expires = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut local = slot.send_request("127.0.0.1:8080", true).await?;
+        let crate::Request::Tcp(request) = server.accept().await? else {
+            panic!("expected TCP");
+        };
+        // Keep the request alive without accepting it, sending STOP_SENDING or
+        // consuming the queued payload. Arm the reader separately from the writer.
+        tokio::time::pause();
+        let mut read = Context::from_waker(Waker::noop());
+        let mut byte = [0];
+        let mut buf = ReadBuf::new(&mut byte);
+        assert!(
+            Pin::new(&mut local)
+                .poll_read(&mut read, &mut buf)
+                .is_pending()
+        );
+        let mut chunk = Bytes::from(vec![7; WINDOW as usize + 64]);
+        while let Poll::Ready(result) = local.poll_write_chunk(&mut read, &mut chunk) {
+            assert_ne!(result?, 0);
+        }
+        assert!(!chunk.is_empty());
+        assert_eq!(local.credit.is_some(), grouped);
+        assert!(
+            !local
+                .credit
+                .as_ref()
+                .is_some_and(crate::credit::Writer::waiting_for_credit)
+        );
+        let blocked = Arc::new(Counter::default());
+        let writer = Waker::from(blocked.clone());
+        let mut write = Context::from_waker(&writer);
+        let poll = if grouped {
+            local.poll_write_chunk(&mut write, &mut chunk)
+        } else {
+            Pin::new(&mut local).poll_write(&mut write, &chunk)
+        };
+        assert!(poll.is_pending());
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert!(!client.is_closed());
+        assert!(futures_util::poll!(Box::pin(local.send.stopped())).is_pending());
+        // No driver can run between the timeout and the wake check.
+        blocked.0.store(0, Ordering::Relaxed);
+        let Poll::Ready(Err(error)) = Pin::new(&mut local).poll_read(&mut read, &mut buf) else {
+            panic!("expected local confirmation timeout");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(blocked.0.load(Ordering::Relaxed), 1, "grouped={grouped}");
+        assert!(matches!(
+            local.poll_write_chunk(&mut write, &mut chunk),
+            Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::ConnectionAborted
+        ));
+        assert_eq!(
+            local.write(b"x").await.unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        assert_eq!(blocked.0.load(Ordering::Relaxed), 1);
+        drop(request);
+        tokio::time::resume();
+    }
+    Ok(())
 }
 
 #[cfg(feature = "server")]

@@ -67,7 +67,6 @@ impl AsRef<[u8]> for Retained {
 }
 
 impl Writer {
-    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn waiting_for_credit(&self) -> bool {
         self.queued.is_some()
     }
@@ -482,6 +481,45 @@ mod tests {
     #[tokio::test]
     async fn connection_close_interrupts_client_credit_wait() -> io::Result<()> {
         cancel_credit_wait(false, true).await
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    #[tokio::test]
+    async fn fast_open_drops_transport_waiter_on_confirmation_or_fin() -> io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        const BLOCK: usize = 128 * 1024;
+        let (_, config, server) = loopback(8 * BLOCK, (2 * BLOCK) as u32)?;
+        let client = config.connect().await?;
+        for finish_first in [false, true] {
+            let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let crate::Request::Tcp(req) = server.accept().await? else {
+                panic!("expected TCP");
+            };
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut data = Bytes::from(vec![1; 3 * BLOCK]);
+            while let Poll::Ready(n) = local.poll_write_chunk(&mut cx, &mut data) {
+                assert_ne!(n?, 0);
+            }
+            assert!(matches!(
+                local.recv,
+                crate::Receive::Opening {
+                    blocked: Some(_),
+                    ..
+                }
+            ));
+            if finish_first {
+                local.shutdown().await?;
+                assert!(matches!(
+                    local.recv,
+                    crate::Receive::Opening { blocked: None, .. }
+                ));
+            }
+            let _remote = req.accept().await?;
+            poll_fn(|cx| local.recv.poll_confirm(cx)).await?;
+            assert!(matches!(local.recv, crate::Receive::Ready(_)));
+        }
+        Ok(())
     }
 
     #[cfg(all(feature = "server", any(target_os = "linux", windows)))]

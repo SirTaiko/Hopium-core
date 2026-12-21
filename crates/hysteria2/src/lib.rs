@@ -38,7 +38,7 @@ use std::{
     io,
     pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -130,7 +130,31 @@ impl Stream {
         }
     }
 
+    fn track_write(&mut self, cx: &Context<'_>, pending: bool) {
+        #[cfg(any(target_os = "linux", windows))]
+        Self::writer_waiting(self._client.as_deref(), self.credit.as_ref(), pending);
+        if let Receive::Opening { blocked, .. } = &mut self.recv {
+            // A pool wait already owns the writer's waker. Only retain a
+            // transport waiter, and only until confirmation, progress or FIN.
+            if pending
+                && !self
+                    .credit
+                    .as_ref()
+                    .is_some_and(credit::Writer::waiting_for_credit)
+            {
+                match blocked {
+                    Some(w) => w.clone_from(cx.waker()),
+                    None => *blocked = Some(cx.waker().clone()),
+                }
+            } else {
+                *blocked = None;
+            }
+        }
+    }
+
     fn failed_confirmation(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        Self::writer_waiting(self._client.as_deref(), None, false);
         // A cancelled fast-open write can leave a partial pool grant behind.
         // The read half may observe rejection before the writer is polled.
         if let Some(writer) = self.credit.as_mut().and_then(credit::Writer::release_wait) {
@@ -159,12 +183,7 @@ impl Stream {
             return Poll::Ready(Ok(0));
         }
         let poll = credit::poll_chunk(cx, &mut self.send, &mut self.credit, chunk);
-        #[cfg(any(target_os = "linux", windows))]
-        Self::writer_waiting(
-            self._client.as_deref(),
-            self.credit.as_ref(),
-            poll.is_pending(),
-        );
+        self.track_write(cx, poll.is_pending());
         let written = std::task::ready!(poll)?;
         #[cfg(windows)]
         self.uploaded(written);
@@ -177,23 +196,41 @@ impl Stream {
 // parsing, and dropping the stream also drops the pending receive half.
 enum Receive {
     Ready(RecvStream),
-    Opening(Pin<Box<dyn Future<Output = io::Result<RecvStream>> + Send + Sync>>),
+    Opening {
+        confirmation: Pin<Box<dyn Future<Output = io::Result<RecvStream>> + Send + Sync>>,
+        blocked: Option<Waker>,
+    },
     Failed,
 }
 
 impl Receive {
+    fn clear_writer(&mut self) {
+        if let Self::Opening { blocked, .. } = self {
+            *blocked = None;
+        }
+    }
+
     fn poll_confirm(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self {
             Self::Ready(_) => Poll::Ready(Ok(())),
             Self::Failed => Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
-            Self::Opening(confirmation) => {
+            Self::Opening {
+                confirmation,
+                blocked,
+            } => {
                 match std::task::ready!(confirmation.as_mut().poll(cx)) {
                     Ok(recv) => {
                         *self = Self::Ready(recv);
                         Poll::Ready(Ok(()))
                     }
                     Err(error) => {
+                        // A local confirmation deadline does not generate a
+                        // QUIC write event. Notify the other half explicitly.
+                        let writer = blocked.take();
                         *self = Self::Failed;
+                        if let Some(writer) = writer {
+                            writer.wake();
+                        }
                         Poll::Ready(Err(error))
                     }
                 }
@@ -243,12 +280,7 @@ impl AsyncWrite for Stream {
             Some(writer) => writer.poll_slice(cx, &mut this.send, buf),
             None => AsyncWrite::poll_write(Pin::new(&mut this.send), cx, buf),
         };
-        #[cfg(any(target_os = "linux", windows))]
-        Self::writer_waiting(
-            self._client.as_deref(),
-            self.credit.as_ref(),
-            poll.is_pending(),
-        );
+        self.track_write(cx, poll.is_pending());
         let n = std::task::ready!(poll)?;
         #[cfg(windows)]
         self.uploaded(n);
@@ -261,6 +293,7 @@ impl AsyncWrite for Stream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        this.recv.clear_writer();
         Self::prepare_fin(&mut this.credit, this._client.as_deref());
         AsyncWrite::poll_shutdown(Pin::new(&mut this.send), cx)
     }

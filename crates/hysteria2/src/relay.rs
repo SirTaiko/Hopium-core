@@ -93,6 +93,8 @@ impl Stream {
         sent: impl Fn(usize),
         received: impl Fn(usize),
     ) -> io::Result<()> {
+        // This relay owns both halves and polls them in the same task.
+        self.recv.clear_writer();
         let upload = async {
             let limit = if self._client.is_some() {
                 32 * 1024

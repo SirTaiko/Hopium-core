@@ -1417,7 +1417,24 @@ async fn spurious_writable_yields_with_the_same_transmit() {
     use std::{io::IoSliceMut, sync::Mutex};
 
     #[derive(Debug, Default)]
+    struct Notified(AtomicUsize);
+    impl std::task::Wake for Notified {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Default)]
+    enum End {
+        #[default]
+        Success,
+        SendError,
+        PollError,
+        Cancel,
+    }
+    #[derive(Debug, Default)]
     struct Backpressure {
+        end: End,
         attempts: AtomicUsize,
         contents: Mutex<Option<Vec<u8>>>,
         polls: AtomicUsize,
@@ -1431,6 +1448,9 @@ async fn spurious_writable_yields_with_the_same_transmit() {
                 3 => {
                     *self.0.waiter.lock().unwrap() = Some(cx.waker().clone());
                     Poll::Pending
+                }
+                4 if matches!(self.0.end, End::PollError) => {
+                    Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
                 }
                 _ => Poll::Ready(Ok(())),
             }
@@ -1451,6 +1471,9 @@ async fn spurious_writable_yields_with_the_same_transmit() {
             if self.attempts.fetch_add(1, Ordering::Relaxed) < 3 {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
+            if matches!(self.end, End::SendError) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             Ok(())
         }
 
@@ -1470,45 +1493,76 @@ async fn spurious_writable_yields_with_the_same_transmit() {
 
     // No await on this current-thread runtime: drive one deterministic
     // step at a time before the spawned driver gets its first turn.
-    let ep = crate::tests::endpoint();
-    let pending = ep
-        .connect(([127, 0, 0, 1], 4434).into(), "localhost")
-        .unwrap();
-    let sock = Arc::new(Backpressure::default());
-    let mut io = DriverIo::new(sock.clone());
-    let mut cx = Context::from_waker(Waker::noop());
-    let mut drive = || {
-        let mut state = pending.conn.as_ref().unwrap().state.lock("test transmit");
-        let result = state.drive_transmit(&mut cx, &mut io);
-        (result, state.buffered_transmit.is_some())
-    };
-    for attempt in 1..=3 {
+    for end in [End::Success, End::SendError, End::PollError, End::Cancel] {
+        let ep = crate::tests::endpoint();
+        let pending = ep
+            .connect(([127, 0, 0, 1], 4434).into(), "localhost")
+            .unwrap();
+        let sock = Arc::new(Backpressure {
+            end,
+            ..Backpressure::default()
+        });
+        let mut io = DriverIo::new(sock.clone());
+        let notified = Arc::new(Notified::default());
+        let waker = Waker::from(notified.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut drive = || {
+            let mut state = pending.conn.as_ref().unwrap().state.lock("test transmit");
+            let result = state.drive_transmit(&mut cx, &mut io);
+            (result, state.buffered_transmit.is_some())
+        };
+        for attempt in 1..=3 {
+            let (again, buffered) = drive();
+            assert_eq!(
+                sock.attempts.load(Ordering::Relaxed),
+                attempt,
+                "repeated send under the same lock"
+            );
+            assert!(
+                again.unwrap(),
+                "a ready poll must schedule the buffered send"
+            );
+            assert!(buffered);
+        }
         let (again, buffered) = drive();
-        assert_eq!(
-            sock.attempts.load(Ordering::Relaxed),
-            attempt,
-            "repeated send under the same lock"
-        );
-        assert!(
-            again.unwrap(),
-            "a ready poll must schedule the buffered send"
-        );
+        assert!(!again.unwrap());
         assert!(buffered);
+        let wake = sock
+            .waiter
+            .lock()
+            .unwrap()
+            .take()
+            .expect("missing readiness subscription");
+        assert_eq!(notified.0.load(Ordering::Relaxed), 0);
+        if matches!(end, End::Cancel) {
+            drop(pending);
+            drop(io);
+            wake.wake();
+            assert_eq!(notified.0.load(Ordering::Relaxed), 1);
+            assert_eq!(Arc::strong_count(&sock), 1);
+            assert_eq!(sock.attempts.load(Ordering::Relaxed), 3);
+            continue;
+        }
+        wake.wake();
+        assert_eq!(notified.0.load(Ordering::Relaxed), 1);
+        let (result, buffered) = drive();
+        let attempts = match end {
+            End::Success => {
+                result.unwrap();
+                4
+            }
+            End::SendError => {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+                4
+            }
+            End::PollError => {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+                3
+            }
+            End::Cancel => unreachable!(),
+        };
+        assert!(!buffered);
+        assert_eq!(sock.attempts.load(Ordering::Relaxed), attempts);
+        assert_eq!(sock.polls.load(Ordering::Relaxed), 5);
     }
-    let (again, buffered) = drive();
-    assert!(!again.unwrap());
-    assert!(buffered);
-    let wake = sock
-        .waiter
-        .lock()
-        .unwrap()
-        .take()
-        .expect("missing readiness subscription");
-    assert!(wake.will_wake(Waker::noop()));
-    wake.wake();
-    let (result, buffered) = drive();
-    result.unwrap();
-    assert!(!buffered);
-    assert_eq!(sock.attempts.load(Ordering::Relaxed), 4);
-    assert_eq!(sock.polls.load(Ordering::Relaxed), 5);
 }

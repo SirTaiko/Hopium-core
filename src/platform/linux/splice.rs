@@ -98,6 +98,10 @@ async fn buffered(src: &TcpStream, dst: &TcpStream, count: impl Fn(usize)) -> io
     let mut buf = vec![0; 8192];
     loop {
         src.readable().await?;
+        // Unlike async_io in the splice path, readiness plus try_read
+        // and try_write need not yield while both sockets stay ready.
+        // Share this worker with the reverse relay and new connections.
+        tokio::task::consume_budget().await;
         let n = match src.try_read(&mut buf) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
             result => result?,
@@ -595,6 +599,62 @@ mod tests {
             assert_eq!(application_record(&record), None);
         }
         assert_eq!(application_record(b"plain TCP"), None);
+    }
+
+    #[tokio::test]
+    async fn buffered_raw_relay_yields_before_consuming_another_ready_chunk() -> io::Result<()> {
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Duration,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut client, (source, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let (destination, (mut origin, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let payload = vec![0x51; 32 * 1024];
+        client.write_all(&payload).await?;
+        client.shutdown().await?;
+        let relay = tokio::spawn(async move {
+            assert_eq!(source.peek(&mut [0]).await?, 1);
+            destination.writable().await?;
+            // A busy sibling in the same join may have used this turn.
+            // Both sockets are ready, so neither provides a natural yield.
+            for _ in 0..1024 {
+                if !tokio::task::coop::has_budget_remaining() {
+                    break;
+                }
+                tokio::task::consume_budget().await;
+            }
+            assert!(!tokio::task::coop::has_budget_remaining());
+            let bytes = AtomicUsize::new(0);
+            let mut copy = std::pin::pin!(buffered(&source, &destination, |n| {
+                bytes.fetch_add(n, Ordering::Relaxed);
+            }));
+            let first = futures_util::poll!(&mut copy);
+            assert_eq!(
+                bytes.load(Ordering::Relaxed),
+                0,
+                "raw fallback ignored the exhausted budget"
+            );
+            assert!(first.is_pending());
+            copy.await?;
+            Ok::<_, io::Error>(bytes.load(Ordering::Relaxed))
+        });
+        let mut received = Vec::new();
+        timeout(Duration::from_secs(3), async {
+            let count = relay.await.map_err(io::Error::other)??;
+            assert_eq!(count, payload.len());
+            origin.read_to_end(&mut received).await
+        })
+        .await??;
+        assert_eq!(received, payload);
+        Ok(())
     }
 
     #[tokio::test]

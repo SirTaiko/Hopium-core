@@ -14,6 +14,10 @@ const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1;
 const VIRTIO_NET_HDR_GSO_NONE: u8 = 0;
 const VIRTIO_NET_HDR_GSO_ECN: u8 = 0x80;
 
+// Offloads are device-wide. A queue opened later could restore UDP GSO.
+// Do not turn a train into one large datagram or lose it without a signal.
+static UNSUPPORTED_GSO: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 const HEADER: [u8; VIRTIO_NET_HDR_LEN] = [0; VIRTIO_NET_HDR_LEN];
 
 pub(super) fn open(name: &str) -> io::Result<Option<AsyncDevice>> {
@@ -97,7 +101,19 @@ fn offload(hdr: VirtioNetHdr) -> Option<RxOffload> {
         let ipv6 = match hdr.gso_type & !VIRTIO_NET_HDR_GSO_ECN {
             VIRTIO_NET_HDR_GSO_TCPV4 => false,
             VIRTIO_NET_HDR_GSO_TCPV6 => true,
-            _ => return None,
+            _ => {
+                let dropped = UNSUPPORTED_GSO
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    .wrapping_add(1);
+                if dropped.is_power_of_two() {
+                    tracing::warn!(
+                        gso_type = hdr.gso_type,
+                        dropped,
+                        "discarded unsupported Linux TUN GSO frame"
+                    );
+                }
+                return None;
+            }
         };
         Some(TcpGso {
             ipv6,
@@ -185,6 +201,35 @@ fn try_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unexpected_udp_gso_is_counted_and_does_not_poison_the_next_frame() {
+        let mut frame = [0; 4828];
+        let mut header = HEADER;
+        let vnet = VirtioNetHdr {
+            flags: VIRTIO_NET_HDR_F_NEEDS_CSUM,
+            gso_type: 5, // VIRTIO_NET_HDR_GSO_UDP_L4
+            hdr_len: 28,
+            gso_size: 1200,
+            csum_start: 20,
+            csum_offset: 6,
+        };
+        vnet.encode(&mut header).unwrap();
+        let before = UNSUPPORTED_GSO.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            decode(header.len() + frame.len(), &header, &mut frame)
+                .unwrap()
+                .len,
+            0
+        );
+        assert!(UNSUPPORTED_GSO.load(std::sync::atomic::Ordering::Relaxed) > before);
+        assert_eq!(
+            decode(header.len() + 1228, &HEADER, &mut frame)
+                .unwrap()
+                .len,
+            1228
+        );
+    }
+
     #[test]
     fn virtio_header_round_trip_and_bad_frame_suppression() {
         let mut buf = [0; 4096];

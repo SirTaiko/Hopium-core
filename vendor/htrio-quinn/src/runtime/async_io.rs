@@ -121,12 +121,9 @@ impl AsyncUdpSocket for UdpSocket {
         bufs: &mut [io::IoSliceMut<'_>],
         meta: &mut [udp::RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        loop {
-            ready!(self.io.poll_readable(cx))?;
-            if let Ok(res) = self.inner.recv((&self.io).into(), bufs, meta) {
-                return Poll::Ready(Ok(res));
-            }
-        }
+        poll_read_io(&self.io, cx, || {
+            self.inner.recv((&self.io).into(), bufs, meta)
+        })
     }
 
     fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
@@ -144,4 +141,62 @@ impl AsyncUdpSocket for UdpSocket {
     fn max_receive_segments(&self) -> usize {
         self.inner.gro_segments()
     }
+}
+
+#[cfg(any(feature = "runtime-smol", feature = "runtime-async-std"))]
+fn poll_read_io(
+    socket: &Async<std::net::UdpSocket>,
+    cx: &mut Context<'_>,
+    mut read: impl FnMut() -> io::Result<usize>,
+) -> Poll<io::Result<usize>> {
+    loop {
+        ready!(socket.poll_readable(cx))?;
+        // Only a stale readiness notification is local to the reactor.
+        // The socket wrapper owns retries and backoff for soft UDP errors.
+        match read() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            result => return Poll::Ready(result),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "runtime-smol"))]
+#[tokio::test]
+async fn read_io_distinguishes_stale_readiness_from_real_errors() -> io::Result<()> {
+    use std::{future::poll_fn, time::Duration};
+
+    for kind in [
+        io::ErrorKind::WouldBlock,
+        io::ErrorKind::ConnectionRefused,
+        io::ErrorKind::PermissionDenied,
+    ] {
+        let raw = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        raw.set_nonblocking(true)?;
+        let socket = Async::new_nonblocking(raw)?;
+        let dst = socket.as_ref().local_addr()?;
+        socket.as_ref().send_to(&[1], dst)?;
+        let mut calls = 0;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            poll_fn(|cx| {
+                poll_read_io(&socket, cx, || {
+                    calls += 1;
+                    if calls == 1 {
+                        Err(kind.into())
+                    } else {
+                        Ok(1)
+                    }
+                })
+            }),
+        )
+        .await?;
+        if kind == io::ErrorKind::WouldBlock {
+            assert_eq!(result?, 1);
+            assert_eq!(calls, 2);
+        } else {
+            assert_eq!(calls, 1, "unexpected retry of {kind:?}");
+            assert_eq!(result.unwrap_err().kind(), kind);
+        }
+    }
+    Ok(())
 }

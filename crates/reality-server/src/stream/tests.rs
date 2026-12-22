@@ -242,6 +242,59 @@ async fn full_plaintext_and_a_slow_reader_preserve_the_ciphertext_tail() -> io::
 }
 
 #[tokio::test]
+async fn record_aligned_read_progresses_under_write_pressure() -> io::Result<()> {
+    let (mut session, mut client, mut peer) = pair().await?;
+    assert!(session.receive == Receive::RecordAligned);
+    // Keep the peer's reader stopped until a short inbound record is read.
+    let data: Vec<_> = (0..2_097_152).map(|i| (i % 251) as u8).collect();
+    let mut sent = 0;
+    while sent < data.len() {
+        match timeout(Duration::from_millis(150), session.write(&data[sent..])).await {
+            Ok(result) => {
+                let n = result?;
+                assert_ne!(n, 0);
+                sent += n;
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(
+        sent > 0 && sent < data.len(),
+        "could not induce TCP pressure"
+    );
+    assert!(session.offset < session.write.len(), "no pending TLS bytes");
+    peer.write_all(&encrypt(&mut client, b"?")).await?;
+    let mut peek = [0u8; 1];
+    let limit = Duration::from_secs(1);
+    assert_eq!(
+        timeout(limit, session.socket.peek(&mut peek))
+            .await
+            .expect("no inbound record")?,
+        1
+    );
+    assert_eq!(
+        timeout(limit, session.read_u8())
+            .await
+            .expect("record read blocked despite readable socket")?,
+        b'?'
+    );
+    assert!(session.receive == Receive::RecordAligned);
+    let mut reply = Vec::new();
+    timeout(Duration::from_secs(5), async {
+        tokio::try_join!(
+            async {
+                session.write_all(&data[sent..]).await?;
+                session.shutdown().await
+            },
+            peer.read_to_end(&mut reply)
+        )
+    })
+    .await??;
+    assert_eq!(decrypt(&mut client, &reply)?, data);
+    Ok(())
+}
+
+#[tokio::test]
 async fn pending_partial_write_does_not_block_a_short_read() -> io::Result<()> {
     let (mut session, mut client, mut peer) = pair().await?;
     session.release_record_alignment();
@@ -366,5 +419,61 @@ async fn short_reply_flushes_immediately_and_bulk_write_is_bounded() -> io::Resu
     })
     .await??;
     assert_eq!(decrypt(&mut client, &wire)?, data[..WRITE_BATCH]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn split_writer_keeps_its_wakeup_during_a_buffered_read() -> io::Result<()> {
+    split_wakeup(true).await
+}
+
+#[tokio::test]
+async fn split_writer_keeps_its_wakeup_during_an_aligned_read() -> io::Result<()> {
+    split_wakeup(false).await
+}
+
+async fn split_wakeup(buffered: bool) -> io::Result<()> {
+    let (mut session, mut client, mut peer) = pair().await?;
+    if buffered {
+        session.release_record_alignment();
+    }
+    let data = vec![3; 2_097_152];
+    let mut sent = 0;
+    while sent < data.len() {
+        let Ok(write) = timeout(Duration::from_millis(150), session.write(&data[sent..])).await
+        else {
+            break;
+        };
+        let n = write?;
+        assert_ne!(n, 0);
+        sent += n;
+    }
+    assert!(sent > 0 && sent < data.len() && session.offset < session.write.len());
+    peer.write_all(&encrypt(&mut client, b"?")).await?;
+    assert_eq!(
+        timeout(Duration::from_secs(1), session.socket.peek(&mut [0])).await??,
+        1
+    );
+
+    // Poll a flush on a different task before the reader checks the socket.
+    // The writer must wake when the peer finally drains the send buffer.
+    let (mut rx, mut tx) = tokio::io::split(session);
+    let writer = tokio::spawn(async move {
+        tx.flush().await?;
+        tx.shutdown().await
+    });
+    tokio::task::yield_now().await;
+    assert!(!writer.is_finished());
+    assert_eq!(timeout(Duration::from_secs(1), rx.read_u8()).await??, b'?');
+    let mut reply = Vec::new();
+    timeout(Duration::from_secs(2), async {
+        tokio::try_join!(
+            async { writer.await.map_err(io::Error::other)? },
+            peer.read_to_end(&mut reply)
+        )
+    })
+    .await
+    .expect("writer wake lost")?;
+    assert_eq!(decrypt(&mut client, &reply)?, &data[..sent]);
     Ok(())
 }

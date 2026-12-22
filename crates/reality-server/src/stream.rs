@@ -4,7 +4,8 @@ use rustls::ServerConnection;
 use std::{
     io::{self, Read, Write},
     pin::Pin,
-    task::{Context, Poll, ready},
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker, ready},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -21,6 +22,18 @@ enum Receive {
     TlsBuffered,
 }
 
+// TcpStream only keeps the last write waker. A read may opportunistically
+// flush a TLS record while another task owns the write half. Wake both if
+// either of those operations is cancelled before the socket becomes ready.
+struct FlushWake(Waker, Waker);
+
+impl Wake for FlushWake {
+    fn wake(self: Arc<Self>) {
+        self.0.wake_by_ref();
+        self.1.wake_by_ref();
+    }
+}
+
 pub struct Session {
     socket: TcpStream,
     tls: ServerConnection,
@@ -32,6 +45,7 @@ pub struct Session {
     write: Vec<u8>,
     offset: usize,
     closing: bool,
+    writer: Option<Waker>,
 }
 impl Session {
     /// Control Nagle's algorithm on the authenticated TCP connection.
@@ -51,6 +65,7 @@ impl Session {
             write: Vec::new(),
             offset: 0,
             closing: false,
+            writer: None,
         }
     }
 
@@ -108,10 +123,7 @@ impl Session {
     // of our input and enforces the TLS record and handshake limits itself.
     fn receive_buffered(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.consumed == self.filled {
-            // A blocked application writer must not stall the read half.
-            if let Poll::Ready(result) = self.flush_wire(cx) {
-                result?;
-            }
+            self.flush_for_read(cx)?;
             self.record.resize(WIRE_BATCH, 0);
             let mut input = ReadBuf::new(&mut self.record);
             ready!(Pin::new(&mut self.socket).poll_read(cx, &mut input))?;
@@ -167,22 +179,54 @@ impl Session {
         Poll::Pending
     }
 
+    // After the handshake, read readiness is independent of send pressure.
+    // Keep an incomplete record and its offset for the next flush.
+    fn flush_for_read(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if self.write.is_empty() && !self.tls.wants_write() {
+            return Ok(());
+        }
+        let result = match &self.writer {
+            Some(w) if !w.will_wake(cx.waker()) => {
+                let both = Waker::from(Arc::new(FlushWake(w.clone(), cx.waker().clone())));
+                self.drain_wire(&mut Context::from_waker(&both))
+            }
+            _ => self.drain_wire(cx),
+        };
+        if let Poll::Ready(r) = result {
+            if let Some(w) = self.writer.take() {
+                w.wake();
+            }
+            r?;
+        }
+        Ok(())
+    }
+
     fn flush_wire(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.tls.wants_write() {
+        let result = self.drain_wire(cx);
+        self.writer = result.is_pending().then(|| cx.waker().clone());
+        result
+    }
+
+    fn drain_wire(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        loop {
+            while self.offset < self.write.len() {
+                let n =
+                    ready!(Pin::new(&mut self.socket).poll_write(cx, &self.write[self.offset..]))?;
+                if n == 0 {
+                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                }
+                self.offset += n;
+            }
+            self.write.clear();
+            self.offset = 0;
+            // Do not append further control records to a blocked write.
+            if !self.tls.wants_write() {
+                return Poll::Ready(Ok(()));
+            }
             if self.tls.write_tls(&mut self.write)? == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
         }
-        while self.offset < self.write.len() {
-            let n = ready!(Pin::new(&mut self.socket).poll_write(cx, &self.write[self.offset..]))?;
-            if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.offset += n;
-        }
-        self.write.clear();
-        self.offset = 0;
-        Poll::Ready(Ok(()))
     }
     /// Borrow the socket only at a drained record boundary after Vision
     /// has switched its read direction to Direct.
@@ -260,7 +304,7 @@ impl AsyncRead for Session {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return Poll::Ready(Err(e)),
             }
-            ready!(self.flush_wire(cx))?;
+            self.flush_for_read(cx)?;
             ready!(self.receive_record(cx))?;
         }
     }

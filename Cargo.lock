@@ -1174,7 +1174,7 @@ dependencies = [
 [[package]]
 name = "hopium-netstack"
 version = "0.1.0"
-source = "git+https://github.com/SirTaiko/Hopium-netstack.git?rev=f783ede618ecac44b5bf41fb6e1536ececc32432#f783ede618ecac44b5bf41fb6e1536ececc32432"
+source = "git+https://github.com/SirTaiko/Hopium-netstack.git?rev=76b9643da36bd409b88519ce890d0972d6176d1e#76b9643da36bd409b88519ce890d0972d6176d1e"
 dependencies = [
  "bytes",
  "etherparse",

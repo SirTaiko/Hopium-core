@@ -31,7 +31,7 @@ vless-inbound = ["dep:hopium-reality-server"]
 [dependencies]
 # Require the HRR-capable backend even when built in a separate workspace.
 shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["hopium-reality-hrr", "hopium-vision-batch"] }
-hopium-netstack = { git = "https://github.com/SirTaiko/Hopium-netstack.git", rev = "f783ede618ecac44b5bf41fb6e1536ececc32432", version = "=0.1.0", optional = true, default-features = false, features = ["tokio"] }
+hopium-netstack = { git = "https://github.com/SirTaiko/Hopium-netstack.git", rev = "76b9643da36bd409b88519ce890d0972d6176d1e", version = "=0.1.0", optional = true, default-features = false, features = ["tokio"] }
 async-trait = "0.1"
 httparse = "1"
 flate2 = "1"

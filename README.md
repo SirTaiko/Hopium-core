@@ -8,7 +8,7 @@ The command-line program, JSON reader, schema, file examples and local gRPC serv
 
 ## Add the crate
 
-Cargo fetches [Hopium-netstack](https://github.com/SirTaiko/Hopium-netstack/tree/f783ede618ecac44b5bf41fb6e1536ececc32432) directly from GitHub at the revision pinned in [Cargo.toml](Cargo.toml). No separate stack checkout is required. The `tun` feature compiles the stack with its Tokio adapter. Server-only builds leave the stack out of the binary.
+Cargo fetches [Hopium-netstack](https://github.com/SirTaiko/Hopium-netstack/tree/76b9643da36bd409b88519ce890d0972d6176d1e) directly from GitHub at the revision pinned in [Cargo.toml](Cargo.toml). No separate stack checkout is required. The `tun` feature compiles the stack with its Tokio adapter. Server-only builds leave the stack out of the binary.
 
 Use the [pinned Rust toolchain](rust-toolchain.toml), a C/C++ toolchain and CMake. This checkout uses local patches for three transitive dependencies. Put the patches in the **consuming workspace root**. The following example assumes the application and `Hopium-core` are sibling directories.
 

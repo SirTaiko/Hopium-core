@@ -312,6 +312,15 @@ fn header_size(destination: &str) -> usize {
     8 + width + destination.len()
 }
 
+// Only fragments participate in reassembly. Whole datagrams must not
+// advance the 16-bit sequence while a previous group is still in flight.
+fn packet_number(next: &AtomicU16, destination: &str, size: usize, mtu: usize) -> u16 {
+    if size <= mtu.saturating_sub(header_size(destination)) {
+        return 0;
+    }
+    next.fetch_add(1, Ordering::Relaxed)
+}
+
 fn write_header(
     dst: &mut impl BufMut,
     session: u32,
@@ -387,7 +396,7 @@ impl UdpSession {
 
     pub fn send(&self, destination: &str, data: &[u8]) -> io::Result<()> {
         wire::address(destination)?;
-        let (id, mtu) = self.prepare(data.len())?;
+        let (id, mtu) = self.prepare(data.len(), destination)?;
         self.submit(id, mtu, destination, data)
     }
 
@@ -436,14 +445,14 @@ impl UdpSession {
             .ok_or_else(|| invalid("invalid payload offset"))?;
         wire::validate(destination)?;
         let destination = destination.as_str();
-        let (id, mtu) = self.prepare(n)?;
+        let (id, mtu) = self.prepare(n, destination)?;
         match prepend(self.id, id, destination, frame, offset, mtu, edit) {
             Ok(msg) => self.conn.send_datagram(msg).map_err(io::Error::other),
             Err(frame) => self.submit(id, mtu, destination, &frame.as_ref()[offset..]),
         }
     }
 
-    fn prepare(&self, n: usize) -> io::Result<(u16, usize)> {
+    fn prepare(&self, n: usize, destination: &str) -> io::Result<(u16, usize)> {
         if n > MAX_PAYLOAD {
             return Err(invalid("UDP payload exceeds limit"));
         }
@@ -463,7 +472,7 @@ impl UdpSession {
             .conn
             .max_datagram_size()
             .ok_or_else(|| invalid("QUIC datagrams unavailable"))?;
-        let id = self.packet.fetch_add(1, Ordering::Relaxed);
+        let id = packet_number(&self.packet, destination, n, mtu);
         Ok((id, mtu))
     }
 
@@ -532,6 +541,92 @@ mod tests {
             data: Bytes::from_static(data),
         }
     }
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn whole_datagrams_leave_the_fragment_counter_untouched() -> io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+            let pem = cert.cert.pem();
+            let auth = fastrand::u64(..).to_string();
+            let config = crate::ServerConfig::new(
+                &pem,
+                &cert.signing_key.serialize_pem(),
+                vec![auth.clone()],
+            )?;
+            let listener = crate::Server::bind(([127, 0, 0, 1], 0).into(), config)?;
+            let client = crate::ClientConfig::new(
+                "127.0.0.1".into(),
+                listener.local_addr()?.port(),
+                "localhost".into(),
+                auth,
+                Some(pem),
+            )?
+            .connect()
+            .await?;
+            let mut outgoing = client.open_udp()?;
+            const DEST: &str = "127.0.0.1:53";
+            let addr = Authority::from_static(DEST);
+            let start = outgoing.packet.load(Ordering::Relaxed);
+            outgoing.send(DEST, b"first")?;
+            let crate::Request::Udp(mut incoming) = listener.accept().await? else {
+                panic!("expected UDP");
+            };
+            assert_eq!(incoming.recv().await?, (DEST.to_owned(), b"first".to_vec()));
+            assert_eq!(outgoing.packet.load(Ordering::Relaxed), start);
+
+            check_mixed_datagrams(&mut outgoing, &mut incoming, &addr).await?;
+            check_mixed_datagrams(&mut incoming, &mut outgoing, &addr).await?;
+            drop((incoming, outgoing, client));
+            listener.shutdown().await;
+            Ok::<_, io::Error>(())
+        })
+        .await?
+    }
+
+    #[cfg(feature = "server")]
+    async fn check_mixed_datagrams(
+        tx: &mut UdpSession,
+        rx: &mut UdpSession,
+        addr: &Authority,
+    ) -> io::Result<()> {
+        for size in [160, 4096, 128, 8192, 900] {
+            let mut frame = BytesMut::zeroed(64 + size);
+            for (i, b) in frame[64..].iter_mut().enumerate() {
+                *b = (i % 241) as u8;
+            }
+            let expected = frame[64..].to_vec();
+            let next = tx.packet.load(Ordering::Relaxed);
+            if matches!(size, 900 | 4096) {
+                tx.send_frame_to(addr, frame.freeze(), 64)?;
+            } else {
+                tx.send_mut_frame_to(addr, frame, 64)?;
+            }
+            assert_eq!(rx.recv().await?, (addr.to_string(), expected));
+            assert_eq!(
+                tx.packet.load(Ordering::Relaxed),
+                next.wrapping_add(u16::from(size > 1200))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_fragmented_group_consumes_a_number_at_the_mtu_boundary() {
+        for width in [12, 63, 64, 128] {
+            let address = "a".repeat(width - 3) + ":53";
+            let mtu = 1200;
+            let fit = mtu - header_size(&address);
+            let seq = AtomicU16::new(1);
+            let first = packet_number(&seq, &address, fit + 1, mtu);
+            for _ in 0..u16::MAX {
+                assert_eq!(packet_number(&seq, &address, fit, mtu), 0);
+            }
+            let second = packet_number(&seq, &address, fit + 1, mtu);
+            assert_eq!((first, second), (1, 2));
+            assert_eq!(seq.load(Ordering::Relaxed), 3);
+        }
+    }
+
     #[test]
     fn reorder_duplicates_and_conflicting_destination() {
         let (sender, mut receiver) = mpsc::channel(3);

@@ -235,6 +235,10 @@ impl Sender {
         }
         (self.profile.tuning().startup_pacing * rate(32 * self.mtu, self.rtt_value()) as f64) as u64
     }
+    pub(super) fn probing_rtt(&self) -> bool {
+        self.phase == Phase::ProbeRtt
+    }
+
     pub fn window(&self) -> u64 {
         if self.phase == Phase::ProbeRtt {
             4 * self.mtu

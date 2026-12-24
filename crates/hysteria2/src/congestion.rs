@@ -310,7 +310,14 @@ impl Controller for Negotiated {
     }
 
     fn max_stream_turn(&self) -> u8 {
-        self.mode.stream_turn.load(Ordering::Relaxed)
+        let cap = self.mode.stream_turn.load(Ordering::Relaxed);
+        // ProbeRTT drains to four packets while pacing can still reflect
+        // the full path rate. Rotate streams before the next ACK round.
+        if cap > 1 && self.feedback.lock().unwrap().sender.probing_rtt() {
+            1
+        } else {
+            cap
+        }
     }
 
     fn metrics(&self) -> ControllerMetrics {
@@ -372,6 +379,32 @@ mod tests {
             .downcast::<Negotiated>()
             .ok()
             .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn short_turn_during_probe_rtt_preserves_timer_and_window() {
+        let mut cc = feedback_controller(Instant::now());
+        assert!(cc.mode.select_stream_turns(true));
+        let sample = |cc: &mut Negotiated, number, ms: u64| {
+            let tx = &mut cc.feedback.get_mut().unwrap().sender;
+            let now = ms * 1_000_000;
+            let prior = if number == 1 { 0 } else { 1200 };
+            tx.sent(now - 500_000, prior, number, 1200);
+            tx.event(now, prior + 1200, &[(number, 1200)], &[]);
+        };
+        sample(&mut cc, 1, 1);
+        sample(&mut cc, 2, 10_001);
+        assert_eq!(cc.max_stream_turn(), MAX_STREAM_TURN);
+        sample(&mut cc, 3, 10_002);
+        assert_eq!(cc.window(), 5 * 1200);
+        assert_eq!(cc.max_stream_turn(), 1);
+        sample(&mut cc, 4, 10_201);
+        assert_eq!(cc.window(), 5 * 1200);
+        assert_eq!(cc.max_stream_turn(), 1);
+        sample(&mut cc, 5, 10_202);
+        assert_eq!(cc.max_stream_turn(), MAX_STREAM_TURN);
+        assert!(cc.window() > 5 * 1200);
     }
 
     #[test]

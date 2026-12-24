@@ -295,13 +295,7 @@ impl<'a> SendStream<'a> {
         self.state.buffered_data += written.bytes as u64;
         trace!(stream = %self.id, "wrote {} bytes", written.bytes);
         if !was_pending {
-            let opening = self.id.dir() == Dir::Bi
-                && stream.offset() <= StreamsState::PREFIX
-                && self.state.stream_turn > 1
-                && self.state.pending.len() >= 2;
-            self.state
-                .pending
-                .push_ready(self.id, stream.priority, opening);
+            self.state.pending.push_pending(self.id, stream.priority);
         }
         Ok(written)
     }
@@ -405,21 +399,17 @@ struct PendingStreamsQueue {
     /// The next stream to write out. This is `Some` when `TransportConfig::send_fairness(false)` and writing a stream is
     /// interrupted while the stream still has some pending data. See `reinsert_pending()`.
     next: Option<PendingStream>,
-    /// Even, decreasing tickets. Odd tickets are reserved for bounded
-    /// advancement of a short prefix. More than 2^62 insertions fit.
+    /// A monotonically decreasing counter, used to implement round-robin scheduling for streams of the same priority.
+    /// Underflowing is not a practical concern, as it is initialized to u64::MAX and only decremented by 1 in `push_pending`
     recency: u64,
 }
 
 impl PendingStreamsQueue {
-    // At most 32 later insertions can overtake any given equal-priority
-    // stream. An explicit application priority always takes precedence.
-    const OPENING_ADVANCE: u64 = 2 * 32 + 1;
-
     fn new() -> Self {
         Self {
             streams: BinaryHeap::new(),
             next: None,
-            recency: u64::MAX - Self::OPENING_ADVANCE,
+            recency: u64::MAX,
         }
     }
 
@@ -437,18 +427,19 @@ impl PendingStreamsQueue {
 
     /// Push a pending stream ID with the given priority, queued after any already-queued streams for the priority
     fn push_pending(&mut self, id: StreamId, priority: i32) {
-        self.push_ready(id, priority, false);
-    }
+        // Note that in the case where fairness is disabled, if we have a reinserted stream we don't
+        // bump it even if priority > next.priority. In order to minimize fragmentation we
+        // always try to complete a stream once part of it has been written.
 
-    fn push_ready(&mut self, id: StreamId, priority: i32, opening: bool) {
-        // Only a new write to an idle stream may advance. Requeues use the
-        // normal order, and a partially written unfair turn still wins.
-        self.recency -= 2;
-        let advance = if opening { Self::OPENING_ADVANCE } else { 0 };
+        // As the recency counter is monotonically decreasing, we know that using its value to sort this stream will queue it
+        // after all other queued streams of the same priority.
+        // This is enough to implement round-robin scheduling for streams that are still pending even after being handled,
+        // as in that case they are removed from the `BinaryHeap`, handled, and then immediately reinserted.
+        self.recency -= 1;
         self.streams.push(PendingStream {
             priority,
             turns: 0,
-            recency: self.recency + advance,
+            recency: self.recency,
             id,
         });
     }
@@ -479,8 +470,10 @@ struct PendingStream {
     // (See https://doc.rust-lang.org/stable/std/cmp/trait.Ord.html#derivable)
     priority: i32,
     /// A tie-breaker for streams of the same priority, used to improve fairness by implementing round-robin scheduling:
-    /// Larger values are served first. Normal turns are FIFO; short
-    /// opening writes may move a bounded number of places forward.
+    /// Larger values are prioritized, so it is initialised to `u64::MAX`, and when a stream writes data, we know
+    /// that it currently has the highest recency value, so it is deprioritized by setting its recency to 1 less than the
+    /// previous lowest recency value, such that all other streams of this priority will get processed once before we get back
+    /// round to this one
     recency: u64,
     /// Packets already issued on this turn. Recency remains unique.
     turns: u8,

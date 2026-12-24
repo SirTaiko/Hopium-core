@@ -262,33 +262,27 @@ impl Router {
         #[cfg(not(feature = "server"))]
         let accept = false;
         let mut clock = tokio::time::interval(Duration::from_secs(5));
-        // A single router drains this connection. Bound each turn and keep
-        // the idle timer in the select even under continuous receive traffic.
-        const BATCH: usize = 8;
-        let mut batch = Vec::with_capacity(BATCH);
         loop {
             tokio::select! {
-                packet = self.conn.read_datagrams(&mut batch, BATCH) => {
-                    if packet.is_err() { break; }
-                    for bytes in batch.drain(..) {
-                        let Some(f) = Fragment::parse(bytes) else { continue };
-                        let full = {
-                            let mut table = self.table.lock().unwrap();
-                            #[cfg(feature = "server")]
-                            if !table.contains_key(&f.session) {
-                                let Some(sender) = inbound.as_ref() else { continue };
-                                if table.len() >= MAX_INCOMING_SESSIONS { continue; }
-                                // Reserve the queue slot before creating the session; dropping it
-                                // under this lock would attempt to remove the same entry.
-                                let Ok(permit) = sender.try_reserve() else { continue };
-                                let session = self.session(f.session, &mut table);
-                                permit.send(Request::Udp(session));
-                            }
-                            table.get_mut(&f.session).is_some_and(|slot| slot.push(f))
-                        };
-                        if full && !accept {
-                            tokio::task::yield_now().await;
+                packet = self.conn.read_datagram() => {
+                    let Ok(bytes) = packet else { break };
+                    let Some(f) = Fragment::parse(bytes) else { continue };
+                    let full = {
+                        let mut table = self.table.lock().unwrap();
+                        #[cfg(feature = "server")]
+                        if !table.contains_key(&f.session) {
+                            let Some(sender) = inbound.as_ref() else { continue };
+                            if table.len() >= MAX_INCOMING_SESSIONS { continue; }
+                            // Reserve the queue slot before creating the session; dropping it
+                            // under this lock would attempt to remove the same entry.
+                            let Ok(permit) = sender.try_reserve() else { continue };
+                            let session = self.session(f.session, &mut table);
+                            permit.send(Request::Udp(session));
                         }
+                        table.get_mut(&f.session).is_some_and(|slot| slot.push(f))
+                    };
+                    if full && !accept {
+                        tokio::task::yield_now().await;
                     }
                 }
                 _ = clock.tick(), if accept => {
@@ -547,81 +541,6 @@ mod tests {
             data: Bytes::from_static(data),
         }
     }
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn full_datagram_session_does_not_block_another_or_reuse_dropped_lease() -> io::Result<()> {
-        tokio::time::timeout(Duration::from_secs(8), async {
-            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-            let pem = cert.cert.pem();
-            let auth = fastrand::u64(..).to_string();
-            let config = crate::ServerConfig::new(
-                &pem,
-                &cert.signing_key.serialize_pem(),
-                vec![auth.clone()],
-            )?;
-            let listener = crate::Server::bind(([127, 0, 0, 1], 0).into(), config)?;
-            let client = crate::ClientConfig::new(
-                "127.0.0.1".into(),
-                listener.local_addr()?.port(),
-                "localhost".into(),
-                auth,
-                Some(pem),
-            )?
-            .connect()
-            .await?;
-
-            const DEST: &str = "127.0.0.1:53";
-            let idle = client.open_udp()?;
-            idle.send(DEST, b"start")?;
-            let crate::Request::Udp(mut stalled) = listener.accept().await? else {
-                panic!("expected first session");
-            };
-            assert_eq!(stalled.recv().await?.1, b"start");
-            let mut live = client.open_udp()?;
-            live.send(DEST, b"next")?;
-            let crate::Request::Udp(mut second) = listener.accept().await? else {
-                panic!("expected second session");
-            };
-            assert_ne!(stalled.id, second.id);
-            assert_eq!(second.recv().await?.1, b"next");
-            // Saturate one session without consuming its queue.
-            for n in 0..(RECEIVE_QUEUE + 32) {
-                idle.send(DEST, &(n as u32).to_be_bytes())?;
-                if n % 16 == 15 {
-                    tokio::task::yield_now().await;
-                }
-            }
-            while stalled.queue_drops.load(Ordering::Relaxed) == 0 {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(stalled.receiver.len(), RECEIVE_QUEUE);
-            {
-                let read = second.recv();
-                tokio::pin!(read);
-                assert!(futures_util::poll!(read).is_pending());
-            }
-            for n in 0..4u8 {
-                live.send(DEST, &[n])?;
-                assert_eq!(second.recv().await?.1, [n]);
-                second.send(DEST, &[n])?;
-                assert_eq!(live.recv().await?.1, [n]);
-            }
-            let old = idle.id;
-            drop((idle, stalled));
-            let fresh = client.open_udp()?;
-            assert_ne!(fresh.id, old);
-            fresh.send(DEST, b"fresh")?;
-            let crate::Request::Udp(mut third) = listener.accept().await? else {
-                panic!("expected new session");
-            };
-            assert_eq!(third.recv().await?.1, b"fresh");
-            drop((fresh, live, second, third, client));
-            listener.shutdown().await;
-            Ok::<_, io::Error>(())
-        })
-        .await?
-    }
-
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn whole_datagrams_leave_the_fragment_counter_untouched() -> io::Result<()> {

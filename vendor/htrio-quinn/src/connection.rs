@@ -407,40 +407,6 @@ impl Connection {
         }
     }
 
-    /// Append up to `limit` datagrams (at most 16), waiting only for the first.
-    ///
-    /// A zero limit returns immediately. Cancelling a pending read leaves the
-    /// queue and the length of `out` unchanged. The caller owns every returned
-    /// datagram, even if the connection closed while it was waiting.
-    pub async fn read_datagrams(
-        &self,
-        out: &mut Vec<Bytes>,
-        limit: usize,
-    ) -> Result<usize, ConnectionError> {
-        let limit = limit.min(16);
-        if limit == 0 {
-            return Ok(0);
-        }
-        // Never allocate or drop caller-owned bytes under the connection lock.
-        out.reserve(limit);
-        let mut read = std::pin::pin!(self.read_datagram());
-        std::future::poll_fn(|cx| {
-            read.as_mut().poll_with(cx, |first, conn| {
-                let start = out.len();
-                out.push(first);
-                let mut queue = conn.datagrams();
-                for _ in 1..limit {
-                    let Some(next) = queue.recv() else {
-                        break;
-                    };
-                    out.push(next);
-                }
-                out.len() - start
-            })
-        })
-        .await
-    }
-
     /// Wait for the connection to be closed for any reason
     ///
     /// Despite the return type's name, closed connections are often not an error condition at the
@@ -911,22 +877,12 @@ pin_project! {
 impl Future for ReadDatagram<'_> {
     type Output = Result<Bytes, ConnectionError>;
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.poll_with(ctx, |bytes, _| bytes)
-    }
-}
-
-impl ReadDatagram<'_> {
-    fn poll_with<T>(
-        self: Pin<&mut Self>,
-        ctx: &mut Context<'_>,
-        ready: impl FnOnce(Bytes, &mut proto::Connection) -> T,
-    ) -> Poll<Result<T, ConnectionError>> {
         let mut this = self.project();
         let mut state = this.conn.state.lock("ReadDatagram::poll");
         // Check for buffered datagrams before checking `state.error` so that already-received
         // datagrams, which are necessarily finite, can be drained from a closed connection.
         if let Some(x) = state.inner.datagrams().recv() {
-            return Poll::Ready(Ok(ready(x, &mut state.inner)));
+            return Poll::Ready(Ok(x));
         } else if let Some(ref e) = state.error {
             return Poll::Ready(Err(e.clone()));
         }

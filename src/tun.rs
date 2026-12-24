@@ -671,13 +671,6 @@ fn spawn_tcp(
         }
     });
 }
-
-fn offer_output_turn(kind: Option<OutboundKind>) -> bool {
-    // Let the TUN writer run once on a full burst. HY2 still drops on
-    // persistent pressure and never waits on the shared queue's capacity.
-    matches!(kind, Some(OutboundKind::Vless | OutboundKind::Hysteria2))
-}
-
 async fn udp_flows(
     mut rx: mpsc::Receiver<(SocketAddr, SocketAddr, crate::sniff::Captured)>,
     back: mpsc::Sender<(Bytes, SocketAddr, SocketAddr)>,
@@ -769,11 +762,10 @@ async fn udp_flows(
             } else {
                 crate::datagram::Replies::DropWhenFull(send)
             };
-            let give_turn = offer_output_turn(flow.out().map(|out| out.kind));
             let respond = async {
                 let mut stalled = false;
                 while let Some(data) = replies.recv().await {
-                    if give_turn {
+                    if stream {
                         UdpQueueDrops::yield_on_burst(&back, data.len(), 32, &mut stalled).await;
                     }
                     if let Some(permit) =

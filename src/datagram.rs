@@ -449,6 +449,108 @@ async fn recv_direct(socket: &UdpSocket, buffer: &mut bytes::BytesMut) -> io::Re
     Ok(Bytes::copy_from_slice(buffer))
 }
 
+#[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
+fn gather_small(first: Bytes, packets: &mut crate::sniff::UdpPackets, out: &mut Vec<Bytes>) {
+    use futures_util::FutureExt;
+    debug_assert!(out.is_empty());
+    let size = first.len();
+    out.push(first);
+    if size == 0 || size > BURST_PAYLOAD {
+        return;
+    }
+    // Never wait for a packet to complete a burst. Preserve a different
+    // length as the last, separate send and do not read past it.
+    while out.len() < 8 {
+        let Some(Some(next)) = packets.recv().now_or_never() else {
+            break;
+        };
+        let same = next.len() == size;
+        out.push(next);
+        if !same {
+            break;
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
+fn try_segment(socket: &UdpSocket, batch: &[Bytes]) -> io::Result<usize> {
+    use socket2::{MsgHdr, SockRef};
+    use std::io::IoSlice;
+    let size = batch[0].len();
+    let count = batch.iter().take_while(|b| b.len() == size).count();
+    if count < 2 || count > 8 || size == 0 || size > BURST_PAYLOAD {
+        return Ok(0);
+    }
+    let slices: [IoSlice<'_>; 8] =
+        std::array::from_fn(|i| IoSlice::new(batch.get(i).map_or(&[], Bytes::as_ref)));
+    // One per-message UDP_SEGMENT control value. Leave socket options alone.
+    #[repr(C, align(8))]
+    struct Control([u8; 32]);
+    let mut control = Control([0; 32]);
+    // SAFETY: Linux cmsghdr and u16 fit this aligned, zeroed stack buffer.
+    // The control slice and all payloads stay alive through the synchronous
+    // sendmsg. Neither the pointer nor an IoSlice crosses an await point.
+    let used = unsafe {
+        let used = libc::CMSG_SPACE(2) as usize;
+        assert!(used <= control.0.len() && std::mem::align_of::<libc::cmsghdr>() <= 8);
+        let hdr = control.0.as_mut_ptr().cast::<libc::cmsghdr>();
+        (*hdr).cmsg_len = libc::CMSG_LEN(2) as _;
+        (*hdr).cmsg_level = libc::IPPROTO_UDP;
+        (*hdr).cmsg_type = libc::UDP_SEGMENT;
+        libc::CMSG_DATA(hdr)
+            .cast::<u16>()
+            .write_unaligned(size as u16);
+        used
+    };
+    let msg = MsgHdr::new()
+        .with_buffers(&slices[..count])
+        .with_control(&control.0[..used]);
+    match socket.try_io(tokio::io::Interest::WRITABLE, || {
+        SockRef::from(socket).sendmsg(&msg, libc::MSG_DONTWAIT)
+    }) {
+        Ok(n) if n == size * count => Ok(count),
+        Ok(_) => Err(io::ErrorKind::WriteZero.into()),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(
+                    libc::EINVAL
+                        | libc::ENOPROTOOPT
+                        | libc::EOPNOTSUPP
+                        | libc::EMSGSIZE
+                        | libc::EIO
+                )
+            ) =>
+        {
+            Ok(0)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
+async fn send_small(
+    socket: &UdpSocket,
+    batch: &[Bytes],
+    allow: bool,
+    mut sent: impl FnMut(&Bytes),
+) -> io::Result<usize> {
+    let n = if allow && batch.len() >= 2 {
+        try_segment(socket, batch)?
+    } else {
+        0
+    };
+    for data in &batch[..n] {
+        sent(data);
+    }
+    for data in &batch[n..] {
+        socket.send(data).await?;
+        sent(data);
+    }
+    Ok(n)
+}
+
 pub(crate) async fn forward(
     flow: &Flow,
     dst: &Target,
@@ -522,12 +624,23 @@ pub(crate) async fn forward(
                 let address = Target::from_socket(source)?.parsed_authority()?;
                 let mut buffer = bytes::BytesMut::new();
                 let mut spare = bytes::BytesMut::new();
+                #[cfg(target_os = "linux")]
+                let mut burst = Vec::new();
                 let mut stalled = false;
                 loop {
                     tokio::select! {
                         _ = tokio::time::sleep(UDP_IDLE) => return Ok(()),
                         dat = recv.recv() => {
                             let Some(data) = dat else { return Ok(()) };
+                            #[cfg(target_os = "linux")]
+                            if *limit > UDP_FLOW_QUEUE && !data.is_empty() && data.len() <= BURST_PAYLOAD {
+                                gather_small(data, &mut recv, &mut burst);
+                                send_small(&socket, &burst, true, |packet| {
+                                    flow.sent(packet.len());
+                                }).await?;
+                                burst.clear();
+                                continue;
+                            }
                             socket.send(&data).await?;
                             flow.sent(data.len());
                         }
@@ -964,4 +1077,52 @@ mod tests {
             .unwrap();
         assert_eq!(start.elapsed(), UDP_IDLE);
     }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "hysteria2-inbound"))]
+#[tokio::test]
+async fn small_connected_bursts_preserve_boundaries_and_tail() -> io::Result<()> {
+    for ip in ["127.0.0.1:0", "[::1]:0"] {
+        let tx = UdpSocket::bind(ip).await?;
+        let rx = UdpSocket::bind(ip).await?;
+        tx.connect(rx.local_addr()?).await?;
+        for size in [0, 1, 160, 256, 257] {
+            for allow in [true, false] {
+                let (send, incoming) = mpsc::channel(16);
+                let mut packets = crate::sniff::UdpPackets::new(incoming);
+                let mut pending = Vec::new();
+                let mut expected = Vec::new();
+                for i in 0..11 {
+                    let dat = Bytes::from(vec![i; if i == 9 { 3 } else { size }]);
+                    send.send(dat.clone()).await.unwrap();
+                    expected.push(dat);
+                }
+                drop(send);
+                let mut actual = Vec::new();
+                while let Some(first) = packets.recv().await {
+                    gather_small(first, &mut packets, &mut pending);
+                    assert!(!pending.is_empty() && pending.len() <= 8);
+                    let n = send_small(&tx, &pending, allow, |_| {}).await?;
+                    if !allow || size == 0 || size > BURST_PAYLOAD {
+                        assert_eq!(n, 0);
+                    }
+                    for _ in pending.drain(..) {
+                        let mut buf = vec![0; 512];
+                        let n =
+                            timeout(std::time::Duration::from_secs(1), rx.recv(&mut buf)).await??;
+                        buf.truncate(n);
+                        actual.push(Bytes::from(buf));
+                    }
+                }
+                assert_eq!(expected, actual);
+            }
+        }
+        // One ready packet cannot wait for an unrelated future send.
+        let (_send, incoming) = mpsc::channel(1);
+        let mut packets = crate::sniff::UdpPackets::new(incoming);
+        let mut ready = Vec::new();
+        gather_small(Bytes::from_static(b"single"), &mut packets, &mut ready);
+        assert_eq!(ready, [Bytes::from_static(b"single")]);
+    }
+    Ok(())
 }

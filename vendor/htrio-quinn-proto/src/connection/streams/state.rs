@@ -103,7 +103,7 @@ pub struct StreamsState {
     /// Streams with outgoing data queued, sorted by priority
     pub(super) pending: PendingStreamsQueue,
     /// Maximum STREAM fragments per equal-priority turn in this transmit poll.
-    stream_turn: u8,
+    pub(super) stream_turn: u8,
 
     events: VecDeque<StreamEvent>,
     /// Streams blocked on connection-level flow control or stream window space
@@ -1154,6 +1154,50 @@ mod tests {
             (1024 * 1024u32).into(),
             (1024 * 1024u32).into(),
         )
+    }
+
+    #[test]
+    fn short_prefix_advances_without_starving_older_or_higher_priority_data() {
+        let mut server = make(Side::Server);
+        server.set_params(&TransportParameters {
+            initial_max_streams_bidi: 100u32.into(),
+            initial_max_data: VarInt::MAX,
+            initial_max_stream_data_bidi_remote: VarInt::MAX,
+            ..TransportParameters::default()
+        });
+        let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+        let mut enqueue = |s: &mut StreamsState, size, priority| {
+            let id = Streams { state: s, conn_state: &state }.open(Dir::Bi).unwrap();
+            let mut out = SendStream {
+                id,
+                state: s,
+                pending: &mut pending,
+                conn_state: &state,
+            };
+            out.set_priority(priority).unwrap();
+            assert_eq!(out.write(&vec![7; size]), Ok(size));
+            id
+        };
+        let first = enqueue(&mut server, 16384, 0);
+        for _ in 1..31 {
+            enqueue(&mut server, 16384, 0);
+        }
+        server.tune_stream_turn(12, 44, 1200, Some(400_000_000));
+        assert_eq!(server.stream_turn, 12);
+        let probe = enqueue(&mut server, 19, 0);
+        let urgent = enqueue(&mut server, 8193, 1);
+        assert_eq!(server.pending.pop().unwrap().id, urgent);
+        assert_eq!(server.pending.pop().unwrap().id, probe);
+        for _ in 0..64 {
+            enqueue(&mut server, 32, 0);
+        }
+        // Even a continuous stream of new prefixes cannot keep jumping
+        // ahead of a fixed item. Check the bound with all 64 still queued.
+        let mut ahead = 0;
+        while server.pending.pop().unwrap().id != first {
+            ahead += 1;
+        }
+        assert!(ahead <= 32);
     }
 
     #[test]

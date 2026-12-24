@@ -916,3 +916,87 @@ async fn bodyless_auth_does_not_write_optional_data_after_headers() -> io::Resul
     })
     .await?
 }
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn datagram_batch_order_bound_cancel_wake_and_close() -> io::Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.cert.der().clone()).unwrap();
+        let cfg = quinn::ServerConfig::with_single_cert(
+            vec![cert.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+        )
+        .unwrap();
+        let server = Endpoint::server(cfg, addr)?;
+        let mut client = Endpoint::client(addr)?;
+        client.set_default_client_config(
+            quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap(),
+        );
+        let (local, remote) = tokio::join!(
+            client.connect(server.local_addr()?, "localhost").unwrap(),
+            async { server.accept().await.unwrap().await }
+        );
+        let rx = local.unwrap();
+        let tx = remote.unwrap();
+        let mut batch = Vec::new();
+        // Dropping a pending request must not consume the next notification.
+        {
+            let waiting = rx.read_datagrams(&mut batch, 32);
+            tokio::pin!(waiting);
+            assert!(futures_util::poll!(waiting).is_pending());
+        }
+        let (res, ()) = tokio::join!(rx.read_datagrams(&mut batch, 32), async {
+            tokio::task::yield_now().await;
+            tx.send_datagram(bytes::Bytes::from_static(b"awake")).unwrap();
+        });
+        assert_eq!(res.unwrap(), 1);
+        assert_eq!(batch[0], &b"awake"[..]);
+        assert_eq!(rx.read_datagrams(&mut batch, 0).await.unwrap(), 0);
+
+        for size in [160usize, 1200] {
+            for width in [1, 4, 8, 16] {
+                let expected = rx.stats().frame_rx.datagram + 32;
+                for n in 0..32u8 {
+                    tx.send_datagram_wait(bytes::Bytes::from(vec![n; size])).await.unwrap();
+                }
+                while rx.stats().frame_rx.datagram < expected {
+                    tokio::task::yield_now().await;
+                }
+                for start in (0..32).step_by(width) {
+                    batch.clear();
+                    if width == 1 {
+                        batch.push(rx.read_datagram().await.unwrap());
+                    } else {
+                        assert_eq!(rx.read_datagrams(&mut batch, width).await.unwrap(), width);
+                    }
+                    assert_eq!(batch.len(), width);
+                    for (i, b) in batch.iter().enumerate() {
+                        assert_eq!((b[0], b.len()), ((start + i) as u8, size));
+                    }
+                }
+            }
+        }
+
+        let expected = rx.stats().frame_rx.datagram + 20;
+        for n in 0..20u8 {
+            tx.send_datagram_wait(bytes::Bytes::from(vec![n])).await.unwrap();
+        }
+        while rx.stats().frame_rx.datagram < expected {
+            tokio::task::yield_now().await;
+        }
+        rx.close(0u32.into(), b"done");
+        batch.clear();
+        assert_eq!(rx.read_datagrams(&mut batch, 32).await.unwrap(), 16);
+        assert_eq!(batch[15][0], 15);
+        batch.clear();
+        assert_eq!(rx.read_datagrams(&mut batch, 32).await.unwrap(), 4);
+        assert_eq!(batch[0][0], 16);
+        assert_eq!(batch[3][0], 19);
+        assert!(rx.read_datagrams(&mut batch, 32).await.is_err());
+        Ok::<_, io::Error>(())
+    })
+    .await?
+}

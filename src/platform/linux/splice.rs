@@ -385,6 +385,7 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
     let mut buf = vec![0; buffer_size];
     // Bound the effort to the same initial read count as Vision's TLS filter.
     let mut probes = if SERVER_RESPONSE { 8 } else { 0 };
+    let mut uploaded = 0;
     loop {
         match socket.try_read(&mut buf) {
             Ok(0) => return writer.shutdown().await,
@@ -402,6 +403,15 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
                     }
                 }
                 writer.write_all(bytes).await?;
+                // Only yield after accepting the entire input slice. Do not
+                // defer the server's first record or alter write boundaries.
+                if !SERVER_RESPONSE {
+                    uploaded += n;
+                    if uploaded >= 256 * 1024 {
+                        uploaded = 0;
+                        tokio::task::yield_now().await;
+                    }
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 writer.flush().await?;
@@ -771,6 +781,50 @@ mod tests {
         })
         .await??;
         assert_eq!(total, payload.len());
+        assert_eq!(received, payload);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ready_tcp_uploader_splits_long_turns_and_preserves_input() -> io::Result<()> {
+        use std::cell::Cell;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        SockRef::from(&listener).set_recv_buffer_size(1024 * 1024)?;
+        let (mut output, (input, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let payload = (0..640 * 1024 + 19)
+            .map(|k| (k % 251) as u8)
+            .collect::<Vec<_>>();
+        SockRef::from(&input).set_recv_buffer_size(1024 * 1024)?;
+        SockRef::from(&output).set_send_buffer_size(1024 * 1024)?;
+        output.write_all(&payload).await?;
+        output.shutdown().await?;
+        let mut peek = vec![0; payload.len()];
+        timeout(std::time::Duration::from_secs(2), async {
+            while input.peek(&mut peek).await? < 384 * 1024 {
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, io::Error>(())
+        })
+        .await??;
+        let copied = Cell::new(0);
+        let mut received = Vec::new();
+        {
+            let tx = tcp_to_vision::<false>(&input, &mut received, 32768, |n| {
+                copied.set(copied.get() + n)
+            });
+            tokio::pin!(tx);
+            let first = futures_util::poll!(&mut tx);
+            assert!(
+                copied.get() > 0 && copied.get() < 384 * 1024,
+                "one turn read {}",
+                copied.get()
+            );
+            assert!(first.is_pending());
+            tx.await?;
+        }
         assert_eq!(received, payload);
         Ok(())
     }

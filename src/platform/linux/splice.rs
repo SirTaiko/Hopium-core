@@ -426,6 +426,7 @@ async fn vision_to_tcp<'a>(
     const INITIAL: usize = 8 * 1024;
     const TLS_RECORD: usize = 16 * 1024;
     let mut buf = vec![0; INITIAL];
+    let mut copied = 0;
     loop {
         let mut n = reader.read(&mut buf).await?;
         // Check the raw transition before interpreting a zero-length
@@ -462,6 +463,13 @@ async fn vision_to_tcp<'a>(
             }
         }
         write(destination, &buf[..n], &count_buffered).await?;
+        // Buffered TLS can stay ready on both sides for many records.
+        // Yield only after a completed batch, before reading another one.
+        copied += n;
+        if copied >= 256 * 1024 {
+            copied = 0;
+            tokio::task::yield_now().await;
+        }
         // Once the transport has ruled out a raw socket, it can return
         // several already-decrypted records in a single read. Never wait
         // for an extra record or grow the buffer on the way to Direct.
@@ -727,6 +735,43 @@ mod tests {
             assert_eq!(opened.get(), capacity != 0);
             assert_eq!(bytes.get(), 3);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ready_vision_reader_bounds_a_single_poll_and_preserves_bytes() -> io::Result<()> {
+        use std::cell::Cell;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (output, (mut input, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let payload = (0..(2 * 1024 * 1024 + 17))
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut received = Vec::new();
+        let buffered = OnceLock::from(VisionPath::Buffered);
+        let sent = Cell::new(0);
+        let mut relay = std::pin::pin!(vision_to_tcp(
+            io::Cursor::new(&payload),
+            &buffered,
+            &output,
+            128 * 1024,
+            || panic!("buffered path requested splice"),
+            |n| sent.set(sent.get() + n),
+            |_| panic!("unexpected Direct"),
+        ));
+        output.writable().await?;
+        let first = futures_util::poll!(&mut relay);
+        assert!(sent.get() > 0);
+        assert!(sent.get() < 384 * 1024, "single poll copied {}", sent.get());
+        assert!(first.is_pending());
+        let (_, total) = timeout(std::time::Duration::from_secs(3), async {
+            tokio::try_join!(relay, input.read_to_end(&mut received))
+        })
+        .await??;
+        assert_eq!(total, payload.len());
+        assert_eq!(received, payload);
         Ok(())
     }
 

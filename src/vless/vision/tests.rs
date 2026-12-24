@@ -323,3 +323,181 @@ async fn unsupported_and_incomplete_vless_responses_fail_before_vision() {
         assert_eq!(v.read_u8().await.unwrap_err().kind(), kind);
     }
 }
+
+// Exercise the real frame counter, including backpressure below Vision.
+#[tokio::test]
+async fn first_ciphertext_actual_wire_matrix() {
+    for client in [true, false] {
+        for (chunk, split, exact) in [
+            (128, 0, 0),
+            (256, 0, 0),
+            (512, 0, 0),
+            (1024, 0, 0),
+            (16384, 0, 0),
+            (512, 2, 0),
+            (0, 0, 62),
+            (0, 0, 63),
+            (0, 0, 64),
+            (0, 0, 65),
+        ] {
+            let (io, mut peer) = duplex(43);
+            let mut v = Vision::new(Box::new(io), ID, Command::Tcp, client);
+            let a = hello(client, 4, 1);
+            let b = hello(!client, 4, 1);
+            let app = record(23, &(0..16401).map(|k| (k % 251) as u8).collect::<Vec<_>>());
+            assert_eq!(app.len(), 16406);
+            let more = record(23, &[7; 29]);
+            let mut cuts = vec![];
+            if exact > 0 {
+                for k in 1..exact {
+                    cuts.push(k * app.len() / (exact - 1));
+                }
+            } else {
+                if split > 0 {
+                    cuts.push(split);
+                }
+                cuts.extend((split + chunk..app.len()).step_by(chunk));
+                cuts.push(app.len());
+            }
+            let expected = if cuts.len() > 63 {
+                Mode::Tls
+            } else {
+                Mode::Direct
+            };
+            let switch = cuts[cuts.len().min(63) - 1];
+            let sender = async {
+                v.write_all(&a).await.unwrap();
+                v.flush().await.unwrap();
+                let mut inc = vec![0; b.len()];
+                v.read_exact(&mut inc).await.unwrap();
+                assert_eq!(inc, b);
+                let joined = [app.as_slice(), more.as_slice()].concat();
+                let mut at = 0;
+                for (i, &end) in cuts.iter().enumerate() {
+                    let last = end == app.len();
+                    let n = v
+                        .write(&joined[at..if last { joined.len() } else { end }])
+                        .await
+                        .unwrap();
+                    if i < 63 {
+                        assert_eq!(at + n, end);
+                    }
+                    at += n;
+                    if end < switch {
+                        assert_eq!(v.tx.mode, Mode::Padded);
+                    }
+                    if end >= switch {
+                        assert_eq!(v.tx.mode, expected);
+                    }
+                }
+                v.write_all(&joined[at..]).await.unwrap();
+                v.shutdown().await.unwrap();
+                assert_eq!(v.tx.frames as usize, 1 + cuts.len().min(63));
+                assert_eq!(v.tx.sent, 0);
+            };
+            let receiver = async {
+                let mut prefix = [0; 16];
+                peer.read_exact(&mut prefix).await.unwrap();
+                assert_eq!(prefix, ID);
+                let mut wire = Vec::new();
+                let mut frames = 0;
+                loop {
+                    let mut h = [0; 5];
+                    peer.read_exact(&mut h).await.unwrap();
+                    let n = u16::from_be_bytes([h[1], h[2]]) as usize;
+                    let pad = u16::from_be_bytes([h[3], h[4]]) as usize;
+                    let mut chunk = vec![0; n + pad];
+                    peer.read_exact(&mut chunk).await.unwrap();
+                    frames += 1;
+                    wire.extend_from_slice(&chunk[..n]);
+                    if frames == 1 {
+                        assert_eq!(wire, a);
+                        if client {
+                            peer.write_all(&[0, 0]).await.unwrap();
+                        }
+                        peer.write_all(&frame(true, Mode::Padded, &b, 0))
+                            .await
+                            .unwrap();
+                    }
+                    if h[0] != 0 {
+                        assert_eq!(h[0], expected as u8);
+                        assert_eq!(wire.len(), a.len() + switch);
+                        break;
+                    }
+                }
+                peer.read_to_end(&mut wire).await.unwrap();
+                assert_eq!(
+                    wire,
+                    [a.as_slice(), app.as_slice(), more.as_slice()].concat()
+                );
+                assert_eq!(frames, 1 + cuts.len().min(63));
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                tokio::join!(sender, receiver)
+            })
+            .await
+            .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn negotiated_direct_pending_peer_end_wire() {
+    for client in [false, true] {
+        for visible in [0, 1, 2] {
+            let (io, mut peer) = duplex(2048);
+            let mut v = Vision::new(Box::new(io), ID, Command::Tcp, client);
+            let local = hello(client, 4, 1);
+            let remote = hello(!client, 4, 1);
+            v.write_all(&local).await.unwrap();
+            v.flush().await.unwrap();
+            let mut head = [0; 21];
+            peer.read_exact(&mut head).await.unwrap();
+            assert_eq!(&head[..16], &ID);
+            assert_eq!(head[16], 0);
+            let mut body = vec![0; local.len() + u16::from_be_bytes([head[19], head[20]]) as usize];
+            peer.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body[..local.len()], &local);
+            if client {
+                peer.write_all(&[0, 0]).await.unwrap();
+            }
+            peer.write_all(&frame(true, Mode::Padded, &remote, 0))
+                .await
+                .unwrap();
+            let mut received = vec![0; remote.len()];
+            v.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, remote);
+            // Leave exactly zero, one or two bytes writable below the next frame.
+            let filler = vec![0x55; 2048 - visible];
+            v.stream.write_all(&filler).await.unwrap();
+            let application = record(23, &[9; 79]);
+            assert_eq!(v.write(&application).await.unwrap(), application.len());
+            assert_eq!(v.tx.mode, Mode::Direct);
+            assert_eq!(v.tx.sent, visible);
+            peer.write_all(&frame(false, Mode::Tls, b"end", 0))
+                .await
+                .unwrap();
+            let mut end = [0; 3];
+            v.read_exact(&mut end).await.unwrap();
+            assert_eq!(&end, b"end");
+            let mode = if visible == 0 {
+                Mode::Tls
+            } else {
+                Mode::Direct
+            };
+            assert_eq!(v.tx.mode, mode);
+            let mut discard = vec![0; filler.len()];
+            peer.read_exact(&mut discard).await.unwrap();
+            assert_eq!(discard, filler);
+            v.shutdown().await.unwrap();
+            let mut wire = Vec::new();
+            peer.read_to_end(&mut wire).await.unwrap();
+            assert_eq!(wire[0], mode as u8);
+            assert_eq!(&wire[5..5 + application.len()], &application);
+            assert_eq!(
+                wire.len(),
+                5 + application.len() + u16::from_be_bytes([wire[3], wire[4]]) as usize
+            );
+        }
+    }
+}

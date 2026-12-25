@@ -24,12 +24,19 @@ pub struct UploadGroup(pub(crate) Pool);
 #[cfg(any(target_os = "linux", windows))]
 impl Default for UploadGroup {
     fn default() -> Self {
-        Self(Pool::new(32 * 1024 * 1024))
+        let pool = Pool::new(32 * 1024 * 1024);
+        #[cfg(target_os = "linux")]
+        let pool = Pool(pool.0, pool.1, Some(Arc::default()));
+        Self(pool)
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct Pool(Arc<Semaphore>, Option<Arc<Reserve>>);
+pub(crate) struct Pool(
+    Arc<Semaphore>,
+    Option<Arc<Reserve>>,
+    #[cfg(target_os = "linux")] Option<Arc<elasticity::Group>>,
+);
 
 /// Part of a listener's existing budget. A new response can use this
 /// without queuing behind bulk writes from unrelated connections. Once
@@ -61,7 +68,12 @@ impl Reserve {
 
 impl Pool {
     pub(crate) fn new(bytes: usize) -> Self {
-        Self(Arc::new(Semaphore::new(bytes)), None)
+        Self(
+            Arc::new(Semaphore::new(bytes)),
+            None,
+            #[cfg(target_os = "linux")]
+            None,
+        )
     }
 
     #[cfg(feature = "server")]
@@ -79,6 +91,8 @@ impl Pool {
                 capacity,
                 starting: AtomicBool::new(false),
             })),
+            #[cfg(target_os = "linux")]
+            None,
         )
     }
 
@@ -89,6 +103,10 @@ impl Pool {
             first: 64 * 1024,
             reserve: self.1.clone(),
             waiting: None,
+            #[cfg(target_os = "linux")]
+            group: self.2.clone(),
+            #[cfg(target_os = "linux")]
+            bulk: false,
         }
     }
 }
@@ -99,6 +117,10 @@ pub(crate) struct Writer {
     first: usize,
     reserve: Option<Arc<Reserve>>,
     waiting: Option<CreditWait>,
+    #[cfg(target_os = "linux")]
+    group: Option<Arc<elasticity::Group>>,
+    #[cfg(target_os = "linux")]
+    bulk: bool,
 }
 
 struct CreditWait {
@@ -109,8 +131,19 @@ struct CreditWait {
 // The owner stays alive through Bytes::split_to, including selective ACKs.
 // A connection handle here would form an ownership cycle.
 struct Retained {
+    #[cfg(target_os = "linux")]
+    group: Option<Arc<elasticity::Group>>,
     bytes: Bytes,
     _permit: OwnedSemaphorePermit,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Retained {
+    fn drop(&mut self) {
+        if let Some(g) = &self.group {
+            g.retire(&mut self._permit);
+        }
+    }
 }
 
 impl AsRef<[u8]> for Retained {
@@ -120,6 +153,13 @@ impl AsRef<[u8]> for Retained {
 }
 
 impl Writer {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_bulk(&mut self) -> Option<Active> {
+        let group = self.group.as_ref()?;
+        self.bulk = true;
+        Some(group.join(&self.permits.clone_inner()))
+    }
+
     pub(crate) fn waiting_for_credit(&self) -> bool {
         self.queued.is_some()
     }
@@ -134,12 +174,29 @@ impl Writer {
         let len = len.min(128 * 1024);
         // Never race two queued acquisitions. Once in the FIFO, wait for
         // that grant even if a separate reservation becomes available.
+        // A newly opened short stream need not join the common FIFO
+        // while permits are parked. Never bypass a queued acquisition.
+        #[cfg(target_os = "linux")]
+        if self.first > 56 * 1024
+            && self.queued.is_none()
+            && self.permits.available_permits() < len
+            && let Some(group) = &self.group
+            && let Some(permit) = group.start(len.min(self.first - 56 * 1024))
+        {
+            return Poll::Ready(Ok(Bytes::from_owner(Retained {
+                group: Some(group.clone()),
+                bytes: make(permit.num_permits()),
+                _permit: permit,
+            })));
+        }
         if self.queued.is_none()
             && let Some(reserve) = &self.reserve
             && self.permits.available_permits() < len
             && let Some(permit) = reserve.try_take(len, self.first)
         {
             return Poll::Ready(Ok(Bytes::from_owner(Retained {
+                #[cfg(target_os = "linux")]
+                group: None,
                 bytes: make(permit.num_permits()),
                 _permit: permit,
             })));
@@ -163,6 +220,8 @@ impl Writer {
             drop(permit.split(permit.num_permits() - len));
         }
         Poll::Ready(Ok(Bytes::from_owner(Retained {
+            #[cfg(target_os = "linux")]
+            group: if self.bulk { self.group.clone() } else { None },
             bytes: make(len),
             _permit: permit,
         })))
@@ -934,3 +993,290 @@ mod tests {
         .await?
     }
 }
+
+// Linux, shared client SOCKS only. A single upload can still use the
+// original pool. With many producers, keep less local payload waiting
+// behind QUIC. Park permits returned by queues, without jumping FIFO.
+#[cfg(target_os = "linux")]
+mod elasticity {
+    use super::*;
+    use std::sync::Mutex;
+
+    const ENTER: usize = 32;
+    const LEAVE: usize = 24;
+    const PARK: usize = 24 * 1024 * 1024;
+
+    #[derive(Default)]
+    struct State {
+        writers: usize,
+        busy: bool,
+        held: Option<OwnedSemaphorePermit>,
+    }
+
+    #[derive(Default)]
+    pub(super) struct Group {
+        wide: AtomicBool,
+        state: Mutex<State>,
+        collecting: AtomicBool,
+    }
+
+    // One guard per active upload half. Never store a connection here.
+    pub(crate) struct Active(Arc<Group>);
+
+    impl Active {
+        pub(crate) fn wide(&self) -> bool {
+            self.0.wide.load(Ordering::Acquire)
+        }
+
+        // Keep polling the same read. A writer that stopped sending must not
+        // hold the whole group in the bulk regime until TCP close.
+        pub(crate) async fn read<F: Future>(
+            active: &mut Option<Self>,
+            until_bulk: &mut usize,
+            read: F,
+        ) -> F::Output {
+            if active.is_none() {
+                return read.await;
+            }
+            tokio::pin!(read);
+            match tokio::time::timeout(std::time::Duration::from_secs(1), read.as_mut()).await {
+                Ok(value) => value,
+                Err(_) => {
+                    active.take();
+                    *until_bulk = Self::WARMUP;
+                    read.await
+                }
+            }
+        }
+
+        pub(crate) const WARMUP: usize = 256 * 1024;
+    }
+
+    impl Group {
+        pub(super) fn join(self: &Arc<Self>, pool: &Arc<Semaphore>) -> Active {
+            let mut s = self.state.lock().unwrap();
+            s.writers += 1;
+            if s.writers == ENTER && !s.busy {
+                s.busy = true;
+                self.wide.store(true, Ordering::Release);
+                let n = pool.available_permits().min(PARK);
+                if n != 0 {
+                    s.held = pool.clone().try_acquire_many_owned(n as u32).ok();
+                }
+                let held = s.held.as_ref().map_or(0, |p| p.num_permits());
+                self.collecting.store(held < PARK, Ordering::Release);
+            }
+            Active(self.clone())
+        }
+
+        pub(super) fn start(&self, len: usize) -> Option<OwnedSemaphorePermit> {
+            let mut s = self.state.lock().unwrap();
+            let held = s.held.as_mut()?;
+            if len == 0 || held.num_permits() < (PARK - 1024 * 1024) + len {
+                return None;
+            }
+            let permit = held.split(len)?;
+            self.collecting.store(true, Ordering::Release);
+            Some(permit)
+        }
+
+        pub(super) fn retire(&self, permit: &mut OwnedSemaphorePermit) {
+            if !self.collecting.load(Ordering::Acquire) {
+                return;
+            }
+            let mut s = self.state.lock().unwrap();
+            if !s.busy {
+                return;
+            }
+            let remaining = PARK - s.held.as_ref().map_or(0, |p| p.num_permits());
+            let n = remaining.min(permit.num_permits());
+            if n != 0 {
+                let part = permit.split(n).expect("bounded by this permit");
+                if let Some(held) = s.held.as_mut() {
+                    held.merge(part);
+                } else {
+                    s.held = Some(part);
+                }
+            }
+            if remaining == n {
+                self.collecting.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    impl Drop for Active {
+        fn drop(&mut self) {
+            let mut s = self.0.state.lock().unwrap();
+            s.writers -= 1;
+            if s.busy && s.writers <= LEAVE {
+                s.busy = false;
+                self.0.wide.store(false, Ordering::Release);
+                self.0.collecting.store(false, Ordering::Release);
+                let held = s.held.take();
+                // Releasing can wake a waiting writer.
+                drop(s);
+                drop(held);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        const MIB: usize = 1024 * 1024;
+
+        #[tokio::test]
+        async fn starts_borrow_only_one_mib_and_release_once() {
+            let pool = UploadGroup::default().0;
+            let tx = pool.0.clone();
+            let ctrl = pool.2.as_ref().unwrap();
+            let live: Vec<_> = (0..ENTER).map(|_| ctrl.join(&tx)).collect();
+            let bulk = tx.clone().try_acquire_many_owned((8 * MIB) as u32).unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            let make = |n| Bytes::from(vec![2; n]);
+            let mut waiting = pool.writer();
+            waiting.first = 0;
+            assert!(waiting.retain(&mut cx, 4096, make).is_pending());
+            let mut starts = Vec::new();
+            for _ in 0..128 {
+                let mut w = pool.writer();
+                let Poll::Ready(Ok(x)) = w.retain(&mut cx, 65536, make) else {
+                    panic!("short blocked")
+                };
+                assert_eq!(x.len(), 8192);
+                starts.push(x);
+            }
+            let mut extra = pool.writer();
+            assert!(extra.retain(&mut cx, 8192, make).is_pending());
+            drop(starts.pop());
+            // A queued request must retain its FIFO position.
+            assert!(extra.retain(&mut cx, 8192, make).is_pending());
+            drop(starts);
+            assert_eq!(tx.available_permits(), 0);
+            drop(live);
+            let Poll::Ready(Ok(x)) = waiting.retain(&mut cx, 4096, make) else {
+                panic!("no release")
+            };
+            let Poll::Ready(Ok(y)) = extra.retain(&mut cx, 8192, make) else {
+                panic!("no release")
+            };
+            drop((bulk, x, y));
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn dormant_upload_releases_its_membership_without_restarting_input() {
+            let pool = UploadGroup::default().0;
+            let tx = pool.0.clone();
+            let ctrl = pool.2.as_ref().unwrap();
+            let mut guards: Vec<_> = (0..ENTER).map(|_| ctrl.join(&tx)).collect();
+            let mut active = guards.pop();
+            guards.truncate(LEAVE);
+            assert!(guards[0].wide());
+            let mut bytes = 0;
+            let mut started = 0;
+            let value = Active::read(&mut active, &mut bytes, async {
+                started += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                assert_eq!(tx.available_permits(), 32 * MIB);
+                1234
+            })
+            .await;
+            assert_eq!(started, 1);
+            assert_eq!(value, 1234);
+            assert_eq!(bytes, Active::WARMUP);
+            assert!(active.is_none());
+            assert!(!guards[0].wide());
+        }
+
+        #[tokio::test]
+        async fn cancelling_the_pending_input_returns_parked_permits() {
+            let pool = UploadGroup::default().0;
+            let tx = pool.0.clone();
+            let ctrl = pool.2.as_ref().unwrap();
+            let mut guards: Vec<_> = (0..ENTER).map(|_| ctrl.join(&tx)).collect();
+            let mut active = guards.pop();
+            guards.truncate(LEAVE);
+            let mut handle = Box::pin(async move {
+                let mut n = 0;
+                Active::read(&mut active, &mut n, std::future::pending::<()>()).await;
+            });
+            assert!(futures_util::poll!(&mut handle).is_pending());
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            drop(handle);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[test]
+        fn idle_and_small_groups_keep_all_the_credit() {
+            let pool = UploadGroup::default().0;
+            let tx = pool.0.clone();
+            let ctrl = pool.2.as_ref().unwrap();
+            let mut live: Vec<_> = (0..ENTER - 1).map(|_| ctrl.join(&tx)).collect();
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            live.push(ctrl.join(&tx));
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            live.truncate(LEAVE + 1);
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            live.pop();
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            drop(live);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            assert!(Pool::new(32 * MIB).2.is_none());
+        }
+
+        #[tokio::test]
+        async fn outstanding_owners_do_not_overcommit_or_lose_the_fifo_wakeup() {
+            let pool = UploadGroup::default().0;
+            let tx = pool.0.clone();
+            let ctrl = pool.2.as_ref().unwrap();
+            let mut large = tx
+                .clone()
+                .try_acquire_many_owned((31 * MIB) as u32)
+                .unwrap();
+            let mut live: Vec<_> = (0..ENTER).map(|_| ctrl.join(&tx)).collect();
+            assert_eq!(tx.available_permits(), 0);
+            let mut first = std::pin::pin!(tx.clone().acquire_many_owned((9 * MIB) as u32));
+            assert!(futures_util::poll!(&mut first).is_pending());
+            ctrl.retire(&mut large);
+            assert_eq!(large.num_permits(), 8 * MIB);
+            drop(large);
+            assert!(futures_util::poll!(&mut first).is_pending());
+            live.truncate(LEAVE);
+            let grant = tokio::time::timeout(std::time::Duration::from_secs(2), first)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(tx.available_permits(), 23 * MIB);
+            drop(grant);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[test]
+        fn sliced_retransmission_credits_outlive_the_writer_and_transition() {
+            let pool = UploadGroup::default().0;
+            let tx = pool.0.clone();
+            let mut writer = pool.writer();
+            let live = writer.begin_bulk().unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            let Poll::Ready(Ok(block)) =
+                writer.retain(&mut cx, 131072, |n| Bytes::from(vec![4; n]))
+            else {
+                panic!("expected credit")
+            };
+            let prefix = block.slice(..1);
+            drop((writer, block));
+            let others: Vec<_> = (1..ENTER)
+                .map(|_| pool.2.as_ref().unwrap().join(&tx))
+                .collect();
+            assert_eq!(tx.available_permits(), 8 * MIB - 131072);
+            drop((live, others));
+            assert_eq!(tx.available_permits(), 32 * MIB - 131072);
+            drop(prefix);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use elasticity::Active;

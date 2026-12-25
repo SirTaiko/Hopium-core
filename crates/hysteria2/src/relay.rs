@@ -96,22 +96,43 @@ impl Stream {
         // This relay owns both halves and polls them in the same task.
         self.recv.clear_writer();
         let upload = async {
-            let limit = if self._client.is_some() {
-                32 * 1024
-            } else {
-                128 * 1024
-            };
+            // The Linux client shares its retransmission budget across
+            // multiple outbounds. Avoid a separate FIFO wait per 32 KiB.
+            let shared = self._client.is_some() && self.credit.is_some();
+            let client = self._client.is_some();
             #[cfg(feature = "server")]
             let mut start = DownloadStart::new(self._client.is_none());
+            // Count real payload producers, not configured profiles or
+            // idle GET/probe streams. Drop the guard on EOF or cancellation.
+            let mut initial = if shared {
+                crate::credit::Active::WARMUP
+            } else {
+                0
+            };
+            let mut activity = None::<crate::credit::Active>;
             let mut capacity = 8192;
             #[cfg(feature = "server")]
             let mut bulk = false;
             let mut buf = BytesMut::with_capacity(capacity);
             loop {
+                let limit = if client && !activity.as_ref().is_some_and(|x| x.wide()) {
+                    32 * 1024
+                } else {
+                    128 * 1024
+                };
+                if capacity > limit {
+                    capacity = limit;
+                    buf = BytesMut::new();
+                }
                 if buf.capacity() == 0 {
                     buf = BytesMut::with_capacity(capacity);
                 }
-                let n = input.read_buf(&mut buf).await?;
+                let n = crate::credit::Active::read(
+                    &mut activity,
+                    &mut initial,
+                    input.read_buf(&mut buf),
+                )
+                .await?;
                 if n == 0 {
                     Self::prepare_fin(&mut self.credit, self._client.as_deref());
                     return self.send.shutdown().await;
@@ -160,6 +181,12 @@ impl Stream {
                     }
                     if written == 0 {
                         return Err(io::ErrorKind::WriteZero.into());
+                    }
+                    if initial != 0 {
+                        initial = initial.saturating_sub(written);
+                        if initial == 0 {
+                            activity = self.credit.as_mut().and_then(|w| w.begin_bulk());
+                        }
                     }
                     sent(written);
                 }

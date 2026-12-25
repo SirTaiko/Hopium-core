@@ -103,7 +103,7 @@ pub struct StreamsState {
     /// Streams with outgoing data queued, sorted by priority
     pub(super) pending: PendingStreamsQueue,
     /// Maximum STREAM fragments per equal-priority turn in this transmit poll.
-    stream_turn: u8,
+    pub(super) stream_turn: u8,
 
     events: VecDeque<StreamEvent>,
     /// Streams blocked on connection-level flow control or stream window space
@@ -691,7 +691,11 @@ impl StreamsState {
                 // this turn is spent or the application changed the priority.
                 if !fair {
                     self.pending.reinsert_pending(id, stream.priority);
-                } else if queued.turns + 1 < self.stream_turn && queued.priority == stream.priority
+                } else if queued.turns + 1 < self.stream_turn
+                    && queued.priority == stream.priority
+                    // A small header can grow into a large write before
+                    // the first poll. Never give it a full bulk turn.
+                    && (!queued.opening || queued.turns + 1 < 2)
                 {
                     // Preserve recency for a bounded turn. A new higher-priority
                     // stream can preempt this one even between adjacent packets.
@@ -1915,6 +1919,166 @@ mod tests {
         assert_eq!(server.pending.len(), 0);
     }
 
+    #[test]
+    fn short_writes_get_two_fragments_then_rotate() {
+        // Decode the wire frames, even when two streams share one packet.
+        for (segments, rate, writes, copies, expected_head) in [
+            (44, 400_000_000, &[4096][..], 1, 2),
+            (44, 400_000_000, &[4097][..], 1, 0),
+            (44, 400_000_000, &[8192][..], 1, 0),
+            (44, 400_000_000, &[8193][..], 1, 0),
+            (44, 400_000_000, &[19, 65536][..], 1, 2),
+            (44, 400_000_000, &[19][..], 64, 18),
+            (1, 400_000_000, &[19, 65536][..], 1, 0),
+            (44, 1_000_000, &[19][..], 1, 0),
+        ] {
+            let mut s = make(Side::Client);
+            s.set_params(&TransportParameters {
+                initial_max_streams_bidi: 100u32.into(),
+                initial_max_data: VarInt::MAX,
+                initial_max_stream_data_bidi_remote: VarInt::MAX,
+                ..TransportParameters::default()
+            });
+            let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+            let mut expected = Vec::new();
+            for index in 0..31 + copies {
+                if index == 31 {
+                    s.tune_stream_turn(12, segments, 1200, Some(rate));
+                    assert_eq!(
+                        s.stream_turn,
+                        if segments > 1 && rate > 1_000_000 {
+                            12
+                        } else {
+                            1
+                        }
+                    );
+                }
+                let id = Streams {
+                    state: &mut s,
+                    conn_state: &state,
+                }
+                .open(Dir::Bi)
+                .unwrap();
+                assert_eq!(id.index(), index as u64);
+                let mut tx = SendStream {
+                    id,
+                    state: &mut s,
+                    pending: &mut pending,
+                    conn_state: &state,
+                };
+                let parts = if index < 31 { &[16384][..] } else { writes };
+                for &size in parts {
+                    assert_eq!(tx.write(&vec![index as u8; size]), Ok(size));
+                }
+                expected.push(parts.iter().sum::<usize>());
+            }
+            let mut sent = vec![0; expected.len()];
+            let mut order = Vec::new();
+            for _ in 0..1024 {
+                if s.pending.len() == 0 {
+                    break;
+                }
+                let mut buf = Vec::new();
+                let meta = s.write_stream_frames(&mut buf, 1200, true);
+                let mut decoded = frame::Iter::new(Bytes::from(buf)).unwrap();
+                assert!(!meta.is_empty());
+                for m in meta {
+                    let frame::Frame::Stream(f) = decoded.next().unwrap().unwrap() else {
+                        panic!("expected STREAM");
+                    };
+                    let idx = f.id.index() as usize;
+                    assert_eq!(f.id, m.id);
+                    assert_eq!(f.offset, sent[idx] as u64);
+                    assert_eq!(f.offset + f.data.len() as u64, m.offsets.end);
+                    assert!(f.data.iter().all(|&b| b == idx as u8));
+                    sent[idx] += f.data.len();
+                    order.push((idx, f.data.len()));
+                }
+                assert!(decoded.next().is_none());
+            }
+            assert_eq!(sent, expected);
+            let head = order.iter().take_while(|(id, _)| *id >= 31).count();
+            assert_eq!(head, expected_head);
+            assert_eq!(order[head].0, 0);
+            let old: Vec<_> = (0..31)
+                .map(|id| order.iter().position(|&(k, _)| k == id).unwrap())
+                .collect();
+            assert!(old.windows(2).all(|p| p[0] < p[1]));
+        }
+    }
+
+    #[test]
+    fn short_write_priority_is_bounded_and_only_for_bidirectional_streams() {
+        let mut q = PendingStreamsQueue::new();
+        let id = |n| StreamId::new(Side::Client, Dir::Bi, n);
+        q.push_pending(id(0), 0);
+        q.push_write(id(1), 0, 1, 12);
+        // No jump on an otherwise idle link.
+        assert_eq!(q.pop().unwrap().id, id(0));
+        q.push_pending(id(2), 0);
+        q.push_write(StreamId::new(Side::Client, Dir::Uni, 0), 0, 1, 12);
+        for n in 3..103 {
+            q.push_write(id(n), 0, 1, 12);
+        }
+        q.push_pending(id(103), 1);
+        assert_eq!(q.pop().unwrap().id, id(103));
+        for n in 3..49 {
+            assert_eq!(q.pop().unwrap().id, id(n));
+        }
+        assert_eq!(q.pop().unwrap().id, id(1));
+        q.reinsert_pending(id(200), -1);
+        assert_eq!(q.pop().unwrap().id, id(200));
+    }
+
+    #[test]
+    fn idle_short_fin_uses_the_same_priority_without_duplicating_data() {
+        let mut s = make(Side::Client);
+        s.set_params(&TransportParameters {
+            initial_max_streams_bidi: 4u32.into(),
+            initial_max_data: VarInt::MAX,
+            initial_max_stream_data_bidi_remote: VarInt::MAX,
+            ..TransportParameters::default()
+        });
+        let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            let id = Streams {
+                state: &mut s,
+                conn_state: &state,
+            }
+            .open(Dir::Bi)
+            .unwrap();
+            ids.push(id);
+            let mut stream = SendStream {
+                id,
+                state: &mut s,
+                pending: &mut pending,
+                conn_state: &state,
+            };
+            let len = if n == 0 { 19 } else { 8193 };
+            assert_eq!(stream.write(&vec![4; len]), Ok(len));
+            if n == 0 {
+                assert_eq!(
+                    s.write_stream_frames(&mut Vec::new(), 1200, true)[0].offsets,
+                    0..19
+                );
+            }
+        }
+        s.tune_stream_turn(12, 44, 1200, Some(400_000_000));
+        SendStream {
+            id: ids[0],
+            state: &mut s,
+            pending: &mut pending,
+            conn_state: &state,
+        }
+        .finish()
+        .unwrap();
+        let frames = s.write_stream_frames(&mut Vec::new(), 1200, true);
+        assert_eq!(frames[0].id, ids[0]);
+        assert_eq!(frames[0].offsets, 19..19);
+        assert!(frames[0].fin);
+        assert_eq!(frames[1].id, ids[1]);
+    }
     #[test]
     fn equal_priority_streams_rotate_after_the_selected_turn() {
         let mut server = make(Side::Server);

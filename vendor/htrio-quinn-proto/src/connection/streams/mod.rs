@@ -295,7 +295,12 @@ impl<'a> SendStream<'a> {
         self.state.buffered_data += written.bytes as u64;
         trace!(stream = %self.id, "wrote {} bytes", written.bytes);
         if !was_pending {
-            self.state.pending.push_pending(self.id, stream.priority);
+            self.state.pending.push_write(
+                self.id,
+                stream.priority,
+                stream.offset(),
+                self.state.stream_turn,
+            );
         }
         Ok(written)
     }
@@ -326,7 +331,14 @@ impl<'a> SendStream<'a> {
         let was_pending = stream.is_pending();
         stream.finish()?;
         if !was_pending {
-            self.state.pending.push_pending(self.id, stream.priority);
+            // A standalone FIN on a short stream can hold the peer's last
+            // stream credit just as long as a pending response.
+            self.state.pending.push_write(
+                self.id,
+                stream.priority,
+                stream.offset(),
+                self.state.stream_turn,
+            );
         }
 
         Ok(())
@@ -399,17 +411,20 @@ struct PendingStreamsQueue {
     /// The next stream to write out. This is `Some` when `TransportConfig::send_fairness(false)` and writing a stream is
     /// interrupted while the stream still has some pending data. See `reinsert_pending()`.
     next: Option<PendingStream>,
-    /// A monotonically decreasing counter, used to implement round-robin scheduling for streams of the same priority.
-    /// Underflowing is not a practical concern, as it is initialized to u64::MAX and only decremented by 1 in `push_pending`
+    /// Even FIFO tickets descend by two. Odd tickets give a bounded
+    /// head start without tying an older entry at the same priority.
     recency: u64,
 }
 
 impl PendingStreamsQueue {
+    const OPENING_BYTES: u64 = 4096;
+    const OPENING_ADVANCE: u64 = 2 * 48 + 1;
+
     fn new() -> Self {
         Self {
             streams: BinaryHeap::new(),
             next: None,
-            recency: u64::MAX,
+            recency: u64::MAX - Self::OPENING_ADVANCE,
         }
     }
 
@@ -420,26 +435,35 @@ impl PendingStreamsQueue {
         self.next = Some(PendingStream {
             priority,
             turns: 0,
+            opening: false,
             recency: self.recency, // the value here doesn't really matter
             id,
         });
     }
 
-    /// Push a pending stream ID with the given priority, queued after any already-queued streams for the priority
-    fn push_pending(&mut self, id: StreamId, priority: i32) {
-        // Note that in the case where fairness is disabled, if we have a reinserted stream we don't
-        // bump it even if priority > next.priority. In order to minimize fragmentation we
-        // always try to complete a stream once part of it has been written.
+    /// Only advance an idle short bidirectional stream on a busy path
+    /// that has negotiated multi-fragment turns. Application priority
+    /// remains the primary ordering key.
+    fn push_write(&mut self, id: StreamId, priority: i32, end: u64, turn: u8) {
+        let opening =
+            turn > 1 && id.dir() == Dir::Bi && end <= Self::OPENING_BYTES && self.len() >= 2;
+        self.enqueue(id, priority, opening);
+    }
 
-        // As the recency counter is monotonically decreasing, we know that using its value to sort this stream will queue it
-        // after all other queued streams of the same priority.
-        // This is enough to implement round-robin scheduling for streams that are still pending even after being handled,
-        // as in that case they are removed from the `BinaryHeap`, handled, and then immediately reinserted.
-        self.recency -= 1;
+    fn push_pending(&mut self, id: StreamId, priority: i32) {
+        self.enqueue(id, priority, false);
+    }
+
+    fn enqueue(&mut self, id: StreamId, priority: i32, opening: bool) {
+        // At most 48 later insertions can overtake a fixed equal-priority
+        // entry, even under a continuous stream of new requests.
+        self.recency -= 2;
+        let advance = if opening { Self::OPENING_ADVANCE } else { 0 };
         self.streams.push(PendingStream {
             priority,
             turns: 0,
-            recency: self.recency,
+            opening,
+            recency: self.recency + advance,
             id,
         });
     }
@@ -469,14 +493,12 @@ struct PendingStream {
     // Note that this field should be kept above the `recency` field, in order for the `Ord` derive to be correct
     // (See https://doc.rust-lang.org/stable/std/cmp/trait.Ord.html#derivable)
     priority: i32,
-    /// A tie-breaker for streams of the same priority, used to improve fairness by implementing round-robin scheduling:
-    /// Larger values are prioritized, so it is initialised to `u64::MAX`, and when a stream writes data, we know
-    /// that it currently has the highest recency value, so it is deprioritized by setting its recency to 1 less than the
-    /// previous lowest recency value, such that all other streams of this priority will get processed once before we get back
-    /// round to this one
+    /// Larger tickets win among entries with the same priority.
     recency: u64,
-    /// Packets already issued on this turn. Recency remains unique.
+    /// Number of fragments already issued on this turn.
     turns: u8,
+    /// A promoted entry returns to the ordinary queue after two fragments.
+    opening: bool,
     /// The ID of the stream
     // The way this type is used ensures that every instance has a unique `recency` value, so this field should be kept below
     // the `priority` and `recency` fields, so that it does not interfere with the behaviour of the `Ord` derive

@@ -473,7 +473,7 @@ fn gather_small(first: Bytes, packets: &mut crate::sniff::UdpPackets, out: &mut 
 }
 
 #[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
-fn try_segment(socket: &UdpSocket, batch: &[Bytes]) -> io::Result<usize> {
+fn try_segment(socket: &UdpSocket, batch: &[Bytes], enabled: &mut bool) -> io::Result<usize> {
     use socket2::{MsgHdr, SockRef};
     use std::io::IoSlice;
     let size = batch[0].len();
@@ -505,22 +505,33 @@ fn try_segment(socket: &UdpSocket, batch: &[Bytes]) -> io::Result<usize> {
     let msg = MsgHdr::new()
         .with_buffers(&slices[..count])
         .with_control(&control.0[..used]);
-    match socket.try_io(tokio::io::Interest::WRITABLE, || {
+    let sent = socket.try_io(tokio::io::Interest::WRITABLE, || {
         SockRef::from(socket).sendmsg(&msg, libc::MSG_DONTWAIT)
-    }) {
+    });
+    segment_result(sent, size, count, enabled)
+}
+
+#[cfg(all(target_os = "linux", feature = "hysteria2-inbound"))]
+fn segment_result(
+    sent: io::Result<usize>,
+    size: usize,
+    count: usize,
+    enabled: &mut bool,
+) -> io::Result<usize> {
+    match sent {
         Ok(n) if n == size * count => Ok(count),
         Ok(_) => Err(io::ErrorKind::WriteZero.into()),
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOPROTOOPT | libc::EOPNOTSUPP)) => {
+            // This connected socket rejected UDP_SEGMENT. A replacement socket
+            // starts fresh. Size, route and readiness errors remain retryable.
+            *enabled = false;
+            Ok(0)
+        }
         Err(e)
             if matches!(
                 e.raw_os_error(),
-                Some(
-                    libc::EINVAL
-                        | libc::ENOPROTOOPT
-                        | libc::EOPNOTSUPP
-                        | libc::EMSGSIZE
-                        | libc::EIO
-                )
+                Some(libc::EINVAL | libc::EMSGSIZE | libc::EIO)
             ) =>
         {
             Ok(0)
@@ -533,11 +544,11 @@ fn try_segment(socket: &UdpSocket, batch: &[Bytes]) -> io::Result<usize> {
 async fn send_small(
     socket: &UdpSocket,
     batch: &[Bytes],
-    allow: bool,
+    enabled: &mut bool,
     mut sent: impl FnMut(&Bytes),
 ) -> io::Result<usize> {
-    let n = if allow && batch.len() >= 2 {
-        try_segment(socket, batch)?
+    let n = if *enabled && batch.len() >= 2 {
+        try_segment(socket, batch, enabled)?
     } else {
         0
     };
@@ -626,6 +637,10 @@ pub(crate) async fn forward(
                 let mut spare = bytes::BytesMut::new();
                 #[cfg(target_os = "linux")]
                 let mut burst = Vec::new();
+                #[cfg(target_os = "linux")]
+                // Keep draining ready groups after falling back to individual
+                // sends. Only the segment capability belongs to this socket.
+                let mut segment = true;
                 let mut stalled = false;
                 loop {
                     tokio::select! {
@@ -635,7 +650,7 @@ pub(crate) async fn forward(
                             #[cfg(target_os = "linux")]
                             if *limit > UDP_FLOW_QUEUE && !data.is_empty() && data.len() <= BURST_PAYLOAD {
                                 gather_small(data, &mut recv, &mut burst);
-                                send_small(&socket, &burst, true, |packet| {
+                                send_small(&socket, &burst, &mut segment, |packet| {
                                     flow.sent(packet.len());
                                 }).await?;
                                 burst.clear();
@@ -1088,6 +1103,7 @@ async fn small_connected_bursts_preserve_boundaries_and_tail() -> io::Result<()>
         tx.connect(rx.local_addr()?).await?;
         for size in [0, 1, 160, 256, 257] {
             for allow in [true, false] {
+                let mut enabled = allow;
                 let (send, incoming) = mpsc::channel(16);
                 let mut packets = crate::sniff::UdpPackets::new(incoming);
                 let mut pending = Vec::new();
@@ -1102,7 +1118,7 @@ async fn small_connected_bursts_preserve_boundaries_and_tail() -> io::Result<()>
                 while let Some(first) = packets.recv().await {
                     gather_small(first, &mut packets, &mut pending);
                     assert!(!pending.is_empty() && pending.len() <= 8);
-                    let n = send_small(&tx, &pending, allow, |_| {}).await?;
+                    let n = send_small(&tx, &pending, &mut enabled, |_| {}).await?;
                     if !allow || size == 0 || size > BURST_PAYLOAD {
                         assert_eq!(n, 0);
                     }
@@ -1124,5 +1140,56 @@ async fn small_connected_bursts_preserve_boundaries_and_tail() -> io::Result<()>
         gather_small(Bytes::from_static(b"single"), &mut packets, &mut ready);
         assert_eq!(ready, [Bytes::from_static(b"single")]);
     }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux", feature = "hysteria2-inbound"))]
+#[test]
+fn segment_support_is_socket_local_and_only_caches_unsupported_errors() -> io::Result<()> {
+    for code in [
+        libc::ENOPROTOOPT,
+        libc::EOPNOTSUPP,
+        libc::EAGAIN,
+        libc::EMSGSIZE,
+        libc::EINVAL,
+        libc::EIO,
+    ] {
+        let mut enabled = true;
+        assert_eq!(
+            segment_result(
+                Err(io::Error::from_raw_os_error(code)),
+                160,
+                3,
+                &mut enabled
+            )?,
+            0
+        );
+        assert_eq!(
+            enabled,
+            !matches!(code, libc::ENOPROTOOPT | libc::EOPNOTSUPP)
+        );
+        let mut next = true;
+        assert_eq!(segment_result(Ok(480), 160, 3, &mut next)?, 3);
+        assert!(next);
+    }
+    let mut enabled = true;
+    assert_eq!(
+        segment_result(Ok(160), 160, 3, &mut enabled)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WriteZero
+    );
+    assert_eq!(
+        segment_result(
+            Err(io::Error::from_raw_os_error(libc::ECONNREFUSED)),
+            160,
+            3,
+            &mut enabled
+        )
+        .unwrap_err()
+        .raw_os_error(),
+        Some(libc::ECONNREFUSED)
+    );
+    assert!(enabled);
     Ok(())
 }

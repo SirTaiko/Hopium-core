@@ -111,7 +111,10 @@ impl Stream {
         let upload = async {
             // The Linux client shares its retransmission budget across
             // multiple outbounds. Avoid a separate FIFO wait per 32 KiB.
-            let shared = self._client.is_some() && self.credit.is_some();
+            let shared = self
+                .credit
+                .as_ref()
+                .is_some_and(|writer| self._client.is_some() || writer.local_limit > 128 * 1024);
             let client = self._client.is_some();
             let maximum = self.credit.as_ref().map_or(128 * 1024, |c| c.local_limit);
             #[cfg(feature = "server")]

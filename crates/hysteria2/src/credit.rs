@@ -92,7 +92,7 @@ impl Pool {
                 starting: AtomicBool::new(false),
             })),
             #[cfg(target_os = "linux")]
-            None,
+            Some(Arc::new(elasticity::Group::listener(bytes - capacity))),
         )
     }
 
@@ -192,7 +192,12 @@ impl Writer {
                 _permit: permit,
             })));
         }
-        if self.queued.is_none()
+        #[cfg(target_os = "linux")]
+        let protect = self.first == 0 && self.group.as_ref().is_some_and(|g| g.protect_first());
+        #[cfg(not(target_os = "linux"))]
+        let protect = false;
+        if !protect
+            && self.queued.is_none()
             && let Some(reserve) = &self.reserve
             && self.permits.available_permits() < len
             && let Some(permit) = reserve.try_take(len, self.first)
@@ -1018,6 +1023,7 @@ mod elasticity {
 
     #[derive(Default)]
     pub(super) struct Group {
+        listener_park: Option<usize>,
         wide: AtomicBool,
         state: Mutex<State>,
         collecting: AtomicBool,
@@ -1056,24 +1062,43 @@ mod elasticity {
     }
 
     impl Group {
+        #[cfg(feature = "server")]
+        pub(super) fn listener(ordinary: usize) -> Self {
+            let target = 8usize * 1024 * 1024;
+            Self {
+                listener_park: Some(ordinary.saturating_sub(target)),
+                ..Self::default()
+            }
+        }
+        fn parked_bytes(&self) -> usize {
+            self.listener_park.unwrap_or(PARK)
+        }
+        pub(super) fn protect_first(&self) -> bool {
+            self.listener_park.is_some() && self.wide.load(Ordering::Acquire)
+        }
+
         pub(super) fn join(self: &Arc<Self>, pool: &Arc<Semaphore>) -> Active {
             let mut s = self.state.lock().unwrap();
             s.writers += 1;
             if s.writers == ENTER && !s.busy {
                 s.busy = true;
                 self.wide.store(true, Ordering::Release);
-                let n = pool.available_permits().min(PARK);
+                let n = pool.available_permits().min(self.parked_bytes());
                 if n != 0 {
                     s.held = pool.clone().try_acquire_many_owned(n as u32).ok();
                 }
                 let held = s.held.as_ref().map_or(0, |p| p.num_permits());
-                self.collecting.store(held < PARK, Ordering::Release);
+                self.collecting
+                    .store(held < self.parked_bytes(), Ordering::Release);
             }
             Active(self.clone())
         }
 
         pub(super) fn start(&self, len: usize) -> Option<OwnedSemaphorePermit> {
             let mut s = self.state.lock().unwrap();
+            if self.listener_park.is_some() {
+                return None;
+            }
             let held = s.held.as_mut()?;
             if len == 0 || held.num_permits() < (PARK - 1024 * 1024) + len {
                 return None;
@@ -1091,7 +1116,7 @@ mod elasticity {
             if !s.busy {
                 return;
             }
-            let remaining = PARK - s.held.as_ref().map_or(0, |p| p.num_permits());
+            let remaining = self.parked_bytes() - s.held.as_ref().map_or(0, |p| p.num_permits());
             let n = remaining.min(permit.num_permits());
             if n != 0 {
                 let part = permit.split(n).expect("bounded by this permit");
@@ -1208,6 +1233,33 @@ mod elasticity {
             assert_eq!(tx.available_permits(), 8 * MIB);
             drop(handle);
             assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[cfg(feature = "server")]
+        #[tokio::test]
+        async fn listener_keeps_its_prefix_pool_separate_under_pressure() {
+            let pool = Pool::listener(64 * MIB);
+            let main = pool.0.clone();
+            let reserve = pool.1.as_ref().unwrap();
+            let group = pool.2.as_ref().unwrap();
+            let live: Vec<_> = (0..ENTER).map(|_| group.join(&main)).collect();
+            let target = 48 * MIB - group.parked_bytes();
+            assert_eq!(main.available_permits(), target);
+            assert!(group.start(32).is_none());
+            let held = main.clone().try_acquire_many_owned(target as u32).unwrap();
+            let mut big = pool.writer();
+            big.first = 0;
+            let mut new = pool.writer();
+            let mut cx = Context::from_waker(Waker::noop());
+            let make = |n| Bytes::from(vec![2; n]);
+            assert!(big.retain(&mut cx, 8192, make).is_pending());
+            assert_eq!(reserve.bytes.available_permits(), 16 * MIB);
+            let Poll::Ready(Ok(x)) = new.retain(&mut cx, 4096, make) else {
+                panic!("opening blocked")
+            };
+            drop((x, held, live, big, new));
+            assert_eq!(main.available_permits(), 48 * MIB);
+            assert_eq!(reserve.bytes.available_permits(), 16 * MIB);
         }
 
         #[test]

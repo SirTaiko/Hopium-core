@@ -101,6 +101,7 @@ impl Pool {
             permits: PollSemaphore::new(self.0.clone()),
             queued: None,
             first: 64 * 1024,
+            local_limit: 128 * 1024,
             reserve: self.1.clone(),
             waiting: None,
             #[cfg(target_os = "linux")]
@@ -115,6 +116,7 @@ pub(crate) struct Writer {
     permits: PollSemaphore,
     queued: Option<u32>,
     first: usize,
+    pub(crate) local_limit: usize,
     reserve: Option<Arc<Reserve>>,
     waiting: Option<CreditWait>,
     #[cfg(target_os = "linux")]
@@ -170,8 +172,9 @@ impl Writer {
         len: usize,
         make: impl FnOnce(usize) -> Bytes,
     ) -> Poll<io::Result<Bytes>> {
-        // Bound each FIFO reservation to one existing server relay read.
-        let len = len.min(128 * 1024);
+        // Each grant covers at most one relay read. This also keeps an
+        // unrelated caller supplying a very large chunk from pinning it.
+        let len = len.min(self.local_limit);
         // Never race two queued acquisitions. Once in the FIFO, wait for
         // that grant even if a separate reservation becomes available.
         // A newly opened short stream need not join the common FIFO

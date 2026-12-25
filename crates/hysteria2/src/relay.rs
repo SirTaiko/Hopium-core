@@ -84,6 +84,19 @@ async fn write_turn<T>(
 }
 
 impl Stream {
+    /// Raise the ceiling for a local Linux TCP producer. Retained
+    /// blocks are still charged to the same group or listener budget.
+    #[doc(hidden)]
+    pub fn use_local_tcp_batches(&mut self) {
+        if let Some(writer) = &mut self.credit {
+            writer.local_limit = if self._client.is_some() {
+                512 * 1024
+            } else {
+                512 * 1024
+            };
+        }
+    }
+
     /// Relay a connected TCP socket while keeping the QUIC session alive.
     /// The callbacks count bytes accepted by QUIC and read from QUIC, respectively.
     pub async fn relay_tcp(
@@ -100,6 +113,7 @@ impl Stream {
             // multiple outbounds. Avoid a separate FIFO wait per 32 KiB.
             let shared = self._client.is_some() && self.credit.is_some();
             let client = self._client.is_some();
+            let maximum = self.credit.as_ref().map_or(128 * 1024, |c| c.local_limit);
             #[cfg(feature = "server")]
             let mut start = DownloadStart::new(self._client.is_none());
             // Count real payload producers, not configured profiles or
@@ -118,7 +132,7 @@ impl Stream {
                 let limit = if client && !activity.as_ref().is_some_and(|x| x.wide()) {
                     32 * 1024
                 } else {
-                    128 * 1024
+                    maximum
                 };
                 if capacity > limit {
                     capacity = limit;

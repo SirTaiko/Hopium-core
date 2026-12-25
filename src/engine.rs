@@ -927,6 +927,52 @@ fn tune_hy2_local_producer(tcp: &TcpStream) {
 }
 
 #[cfg(target_os = "linux")]
+fn enable_local_hy2_batches(tcp: &TcpStream) -> bool {
+    const SIZE: usize = 512 * 1024;
+    // Keep both endpoints local. Leave remote paths and any existing
+    // small receive window on the original relay behavior.
+    if !tcp
+        .local_addr()
+        .is_ok_and(|a| a.ip().to_canonical().is_loopback())
+        || !tcp
+            .peer_addr()
+            .is_ok_and(|a| a.ip().to_canonical().is_loopback())
+    {
+        return false;
+    }
+    let socket = socket2::SockRef::from(tcp);
+    let Ok(before) = socket.recv_buffer_size() else {
+        return false;
+    };
+    if before < 128 * 1024 {
+        return false;
+    }
+    if before != SIZE * 2 && socket.set_recv_buffer_size(SIZE).is_err() {
+        return false;
+    }
+    socket.recv_buffer_size().is_ok_and(|n| n >= SIZE)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn large_tcp_batches_respect_smaller_existing_limits() -> io::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let (_client, (tcp, _)) = tokio::try_join!(
+        TcpStream::connect(listener.local_addr()?),
+        listener.accept()
+    )?;
+    let socket = socket2::SockRef::from(&tcp);
+    socket.set_recv_buffer_size(8192)?;
+    let limit = socket.recv_buffer_size()?;
+    assert!(!enable_local_hy2_batches(&tcp));
+    assert_eq!(socket.recv_buffer_size()?, limit);
+    socket.set_recv_buffer_size(128 * 1024)?;
+    let ok = enable_local_hy2_batches(&tcp);
+    assert_eq!(ok, socket.recv_buffer_size()? >= 512 * 1024);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn hy2_local_producer_does_not_accumulate_multi_megabyte_receive_windows() -> io::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1069,7 +1115,11 @@ impl Flow {
                 if self.snapshot.clients.len() > 1
                     && let Some(tcp) = local.plain_socket()
                 {
-                    tune_hy2_local_producer(tcp);
+                    if enable_local_hy2_batches(tcp) {
+                        quic.use_local_tcp_batches();
+                    } else {
+                        tune_hy2_local_producer(tcp);
+                    }
                 }
                 let (input, output) = local.split_for_relay();
                 Some(
@@ -1083,7 +1133,11 @@ impl Flow {
                 // path. Do not start consuming QUIC a second time in that case.
                 let quic = source.downcast_mut::<Replay<hy::Stream>>()?.drained_mut()?;
                 let dst = (&mut *meter.stream as &mut dyn Any).downcast_mut::<TcpStream>()?;
-                tune_hy2_local_producer(dst);
+                if enable_local_hy2_batches(dst) {
+                    quic.use_local_tcp_batches();
+                } else {
+                    tune_hy2_local_producer(dst);
+                }
                 if let Err(e) = dst.set_nodelay(true) {
                     return Some(Err(e));
                 }

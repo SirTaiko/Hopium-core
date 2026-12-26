@@ -499,6 +499,73 @@ mod tests {
     use serde_json::Value;
 
     #[test]
+    fn limited_rounds_can_expire_ack_height_without_expiring_bandwidth() {
+        let mut s = Sender::new(Profile::Standard, 1200);
+        const RTT: u64 = 250_000;
+        const RATE: u64 = 320_000_000;
+        const OLD: u64 = 120_000;
+        s.full = true;
+        s.min_rtt = Some((RTT, 1));
+        s.max_bw.observe(0, RATE, ());
+        s.sampler.heights.observe(0, OLD, (OLD, 0));
+        s.enter_probe_bw(1);
+        s.cwnd = s.target(s.cwnd_gain) + OLD;
+
+        // A single ACK per epoch starts it without feeding the height filter.
+        // On the last round, allow a second packet in the same flight.
+        for n in 1..=11 {
+            let time = n * 10_000_000;
+            s.app_limited(0);
+            s.sent(time, 0, n, 64);
+            if n == 11 {
+                s.sent(time, 64, n + 1, 64);
+            }
+            s.event(time + RTT, if n == 11 { 128 } else { 64 }, &[(n, 64)], &[]);
+            assert_eq!(s.round, n);
+            assert!(s.last_limited);
+            assert_eq!(s.sampler.heights.best(), OLD);
+            assert_eq!(s.max_bw.best(), RATE);
+        }
+        // A distinct ACK frame at the same timestamp has zero expected bytes.
+        // Its packet still belongs to the last delivery round.
+        s.event(110_000_000 + RTT, 64, &[(12, 64)], &[]);
+        assert_eq!(s.round, 11);
+        assert!(s.last_limited);
+        assert_eq!(s.max_bw.best(), RATE);
+        assert_eq!(s.rtt_value(), RTT);
+        assert_eq!(s.sampler.heights.best(), 128);
+        assert_eq!(s.window(), s.target(s.cwnd_gain) + 128);
+        assert_eq!(s.recovery, Recovery::Off);
+
+        // A subsequent unrestricted delivery after a pause can replace the
+        // stale bandwidth estimate. Loss must still enter recovery.
+        s.sent(400_000_000, 0, 13, 1200);
+        s.event(400_000_000 + RTT, 1200, &[(13, 1200)], &[]);
+        assert!(!s.last_limited);
+        assert_eq!(s.max_bw.best(), rate(1200, RTT));
+        s.sent(401_000_000, 0, 14, 1200);
+        s.sent(401_000_000, 1200, 15, 1200);
+        s.event(401_000_000 + RTT, 2400, &[(15, 1200)], &[(14, 1200)]);
+        assert_ne!(s.recovery, Recovery::Off);
+        assert!(s.window() >= 4 * s.mtu);
+    }
+
+    #[test]
+    fn ack_height_distinguishes_candidate_expiry_from_a_reset() {
+        let mut w = Window::<()>::default();
+        for (round, height) in [(1, 1000), (4, 600), (10, 400), (11, 80)] {
+            w.observe(round, height, ());
+        }
+        assert_eq!(w.best(), 1000);
+        w.observe(12, 50, ());
+        assert_eq!(w.best(), 600);
+        w.observe(15, 40, ());
+        assert_eq!(w.best(), 400);
+        w.observe(26, 10, ());
+        assert_eq!(w.best(), 10);
+    }
+
+    #[test]
     fn sing_quic_reference_trace() {
         let fixture: Value =
             serde_json::from_slice(include_bytes!("../../tests/bbr_reference/trace.json")).unwrap();

@@ -1224,6 +1224,38 @@ mod elasticity {
         const MIB: usize = 1024 * 1024;
 
         #[tokio::test]
+        async fn network_sized_blocks_return_all_credit_when_the_group_drains() {
+            let pool = UploadGroup::default().0;
+            let tx = pool.0.clone();
+            let group = pool.2.as_ref().unwrap();
+            let active: Vec<_> = (0..ENTER).map(|_| group.join(&tx)).collect();
+            let mut cx = Context::from_waker(Waker::noop());
+            let make = |n| Bytes::from(vec![1; n]);
+            let mut writers: Vec<_> = (0..ENTER).map(|_| pool.writer()).collect();
+            for writer in &mut writers {
+                writer.local_limit = 256 * 1024;
+                writer.first = 0;
+            }
+            let mut slices = Vec::new();
+            for writer in &mut writers {
+                let Poll::Ready(Ok(bytes)) = writer.retain(&mut cx, 512 * 1024, make) else {
+                    panic!("unexpected wait");
+                };
+                assert_eq!(bytes.len(), 256 * 1024);
+                slices.push(bytes.slice(..1));
+            }
+            assert_eq!(tx.available_permits(), 0);
+            let mut blocked = pool.writer();
+            blocked.first = 0;
+            assert!(blocked.retain(&mut cx, 4096, make).is_pending());
+            drop(blocked);
+            drop(active);
+            assert_eq!(tx.available_permits(), 24 * MIB);
+            drop(slices);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[tokio::test]
         async fn starts_borrow_only_one_mib_and_release_once() {
             let pool = UploadGroup::default().0;
             let tx = pool.0.clone();

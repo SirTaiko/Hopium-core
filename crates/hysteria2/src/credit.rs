@@ -163,11 +163,6 @@ impl AsRef<[u8]> for Retained {
 
 impl Writer {
     #[cfg(target_os = "linux")]
-    pub(crate) fn grouped_upload(&self) -> bool {
-        self.group.is_some() && self.reserve.is_none()
-    }
-
-    #[cfg(target_os = "linux")]
     pub(crate) fn begin_path(&mut self, near: bool) -> Option<Active> {
         let group = self.group.as_ref()?;
         self.bulk = true;

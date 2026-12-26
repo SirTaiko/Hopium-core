@@ -247,21 +247,9 @@ impl xray_transport::TransportStream for Carrier {
     #[cfg(target_os = "linux")]
     fn raw_read_direct(&mut self) -> xray_transport::RawRead<'_> {
         use xray_transport::RawRead;
-        let Some(socket) = self.0.direct_reader() else {
-            return RawRead::Never;
-        };
-        // Apply backpressure on unsent data only after authenticated
-        // Vision has made the raw socket available. Leave in-flight data
-        // and the kernel's send buffer autotuning alone.
-        const LIMIT: u32 = 128 * 1024;
-        let carrier = socket2::SockRef::from(socket);
-        if carrier
-            .tcp_notsent_lowat()
-            .is_ok_and(|n| n == 0 || n > LIMIT)
-        {
-            let _ = carrier.set_tcp_notsent_lowat(LIMIT);
-        }
-        RawRead::Socket(socket)
+        self.0
+            .direct_reader()
+            .map_or(RawRead::Never, RawRead::Socket)
     }
     fn poll_read_direct(
         mut self: Pin<&mut Self>,

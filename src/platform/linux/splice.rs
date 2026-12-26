@@ -526,6 +526,24 @@ impl ReadRoom {
     }
 }
 
+/// Account for consecutive reads that complete without waiting for input.
+/// A Tokio operation budget alone can cover several MiB of ready data.
+#[derive(Default)]
+struct ResponseTurn(usize);
+
+impl ResponseTurn {
+    const BYTES: usize = 128 * 1024;
+
+    fn written(&mut self, n: usize, writers: &AtomicUsize) -> bool {
+        self.0 += n;
+        if self.0 < Self::BYTES {
+            return false;
+        }
+        self.0 = 0;
+        writers.load(Relaxed) >= 32
+    }
+}
+
 async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
     socket: &TcpStream,
     mut writer: impl AsyncWrite + Unpin,
@@ -534,6 +552,7 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
 ) -> io::Result<()> {
     let mut buf = vec![0; buffer_size];
     let mut room = ReadRoom::new(buffer_size);
+    let mut turn = ResponseTurn::default();
     let mut pressure = WriterActivity::new(&WRITERS);
     // Bound the effort to the same initial read count as Vision's TLS filter.
     let mut probes = if SERVER_RESPONSE { 8 } else { 0 };
@@ -556,8 +575,14 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
                 writer.write_all(bytes).await?;
                 room.written(socket, n, &mut buf);
                 pressure.accepted(n);
+                if SERVER_RESPONSE && turn.written(n, &WRITERS) {
+                    // Forward the whole read, including any split TLS record,
+                    // before letting another connection run.
+                    tokio::task::yield_now().await;
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                turn = ResponseTurn::default();
                 room.suspended();
                 writer.flush().await?;
                 socket.readable().await?;
@@ -902,6 +927,21 @@ mod tests {
         .await??;
         assert_eq!(sent.get(), expected.len());
         Ok(())
+    }
+
+    #[test]
+    fn response_turn_charges_completed_bytes_only_under_pressure() {
+        let writers = AtomicUsize::new(31);
+        let mut turn = ResponseTurn::default();
+        assert!(!turn.written(ResponseTurn::BYTES, &writers));
+        writers.store(32, Relaxed);
+        assert!(!turn.written(ResponseTurn::BYTES - 1, &writers));
+        assert!(turn.written(1, &writers));
+        for _ in 0..3 {
+            assert!(!turn.written(32 * 1024 + 128, &writers));
+        }
+        assert!(turn.written(32 * 1024 + 128, &writers));
+        assert!(!turn.written(1, &writers));
     }
 
     #[test]

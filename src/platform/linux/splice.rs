@@ -31,6 +31,16 @@ static RELAYS: Semaphore = Semaphore::const_new(96);
 // opposite way. Under pressure step down at the next empty pipe.
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 static WRITERS: AtomicUsize = AtomicUsize::new(0);
+// Lab only: default to the original strategy. The measurement client is
+// the unmodified binary. Never consult the environment inside a relay.
+static LOAN: OnceLock<bool> = OnceLock::new();
+pub(crate) fn init_strategy() {
+    LOAN.get_or_init(|| {
+        let enabled = std::env::var_os("LAB_LOAN").is_some_and(|v| v == "1");
+        eprintln!("LAB_STRATEGY loan={}", u8::from(enabled));
+        enabled
+    });
+}
 const MINIMUM: usize = 256 * 1024;
 struct WriterActivity<'a> {
     counter: &'a AtomicUsize,
@@ -183,7 +193,7 @@ async fn splice_stream(
         if demote() {
             return Ok(SpliceEnd::Buffered);
         }
-        let mut pending = match src
+        let pending = match src
             .async_io(Interest::READABLE, || splice(src, &pipe.write, CHUNK))
             .await
         {
@@ -195,33 +205,96 @@ async fn splice_stream(
             Err(e) if unavailable(&e) => return Ok(SpliceEnd::Buffered),
             Err(e) => return Err(e),
         };
-        while pending != 0 {
-            match dst
-                .async_io(Interest::WRITABLE, || splice(&pipe.read, dst, pending))
-                .await
-            {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(n) => {
-                    count(n);
-                    pending -= n;
-                }
-                Err(e) if unavailable(&e) => {
-                    let mut buf = vec![0; pending.min(8192)];
-                    while pending != 0 {
-                        let limit = pending.min(buf.len());
-                        let n = pipe.read_pending(&mut buf[..limit])?;
-                        if n == 0 {
-                            return Err(io::ErrorKind::UnexpectedEof.into());
-                        }
-                        write(dst, &buf[..n], &count).await?;
-                        pending -= n;
-                    }
-                    return Ok(SpliceEnd::Buffered);
-                }
-                Err(e) => return Err(e),
-            }
+        if !drain(&pipe, dst, pending, &count).await? {
+            return Ok(SpliceEnd::Buffered);
         }
     }
+}
+
+// Return true only after an uninterrupted splice drained every byte.
+async fn drain(
+    pipe: &Pipe,
+    dst: &TcpStream,
+    mut pending: usize,
+    count: &impl Fn(usize),
+) -> io::Result<bool> {
+    while pending != 0 {
+        match dst
+            .async_io(Interest::WRITABLE, || splice(&pipe.read, dst, pending))
+            .await
+        {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                count(n);
+                pending -= n;
+            }
+            Err(e) if unavailable(&e) => {
+                let mut buf = vec![0; pending.min(8192)];
+                while pending != 0 {
+                    let limit = pending.min(buf.len());
+                    let n = pipe.read_pending(&mut buf[..limit])?;
+                    if n == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    write(dst, &buf[..n], count).await?;
+                    pending -= n;
+                }
+                return Ok(false);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
+// Only empty pipes may be reused. A pending transfer owns its pipe exclusively;
+// cancellation, EOF and errors simply close it. Keep the existing pipe permit
+// attached to both fds, including during idle time between bursts.
+#[derive(Default)]
+struct Spares(std::sync::Mutex<Vec<(SemaphorePermit<'static>, Pipe)>>);
+
+impl Spares {
+    fn active() -> std::sync::Arc<Self> {
+        use std::sync::{Arc, Mutex, Weak};
+        static CURRENT: Mutex<Weak<Spares>> = Mutex::new(Weak::new());
+        let mut current = CURRENT.lock().unwrap();
+        if let Some(bank) = current.upgrade() {
+            return bank;
+        }
+        let bank = Arc::new(Self::default());
+        *current = Arc::downgrade(&bank);
+        bank
+    }
+}
+
+async fn share_ready(
+    src: &TcpStream,
+    dst: &TcpStream,
+    count: impl Fn(usize),
+    bank: std::sync::Arc<Spares>,
+) -> io::Result<()> {
+    loop {
+        src.readable().await?;
+        tokio::task::consume_budget().await;
+        let idle = bank.0.lock().unwrap().pop();
+        let Some((permit, pipe)) = idle.or_else(vision_splice) else {
+            break;
+        };
+        let pending = match src.try_io(Interest::READABLE, || splice(src, &pipe.write, CHUNK)) {
+            Ok(0) => return SockRef::from(dst).shutdown(Shutdown::Write),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+            Err(e) if unavailable(&e) => break,
+            Err(e) => return Err(e),
+        };
+        if !drain(&pipe, dst, pending, &count).await? {
+            break;
+        }
+        bank.0.lock().unwrap().push((permit, pipe));
+    }
+    drop(bank);
+    tracing::debug!("Vision buffered raw");
+    buffered(src, dst, count).await
 }
 
 fn permit(count: u32) -> Option<SemaphorePermit<'static>> {
@@ -606,16 +679,29 @@ async fn vision_to_tcp<'a>(
                 write(destination, &buf[..amount], &count_direct).await?;
                 used += amount;
             }
-            if let Some((_slot, pipe)) = start_splice() {
+            // With substantial reverse traffic the process has room for only
+            // 32 dedicated pipes. Lend empty pipes across ready directions.
+            let loan = LOAN.get().copied().unwrap_or(false);
+            if (!loan || WRITERS.load(Relaxed) < 32)
+                && let Some((_slot, pipe)) = start_splice()
+            {
                 tracing::debug!("Vision splice active");
                 if let SpliceEnd::Eof =
                     splice_stream(source, destination, pipe, &count_direct, || {
-                        under_pressure(false)
+                        if loan {
+                            WRITERS.load(Relaxed) >= 32
+                        } else {
+                            under_pressure(false)
+                        }
                     })
                     .await?
                 {
                     return Ok(());
                 }
+            }
+            if loan && WRITERS.load(Relaxed) >= 32 {
+                tracing::debug!("Vision shared raw");
+                return share_ready(source, destination, count_direct, Spares::active()).await;
             }
             // Neither resource scarcity nor a rejected splice can rewind
             // the stream. Any bytes already in the pipe have been drained.

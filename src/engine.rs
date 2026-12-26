@@ -1475,6 +1475,8 @@ impl Engine {
     ) -> io::Result<Self> {
         #[cfg(feature = "hysteria2-inbound")]
         let mut cfg = cfg;
+        #[cfg(target_os = "linux")]
+        crate::platform::splice::init_strategy();
         validate_choices(&cfg, &control.selectors)?;
         let mode = control.mode.unwrap_or_default();
         let choices = Arc::new(control.selectors);

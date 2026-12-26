@@ -1263,6 +1263,58 @@ pub struct Engine {
     tuns: HashMap<String, std::sync::Weak<crate::tun::Control>>,
 }
 
+#[cfg(all(target_os = "linux", feature = "vless-inbound"))]
+fn bind_server_vless(addr: SocketAddr) -> io::Result<TcpListener> {
+    use tokio::net::TcpSocket;
+
+    // A cold burst of 100 duplex users can queue two TCP handshakes
+    // per user. Size only the accept queue, leaving admission unchanged.
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(256)
+}
+
+#[cfg(all(test, target_os = "linux", feature = "vless-inbound"))]
+#[tokio::test]
+async fn vless_listener_queues_one_hundred_duplex_pairs_before_accept() -> io::Result<()> {
+    // The host can clamp the requested backlog. Never change host limits.
+    if std::fs::read_to_string("/proc/sys/net/core/somaxconn")?
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(0)
+        < 200
+    {
+        return Ok(());
+    }
+    for ip in [
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+    ] {
+        let local = SocketAddr::new(ip, 0);
+        let listener = bind_server_vless(local)?;
+        let dst = listener.local_addr()?;
+        let mut clients = Vec::with_capacity(200);
+        // Keep all peers alive. There is deliberately no accept during the burst.
+        for n in 0..200 {
+            let client = timeout(Duration::from_millis(300), TcpStream::connect(dst))
+                .await
+                .unwrap_or_else(|_| panic!("backlog exhausted after {n} handshakes"))?;
+            clients.push(client);
+        }
+        for client in clients {
+            let (accepted, peer) = timeout(Duration::from_secs(1), listener.accept()).await??;
+            assert_eq!(peer, client.local_addr()?);
+            assert_eq!(accepted.local_addr()?, dst);
+        }
+    }
+    Ok(())
+}
+
 enum Listener {
     Tcp(TcpListener),
     #[cfg(feature = "hysteria2-inbound")]
@@ -1534,6 +1586,14 @@ impl Engine {
                         #[cfg(target_os = "linux")]
                         intake.insert(entry.tag.clone(), s.udp_intake().clone());
                         (Listener::Hy(s), addr)
+                    }
+                    #[cfg(all(target_os = "linux", feature = "vless-inbound"))]
+                    crate::config::InboundKind::Vless
+                        if matches!(cfg.optimisation, Optimisation::Server) =>
+                    {
+                        let s = bind_server_vless(entry.addr())?;
+                        let addr = s.local_addr()?;
+                        (Listener::Tcp(s), addr)
                     }
                     _ => {
                         let s = TcpListener::bind(entry.addr()).await?;

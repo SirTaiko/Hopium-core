@@ -23,7 +23,47 @@ use xray_transport::RawRead;
 const CHUNK: usize = 256 * 1024;
 #[cfg(feature = "vless-inbound")]
 const SERVER_TLS_RELAY: usize = 128 * 1024;
-static RELAYS: Semaphore = Semaphore::const_new(32);
+// One permit counts one pipe. Ordinary relays still use at
+// least two, keeping their original cap of 32.
+static RELAYS: Semaphore = Semaphore::const_new(96);
+// The global semaphore already accounts for all process-local pipes.
+// Extra one-way slots help most when very few large transfers go the
+// opposite way. Under pressure step down at the next empty pipe.
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+static WRITERS: AtomicUsize = AtomicUsize::new(0);
+const MINIMUM: usize = 256 * 1024;
+struct WriterActivity<'a> {
+    counter: &'a AtomicUsize,
+    seen: usize,
+}
+impl<'a> WriterActivity<'a> {
+    fn new(counter: &'a AtomicUsize) -> Self {
+        Self { counter, seen: 0 }
+    }
+    fn accepted(&mut self, n: usize) {
+        if self.seen >= MINIMUM {
+            return;
+        }
+        self.seen = self.seen.saturating_add(n);
+        if self.seen >= MINIMUM {
+            self.counter.fetch_add(1, Relaxed);
+        }
+    }
+}
+impl Drop for WriterActivity<'_> {
+    fn drop(&mut self) {
+        if self.seen >= MINIMUM {
+            self.counter.fetch_sub(1, Relaxed);
+        }
+    }
+}
+fn should_defer(writers: usize, used: usize, cap: usize, new: bool) -> bool {
+    writers >= 32 && (used > cap || new && used == cap)
+}
+fn under_pressure(new: bool) -> bool {
+    let writers = WRITERS.load(Relaxed);
+    writers >= 32 && should_defer(writers, 96 - RELAYS.available_permits(), 32, new)
+}
 
 struct Pipe {
     read: OwnedFd,
@@ -36,7 +76,7 @@ impl Pipe {
         // On success pipe2 initializes two owned, nonblocking descriptors.
         check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } as _)?;
         let [read, write] = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        // Two pipes per relay cap requested pipe space at 16 MiB. The default
+        // The number of active pipes is limited by RELAYS. The default
         // capacity remains usable when Linux denies a larger pipe.
         unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, CHUNK as libc::c_int) };
         Ok(Self { read, write })
@@ -115,7 +155,7 @@ async fn buffered(src: &TcpStream, dst: &TcpStream, count: impl Fn(usize)) -> io
 
 enum SpliceEnd {
     Eof,
-    Unsupported,
+    Buffered,
 }
 
 async fn copy(
@@ -124,9 +164,9 @@ async fn copy(
     pipe: Pipe,
     count: impl Fn(usize),
 ) -> io::Result<()> {
-    match splice_stream(src, dst, pipe, &count).await? {
+    match splice_stream(src, dst, pipe, &count, || false).await? {
         SpliceEnd::Eof => Ok(()),
-        SpliceEnd::Unsupported => buffered(src, dst, count).await,
+        SpliceEnd::Buffered => buffered(src, dst, count).await,
     }
 }
 
@@ -135,8 +175,14 @@ async fn splice_stream(
     dst: &TcpStream,
     pipe: Pipe,
     count: impl Fn(usize),
+    demote: impl Fn() -> bool,
 ) -> io::Result<SpliceEnd> {
     loop {
+        // Only here is the pipe empty. A handoff while data is
+        // pending would lose the tail of a partially written batch.
+        if demote() {
+            return Ok(SpliceEnd::Buffered);
+        }
         let mut pending = match src
             .async_io(Interest::READABLE, || splice(src, &pipe.write, CHUNK))
             .await
@@ -146,7 +192,7 @@ async fn splice_stream(
                 return Ok(SpliceEnd::Eof);
             }
             Ok(n) => n,
-            Err(e) if unavailable(&e) => return Ok(SpliceEnd::Unsupported),
+            Err(e) if unavailable(&e) => return Ok(SpliceEnd::Buffered),
             Err(e) => return Err(e),
         };
         while pending != 0 {
@@ -170,7 +216,7 @@ async fn splice_stream(
                         write(dst, &buf[..n], &count).await?;
                         pending -= n;
                     }
-                    return Ok(SpliceEnd::Unsupported);
+                    return Ok(SpliceEnd::Buffered);
                 }
                 Err(e) => return Err(e),
             }
@@ -178,7 +224,7 @@ async fn splice_stream(
     }
 }
 
-fn permit() -> Option<SemaphorePermit<'static>> {
+fn permit(count: u32) -> Option<SemaphorePermit<'static>> {
     // Splice has no MSG_NOSIGNAL equivalent. Respect an embedding process's
     // SIGPIPE disposition by using the existing socket copy path in that case.
     let mut sigpipe: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -187,13 +233,39 @@ fn permit() -> Option<SemaphorePermit<'static>> {
     {
         return None;
     }
-    RELAYS.try_acquire().ok()
+    RELAYS.try_acquire_many(count).ok()
+}
+
+// Leave space for new connections and control-plane descriptors. Linux
+// returns the lowest free numbers; this is a pressure check, not a reservation.
+fn vision_fd_room(highest: libc::c_int, soft: libc::rlim_t) -> bool {
+    const HEADROOM: libc::rlim_t = 192;
+    (highest as libc::rlim_t).saturating_add(HEADROOM) < soft
+}
+fn fd_ceiling() -> Option<libc::rlim_t> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // getrlimit fills a caller-owned rlimit and does not change it.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+        Some(limit.rlim_cur)
+    } else {
+        None
+    }
 }
 
 // Do not reserve a slot for a stream which may stay in TLS forever.
 fn vision_splice() -> Option<(SemaphorePermit<'static>, Pipe)> {
-    let slot = permit()?;
-    Some((slot, Pipe::new().ok()?))
+    if under_pressure(true) {
+        return None;
+    }
+    let soft = fd_ceiling()?;
+    // Below 1024 retain the original limit of 32 concurrent relays.
+    let slot = permit(if soft >= 1024 { 1 } else { 3 })?;
+    let pipe = Pipe::new().ok()?;
+    let highest = pipe.read.as_raw_fd().max(pipe.write.as_raw_fd());
+    vision_fd_room(highest, soft).then_some((slot, pipe))
 }
 
 pub(crate) async fn try_relay(
@@ -231,7 +303,7 @@ pub(crate) async fn try_relay(
 }
 
 async fn relay(flow: &Flow, near: &TcpStream, far: &TcpStream) -> Option<io::Result<()>> {
-    let _slot = permit()?;
+    let _slot = permit(3)?;
     let up = Pipe::new().ok()?;
     let down = Pipe::new().ok()?;
     Some(
@@ -250,7 +322,7 @@ async fn relay_plain(
 ) -> Option<io::Result<()>> {
     // All fallible setup precedes the first read or write. The ordinary
     // ClientStream relay can still take over when a pipe is unavailable.
-    let _slot = permit()?;
+    let _slot = permit(3)?;
     let up = Pipe::new().ok()?;
     let down = Pipe::new().ok()?;
     let (writer, confirmed) = client.split_plain();
@@ -376,6 +448,84 @@ fn tune_local_origin(origin: &TcpStream) {
     }
 }
 
+// Offer a small amount of extra space only after a local bulk producer
+// repeatedly leaves tiny tails directly behind full reads. Never wait for
+// more input and never change framing or the decision to enter Direct.
+struct ReadRoom {
+    warm: usize,
+    active: bool,
+    eligible: bool,
+    remaining: u8,
+    useful: u8,
+    last_full: bool,
+}
+impl ReadRoom {
+    const BASE: usize = 32 * 1024;
+    const EXTRA: usize = 256;
+    const SAMPLE: u8 = 64;
+    const REPEATED: u8 = 8;
+    fn new(base: usize) -> Self {
+        Self {
+            warm: 1024 * 1024,
+            active: false,
+            eligible: base == Self::BASE,
+            remaining: Self::SAMPLE,
+            useful: 0,
+            last_full: false,
+        }
+    }
+    fn suspended(&mut self) {
+        self.last_full = false;
+    }
+    fn observe(&mut self, n: usize) {
+        let hit = if self.active {
+            // A full enlarged buffer provides no evidence of a small tail.
+            Self::BASE < n && n < Self::BASE + Self::EXTRA
+        } else {
+            self.last_full && n <= Self::EXTRA
+        };
+        self.last_full = n == Self::BASE;
+        self.useful += u8::from(hit);
+        self.remaining -= 1;
+        if self.remaining == 0 {
+            self.active = self.useful >= Self::REPEATED;
+            self.remaining = Self::SAMPLE;
+            self.useful = 0;
+            self.last_full = false;
+        }
+    }
+    fn limit(&self, base: usize) -> usize {
+        if self.active {
+            Self::BASE + Self::EXTRA
+        } else {
+            base
+        }
+    }
+    fn written(&mut self, tcp: &TcpStream, n: usize, storage: &mut Vec<u8>) {
+        if !self.eligible {
+            return;
+        }
+        if self.warm > 0 {
+            self.warm = self.warm.saturating_sub(n);
+            if self.warm == 0 {
+                self.eligible = tcp
+                    .local_addr()
+                    .is_ok_and(|a| a.ip().to_canonical().is_loopback())
+                    && tcp
+                        .peer_addr()
+                        .is_ok_and(|a| a.ip().to_canonical().is_loopback());
+            }
+            return;
+        }
+        self.observe(n);
+        if self.active && storage.len() == Self::BASE {
+            // This block was already delivered in full. Do not retain a
+            // doubled Vec capacity or reallocate on later mode changes.
+            *storage = vec![0; Self::BASE + Self::EXTRA];
+        }
+    }
+}
+
 async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
     socket: &TcpStream,
     mut writer: impl AsyncWrite + Unpin,
@@ -383,10 +533,12 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
     mut on_read: impl FnMut(usize),
 ) -> io::Result<()> {
     let mut buf = vec![0; buffer_size];
+    let mut room = ReadRoom::new(buffer_size);
+    let mut pressure = WriterActivity::new(&WRITERS);
     // Bound the effort to the same initial read count as Vision's TLS filter.
     let mut probes = if SERVER_RESPONSE { 8 } else { 0 };
     loop {
-        match socket.try_read(&mut buf) {
+        match socket.try_read(&mut buf[..room.limit(buffer_size)]) {
             Ok(0) => return writer.shutdown().await,
             Ok(n) => {
                 on_read(n);
@@ -402,8 +554,11 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
                     }
                 }
                 writer.write_all(bytes).await?;
+                room.written(socket, n, &mut buf);
+                pressure.accepted(n);
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                room.suspended();
                 writer.flush().await?;
                 socket.readable().await?;
             }
@@ -413,6 +568,7 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
 }
 
 async fn vision_to_tcp<'a>(
+    activate: usize,
     mut reader: impl AsyncRead + Unpin,
     socket: &OnceLock<VisionPath>,
     destination: &TcpStream,
@@ -432,10 +588,31 @@ async fn vision_to_tcp<'a>(
         // read as EOF. The prefix and decoded frame have already been sent.
         if let Some(VisionPath::Raw(source)) = socket.get() {
             debug_assert_eq!(n, 0);
+            // Do not tie up two FDs for the unused half of a bulk
+            // transfer or for each short request. Drain only available
+            // bytes and forward them immediately, including a partial read.
+            let mut used = 0usize;
+            while used < activate {
+                source.readable().await?;
+                tokio::task::consume_budget().await;
+                let amount = match source.try_read(&mut buf) {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Ok(0) => {
+                        return SockRef::from(destination).shutdown(Shutdown::Write);
+                    }
+                    n => n?,
+                };
+
+                write(destination, &buf[..amount], &count_direct).await?;
+                used += amount;
+            }
             if let Some((_slot, pipe)) = start_splice() {
                 tracing::debug!("Vision splice active");
                 if let SpliceEnd::Eof =
-                    splice_stream(source, destination, pipe, &count_direct).await?
+                    splice_stream(source, destination, pipe, &count_direct, || {
+                        under_pressure(false)
+                    })
+                    .await?
                 {
                     return Ok(());
                 }
@@ -497,6 +674,7 @@ async fn relay_vision(flow: &Flow, near: &TcpStream, meter: &mut Meter) -> Optio
     // Meter counts the framed traffic until the socket takes over.
     let up = tcp_to_vision::<false>(near, writer, size, |_| {});
     let down = vision_to_tcp(
+        16 * 1024,
         reader,
         &socket,
         near,
@@ -528,6 +706,7 @@ async fn relay_server_vision(
     });
     // The plain destination bypasses Meter in both directions.
     let up = vision_to_tcp(
+        16 * 1024,
         reader,
         &socket,
         far,
@@ -657,6 +836,251 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn protected_direction_only_counts_large_writers() {
+        assert!(!should_defer(31, 90, 32, true));
+        assert!(should_defer(32, 32, 32, true));
+        assert!(!should_defer(32, 32, 32, false));
+        assert!(should_defer(32, 33, 32, false));
+        assert!(!should_defer(100, 31, 32, true));
+        assert!(should_defer(100, 0, 0, true));
+        let writers = AtomicUsize::new(0);
+        let base = 0;
+        let mut active = WriterActivity::new(&writers);
+        active.accepted(MINIMUM - 1);
+        assert_eq!(writers.load(Relaxed), base);
+        active.accepted(1);
+        active.accepted(MINIMUM);
+        assert_eq!(writers.load(Relaxed), base + 1);
+        drop(active);
+        assert_eq!(writers.load(Relaxed), base);
+    }
+
+    #[tokio::test]
+    async fn releasing_a_pipe_drains_all_bytes_before_buffered_reads() -> io::Result<()> {
+        use std::cell::Cell;
+        use tokio::{
+            net::TcpListener,
+            time::{Duration, timeout},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut client, (source, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let (destination, (mut origin, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let expected: Vec<u8> = (0..1_072_893).map(|i| (i % 251) as u8).collect();
+        let sent = Cell::new(0);
+        let delivered = |n| sent.set(sent.get() + n);
+        let handoff = async {
+            let r = splice_stream(&source, &destination, Pipe::new()?, &delivered, || {
+                sent.get() >= 64 * 1024
+            })
+            .await?;
+            assert!(matches!(r, SpliceEnd::Buffered));
+            assert!(sent.get() >= 64 * 1024 && sent.get() < expected.len());
+            buffered(&source, &destination, delivered).await
+        };
+        let producer = async {
+            for chunk in expected.chunks(11041) {
+                client.write_all(chunk).await?;
+            }
+            client.shutdown().await
+        };
+        let consumer = async {
+            let mut actual = vec![];
+            origin.read_to_end(&mut actual).await?;
+            assert_eq!(actual, expected);
+            Ok::<_, io::Error>(())
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::try_join!(producer, handoff, consumer)
+        })
+        .await??;
+        assert_eq!(sent.get(), expected.len());
+        Ok(())
+    }
+
+    #[test]
+    fn read_room_works_for_multiple_short_lengths() {
+        for n in [1, 2, 7, 44, 52, 72, 96, 100, 191, 255, 257, 600] {
+            let mut r = ReadRoom::new(32768);
+            for _ in 0..32 {
+                r.observe(32768);
+                r.observe(n);
+            }
+            assert_eq!(r.active, n < 256);
+            if r.active {
+                for _ in 0..64 {
+                    r.observe(32768 + n);
+                }
+                assert!(r.active);
+                for _ in 0..64 {
+                    r.observe(8192);
+                }
+                assert!(!r.active);
+            }
+        }
+    }
+
+    #[test]
+    fn short_tails_need_repeated_hits_and_do_not_cross_a_wait() {
+        let mut r = ReadRoom::new(32768);
+        assert!(r.eligible);
+        assert!(!ReadRoom::new(8192).eligible);
+        for _ in 0..32 {
+            r.observe(32768);
+            r.suspended();
+            r.observe(96);
+        }
+        assert!(!r.active);
+        for i in 0..32 {
+            r.observe(32768);
+            r.observe(if i < 7 { 96 } else { 8192 });
+        }
+        assert!(!r.active);
+        for i in 0..32 {
+            r.observe(32768);
+            r.observe(if i < 8 { 96 } else { 8192 });
+        }
+        assert_eq!(r.limit(32768), 33024);
+        for _ in 0..64 {
+            r.observe(32768 + 96);
+        }
+        assert!(r.active);
+        for _ in 0..64 {
+            r.observe(33024);
+        }
+        assert_eq!(r.limit(32768), 32768);
+        for _ in 0..64 {
+            r.observe(32768);
+        }
+        assert!(!r.active);
+    }
+
+    #[tokio::test]
+    async fn adaptive_local_input_keeps_partial_writes_and_eof() -> io::Result<()> {
+        use tokio::{
+            net::TcpListener,
+            time::{Duration, timeout},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut client, (source, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        // Deliberately keep output capacity much smaller than one write
+        // and end the input with a final incomplete producer batch.
+        let (mut rd, wr) = tokio::io::duplex(1567);
+        let total = (1024 * 1024) + 19 * (ReadRoom::BASE + 96) + 7;
+        let bytes: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let delivered = std::cell::Cell::new(0);
+        let send = async {
+            for chunk in bytes.chunks(ReadRoom::BASE + 96) {
+                client.write_all(chunk).await?;
+            }
+            client.shutdown().await
+        };
+        let read = async {
+            let mut out = Vec::new();
+            rd.read_to_end(&mut out).await?;
+            assert_eq!(out, bytes);
+            Ok::<_, io::Error>(())
+        };
+        let tx = tcp_to_vision::<true>(&source, wr, ReadRoom::BASE, |n| {
+            delivered.set(delivered.get() + n)
+        });
+        timeout(Duration::from_secs(5), async {
+            tokio::try_join!(send, tx, read)
+        })
+        .await??;
+        assert_eq!(delivered.get(), total);
+        Ok(())
+    }
+
+    #[test]
+    fn leave_fd_headroom_and_charge_both_directions() {
+        assert!(!vision_fd_room(225, 256));
+        assert!(vision_fd_room(831, 1024));
+        assert!(!vision_fd_room(832, 1024));
+        assert!(vision_fd_room(1400, libc::RLIM_INFINITY));
+        let pool = Semaphore::new(96);
+        let ordinary = (0..32)
+            .map(|_| pool.try_acquire_many(3).unwrap())
+            .collect::<Vec<_>>();
+        assert!(pool.try_acquire().is_err());
+        drop(ordinary);
+        let focused = (0..96)
+            .map(|_| pool.try_acquire().unwrap())
+            .collect::<Vec<_>>();
+        assert!(pool.try_acquire().is_err());
+        drop(focused);
+        assert_eq!(pool.available_permits(), 96);
+    }
+
+    #[tokio::test]
+    async fn idle_and_short_raw_directions_do_not_reserve_splice_pipes() -> io::Result<()> {
+        use std::{cell::Cell, time::Duration};
+        for n in [0, 47, 8191, 8192, 8193, 196613] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let (mut client, (mut source, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let (destination, (mut origin, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let expected: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+            let credits = Semaphore::new(1);
+            let opened = Cell::new(0);
+            let forwarded = Cell::new(0);
+            let path = OnceLock::new();
+            let gate = VisionReadGate {
+                stream: &mut source,
+                socket: &path,
+                probe: Some(|s| RawRead::Socket(s)),
+            };
+            let relay = vision_to_tcp(
+                8192,
+                gate,
+                &path,
+                &destination,
+                128 * 1024,
+                || {
+                    assert!(forwarded.get() >= 8192);
+                    opened.set(opened.get() + 1);
+                    Some((credits.try_acquire().ok()?, Pipe::new().ok()?))
+                },
+                |_| panic!("unexpected framed byte"),
+                |m| forwarded.set(forwarded.get() + m),
+            );
+            let producer = async {
+                for chunk in expected.chunks(1013) {
+                    client.write_all(chunk).await?;
+                }
+                client.shutdown().await
+            };
+            let receiver = async {
+                let mut out = vec![];
+                origin.read_to_end(&mut out).await?;
+                assert_eq!(out, expected);
+                Ok::<_, io::Error>(())
+            };
+            timeout(Duration::from_secs(3), async {
+                tokio::try_join!(producer, relay, receiver)
+            })
+            .await??;
+            assert_eq!(opened.get(), usize::from(n >= 8192));
+            assert_eq!(forwarded.get(), n);
+            assert_eq!(credits.available_permits(), 1);
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn raw_handoff_releases_the_permit_on_pipe_failure_or_cancellation() -> io::Result<()> {
         use std::{cell::Cell, time::Duration};
@@ -680,6 +1104,7 @@ mod tests {
             let bytes = Cell::new(0);
             let opened = Cell::new(false);
             let relay = vision_to_tcp(
+                0,
                 gate,
                 &path,
                 &destination,
@@ -755,6 +1180,7 @@ mod tests {
                 },
             };
             let relay = vision_to_tcp(
+                0,
                 gated,
                 &socket,
                 &output,
@@ -816,6 +1242,7 @@ mod tests {
                 let reader = io::Cursor::new(&payload).chain(last);
                 let path = OnceLock::from(VisionPath::Buffered);
                 let relay = vision_to_tcp(
+                    0,
                     reader,
                     &path,
                     &output,

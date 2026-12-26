@@ -117,6 +117,14 @@ impl Stream {
                 .as_ref()
                 .is_some_and(|writer| writer.local_limit > 128 * 1024);
             let client = self._client.is_some();
+            // Count an ordinary network producer against its existing
+            // group budget, without reserving any space up front.
+            let grouped_input = client
+                && !shared
+                && self
+                    .credit
+                    .as_ref()
+                    .is_some_and(|writer| writer.grouped_upload());
             let maximum = self.credit.as_ref().map_or(128 * 1024, |c| c.local_limit);
             #[cfg(feature = "server")]
             let mut start = DownloadStart::new(self._client.is_none());
@@ -135,7 +143,7 @@ impl Stream {
             loop {
                 let limit = if activity.as_ref().is_some_and(|x| x.wide()) {
                     maximum
-                } else if client {
+                } else if client && !grouped_input {
                     32 * 1024
                 } else {
                     128 * 1024

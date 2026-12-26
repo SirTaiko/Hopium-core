@@ -193,7 +193,7 @@ async fn splice_stream(
         if demote() {
             return Ok(SpliceEnd::Buffered);
         }
-        let pending = match src
+        let mut pending = match src
             .async_io(Interest::READABLE, || splice(src, &pipe.write, CHUNK))
             .await
         {
@@ -205,8 +205,31 @@ async fn splice_stream(
             Err(e) if unavailable(&e) => return Ok(SpliceEnd::Buffered),
             Err(e) => return Err(e),
         };
-        if !drain(&pipe, dst, pending, &count).await? {
-            return Ok(SpliceEnd::Buffered);
+        while pending != 0 {
+            match dst
+                .async_io(Interest::WRITABLE, || splice(&pipe.read, dst, pending))
+                .await
+            {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    count(n);
+                    pending -= n;
+                }
+                Err(e) if unavailable(&e) => {
+                    let mut buf = vec![0; pending.min(8192)];
+                    while pending != 0 {
+                        let limit = pending.min(buf.len());
+                        let n = pipe.read_pending(&mut buf[..limit])?;
+                        if n == 0 {
+                            return Err(io::ErrorKind::UnexpectedEof.into());
+                        }
+                        write(dst, &buf[..n], &count).await?;
+                        pending -= n;
+                    }
+                    return Ok(SpliceEnd::Buffered);
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
 }
@@ -701,7 +724,13 @@ async fn vision_to_tcp<'a>(
             }
             if loan && WRITERS.load(Relaxed) >= 32 {
                 tracing::debug!("Vision shared raw");
-                return share_ready(source, destination, count_direct, Spares::active()).await;
+                return Box::pin(share_ready(
+                    source,
+                    destination,
+                    count_direct,
+                    Spares::active(),
+                ))
+                .await;
             }
             // Neither resource scarcity nor a rejected splice can rewind
             // the stream. Any bytes already in the pipe have been drained.

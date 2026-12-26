@@ -115,6 +115,8 @@ impl Pool {
             group: self.2.clone(),
             #[cfg(target_os = "linux")]
             bulk: false,
+            #[cfg(target_os = "linux")]
+            gate: None,
         }
     }
 }
@@ -130,6 +132,65 @@ pub(crate) struct Writer {
     group: Option<Arc<elasticity::Group>>,
     #[cfg(target_os = "linux")]
     bulk: bool,
+    #[cfg(target_os = "linux")]
+    gate: Option<Box<Admission>>,
+}
+
+// Single producer per stream. Owners in Quinn can only decrease this
+// count. Do not retain the writer, its task or a connection in an owner.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Outstanding {
+    bytes: std::sync::atomic::AtomicUsize,
+    released: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Admission {
+    used: Arc<Outstanding>,
+    wait: Option<Pin<Box<dyn Future<Output = ()> + Send + Sync>>>,
+    active: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Admission {
+    const LIMIT: usize = 2 * 512 * 1024;
+
+    fn poll_room(
+        &mut self,
+        cx: &mut Context<'_>,
+        group: &elasticity::Group,
+        len: usize,
+    ) -> Poll<()> {
+        // The entire intended read must fit. Do not turn a full-size
+        // transfer into several smaller FIFO requests.
+        while self.active
+            && group.engaged()
+            && self.used.bytes.load(Ordering::Acquire) > Self::LIMIT - len
+        {
+            if self.wait.is_none() {
+                // Both notifications observe notify_waiters from creation.
+                // Recheck the predicate before the first poll, closing
+                // the race with a final ACK or the group leaving wide.
+                let freed = self.used.released.clone().notified_owned();
+                let left = group.left.clone().notified_owned();
+                self.wait = Some(Box::pin(async move {
+                    tokio::select! { biased; _ = freed => (), _ = left => () }
+                }));
+                continue;
+            }
+            ready!(self.wait.as_mut().unwrap().as_mut().poll(cx));
+            self.wait = None;
+        }
+        self.wait = None;
+        Poll::Ready(())
+    }
+
+    fn charge(&self, len: usize) -> Arc<Outstanding> {
+        self.used.bytes.fetch_add(len, Ordering::AcqRel);
+        self.used.clone()
+    }
 }
 
 struct CreditWait {
@@ -144,11 +205,18 @@ struct Retained {
     group: Option<Arc<elasticity::Group>>,
     bytes: Bytes,
     _permit: OwnedSemaphorePermit,
+    #[cfg(target_os = "linux")]
+    used: Option<Arc<Outstanding>>,
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for Retained {
     fn drop(&mut self) {
+        if let Some(used) = &self.used {
+            used.bytes
+                .fetch_sub(self._permit.num_permits(), Ordering::AcqRel);
+            used.released.notify_waiters();
+        }
         if let Some(g) = &self.group {
             g.retire(&mut self._permit);
         }
@@ -166,6 +234,9 @@ impl Writer {
     pub(crate) fn begin_path(&mut self, near: bool) -> Option<Active> {
         let group = self.group.as_ref()?;
         self.bulk = true;
+        if self.reserve.is_some() {
+            self.gate.get_or_insert_with(Default::default).active = true;
+        }
         Some(group.join_path(&self.permits.clone_inner(), near))
     }
     #[cfg(all(target_os = "linux", test))]
@@ -179,7 +250,19 @@ impl Writer {
         move || group.as_ref().is_some_and(|g| g.engaged())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pause_admission(&mut self) {
+        if let Some(gate) = &mut self.gate {
+            gate.active = false;
+            gate.wait = None;
+        }
+    }
+
     pub(crate) fn waiting_for_credit(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.gate.as_ref().is_some_and(|gate| gate.wait.is_some()) {
+            return true;
+        }
         self.queued.is_some()
     }
 
@@ -192,6 +275,20 @@ impl Writer {
         // Each grant covers at most one relay read. This also keeps an
         // unrelated caller supplying a very large chunk from pinning it.
         let len = len.min(self.local_limit);
+        // Keep a request that has already joined the shared FIFO, even
+        // if wide was entered since then. At most one such request can
+        // be outstanding per writer. Only gate new ordinary requests.
+        #[cfg(target_os = "linux")]
+        let len = if self.first == 0
+            && self.queued.is_none()
+            && let (Some(gate), Some(group)) = (&mut self.gate, &self.group)
+        {
+            let len = len.min(Admission::LIMIT);
+            ready!(gate.poll_room(cx, group, len));
+            len
+        } else {
+            len
+        };
         // Never race two queued acquisitions. Once in the FIFO, wait for
         // that grant even if a separate reservation becomes available.
         // A newly opened short stream need not join the common FIFO
@@ -205,6 +302,8 @@ impl Writer {
         {
             return Poll::Ready(Ok(Bytes::from_owner(Retained {
                 group: Some(group.clone()),
+                #[cfg(target_os = "linux")]
+                used: None,
                 bytes: make(permit.num_permits()),
                 _permit: permit,
             })));
@@ -222,6 +321,8 @@ impl Writer {
             return Poll::Ready(Ok(Bytes::from_owner(Retained {
                 #[cfg(target_os = "linux")]
                 group: None,
+                #[cfg(target_os = "linux")]
+                used: None,
                 bytes: make(permit.num_permits()),
                 _permit: permit,
             })));
@@ -248,6 +349,8 @@ impl Writer {
             #[cfg(target_os = "linux")]
             group: if self.bulk { self.group.clone() } else { None },
             bytes: make(len),
+            #[cfg(target_os = "linux")]
+            used: self.gate.as_ref().map(|gate| gate.charge(len)),
             _permit: permit,
         })))
     }
@@ -289,6 +392,10 @@ impl Writer {
 
     pub(crate) fn release_wait(&mut self) -> Option<Waker> {
         let wait = self.waiting.take()?;
+        #[cfg(target_os = "linux")]
+        if let Some(gate) = &mut self.gate {
+            gate.wait = None;
+        }
         // Drop just this queued acquisition, returning any partial grant.
         // Payload already held for retransmission retains its own permits.
         self.permits = PollSemaphore::new(self.permits.clone_inner());
@@ -1049,6 +1156,7 @@ mod elasticity {
         wide: AtomicBool,
         state: Mutex<State>,
         collecting: AtomicBool,
+        pub(super) left: Arc<tokio::sync::Notify>,
     }
 
     // One guard per active upload half. Never store a connection here.
@@ -1076,9 +1184,7 @@ mod elasticity {
                 s.distant += 1;
             }
             self.2 = near;
-            let released = self.0.adjust(&mut s, &self.1);
-            drop(s);
-            drop(released);
+            self.0.refresh(s, &self.1);
         }
 
         pub(crate) fn wide(&self) -> bool {
@@ -1139,11 +1245,20 @@ mod elasticity {
             if !near {
                 s.distant += 1;
             }
-            let released = self.adjust(&mut s, pool);
-            drop(s);
-            drop(released);
+            self.refresh(s, pool);
             Active(self.clone(), pool.clone(), near)
         }
+        fn refresh(&self, mut s: std::sync::MutexGuard<'_, State>, pool: &Arc<Semaphore>) {
+            let was_busy = s.busy;
+            let released = self.adjust(&mut s, pool);
+            let left = was_busy && !s.busy;
+            drop(s);
+            drop(released);
+            if left {
+                self.left.notify_waiters();
+            }
+        }
+
         // Never drop parked permits under the mutex: their release can
         // schedule an already waiting future, including on another runtime.
         fn adjust(&self, s: &mut State, pool: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
@@ -1212,9 +1327,7 @@ mod elasticity {
             if !self.2 {
                 s.distant -= 1;
             }
-            let released = self.0.adjust(&mut s, &self.1);
-            drop(s);
-            drop(released);
+            self.0.refresh(s, &self.1);
         }
     }
 

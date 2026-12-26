@@ -1118,7 +1118,13 @@ impl Flow {
                 let allowed = self.snapshot.clients.len() > 1
                     && local.plain_socket().is_some_and(|tcp| {
                         tune_hy2_local_producer(tcp);
-                        is_local_batch_source(tcp)
+                        // Reading a larger *available* block doesn't require
+                        // reconfiguring the producer socket. Keep TCP receive
+                        // autotuning on network sockets. The shared writer
+                        // group still checks concurrency and path delay.
+                        socket2::SockRef::from(tcp)
+                            .recv_buffer_size()
+                            .is_ok_and(|n| n >= 128 * 1024)
                     });
                 let busy = quic.local_tcp_batches(allowed);
                 let (input, output) = local.split_for_relay();

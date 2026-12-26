@@ -268,6 +268,13 @@ impl SendStream {
         }
     }
 
+    /// Return minimum and smoothed RTT from one consistent path snapshot.
+    #[cfg(target_os = "linux")]
+    pub fn path_delays(&self) -> (std::time::Duration, std::time::Duration) {
+        let c = self.conn.state.lock("path_delays");
+        (c.inner.min_rtt(), c.inner.rtt())
+    }
+
     /// Get the identity of this stream
     pub fn id(&self) -> StreamId {
         self.stream

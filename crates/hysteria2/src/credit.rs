@@ -156,10 +156,14 @@ impl AsRef<[u8]> for Retained {
 
 impl Writer {
     #[cfg(target_os = "linux")]
-    pub(crate) fn begin_bulk(&mut self) -> Option<Active> {
+    pub(crate) fn begin_path(&mut self, near: bool) -> Option<Active> {
         let group = self.group.as_ref()?;
         self.bulk = true;
-        Some(group.join(&self.permits.clone_inner()))
+        Some(group.join_path(&self.permits.clone_inner(), near))
+    }
+    #[cfg(all(target_os = "linux", test))]
+    pub(crate) fn begin_bulk(&mut self) -> Option<Active> {
+        self.begin_path(true)
     }
 
     #[cfg(target_os = "linux")]
@@ -1023,6 +1027,7 @@ mod elasticity {
     #[derive(Default)]
     struct State {
         writers: usize,
+        distant: usize,
         busy: bool,
         held: Option<OwnedSemaphorePermit>,
     }
@@ -1036,9 +1041,35 @@ mod elasticity {
     }
 
     // One guard per active upload half. Never store a connection here.
-    pub(crate) struct Active(Arc<Group>);
+    pub(crate) struct Active(Arc<Group>, Arc<Semaphore>, bool);
 
     impl Active {
+        // A 10 Gbit/s source can use the entire 8 MiB reduced allowance in
+        // 6.7 ms. Do not retain it if even one active producer is distant.
+        // Re-evaluate the moving RTT as well, since the low-water mark can
+        // survive a path change.
+        pub(crate) fn near((min, current): (std::time::Duration, std::time::Duration)) -> bool {
+            !min.is_zero()
+                && min <= std::time::Duration::from_millis(6)
+                && current <= std::time::Duration::from_millis(24)
+        }
+        pub(crate) const RECHECK: usize = 1024 * 1024;
+        pub(crate) fn update(&mut self, near: bool) {
+            if near == self.2 {
+                return;
+            }
+            let mut s = self.0.state.lock().unwrap();
+            if near {
+                s.distant -= 1;
+            } else {
+                s.distant += 1;
+            }
+            self.2 = near;
+            let released = self.0.adjust(&mut s, &self.1);
+            drop(s);
+            drop(released);
+        }
+
         pub(crate) fn wide(&self) -> bool {
             self.0.wide.load(Ordering::Acquire)
         }
@@ -1086,10 +1117,32 @@ mod elasticity {
             self.listener_park.is_some() && self.wide.load(Ordering::Acquire)
         }
 
+        #[cfg(test)]
         pub(super) fn join(self: &Arc<Self>, pool: &Arc<Semaphore>) -> Active {
+            self.join_path(pool, true)
+        }
+
+        pub(super) fn join_path(self: &Arc<Self>, pool: &Arc<Semaphore>, near: bool) -> Active {
             let mut s = self.state.lock().unwrap();
             s.writers += 1;
-            if s.writers == ENTER && !s.busy {
+            if !near {
+                s.distant += 1;
+            }
+            let released = self.adjust(&mut s, pool);
+            drop(s);
+            drop(released);
+            Active(self.clone(), pool.clone(), near)
+        }
+        // Never drop parked permits under the mutex: their release can
+        // schedule an already waiting future, including on another runtime.
+        fn adjust(&self, s: &mut State, pool: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+            if s.busy && (s.writers <= LEAVE || s.distant != 0) {
+                s.busy = false;
+                self.wide.store(false, Ordering::Release);
+                self.collecting.store(false, Ordering::Release);
+                return s.held.take();
+            }
+            if s.writers >= ENTER && !s.busy && s.distant == 0 {
                 s.busy = true;
                 self.wide.store(true, Ordering::Release);
                 let n = pool.available_permits().min(self.parked_bytes());
@@ -1100,7 +1153,7 @@ mod elasticity {
                 self.collecting
                     .store(held < self.parked_bytes(), Ordering::Release);
             }
-            Active(self.clone())
+            None
         }
 
         pub(super) fn start(&self, len: usize) -> Option<OwnedSemaphorePermit> {
@@ -1145,15 +1198,12 @@ mod elasticity {
         fn drop(&mut self) {
             let mut s = self.0.state.lock().unwrap();
             s.writers -= 1;
-            if s.busy && s.writers <= LEAVE {
-                s.busy = false;
-                self.0.wide.store(false, Ordering::Release);
-                self.0.collecting.store(false, Ordering::Release);
-                let held = s.held.take();
-                // Releasing can wake a waiting writer.
-                drop(s);
-                drop(held);
+            if !self.2 {
+                s.distant -= 1;
             }
+            let released = self.0.adjust(&mut s, &self.1);
+            drop(s);
+            drop(released);
         }
     }
 
@@ -1269,6 +1319,51 @@ mod elasticity {
             drop((x, held, live, big, new));
             assert_eq!(main.available_permits(), 48 * MIB);
             assert_eq!(reserve.bytes.available_permits(), 16 * MIB);
+        }
+
+        #[tokio::test]
+        async fn delayed_writer_wakes_fifo_and_cannot_repark_early() {
+            let pool = UploadGroup::default().0;
+            let tx = pool.0.clone();
+            let ctrl = pool.2.as_ref().unwrap();
+            let mut live: Vec<_> = (0..ENTER).map(|_| ctrl.join(&tx)).collect();
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            let mut queued = std::pin::pin!(tx.clone().acquire_many_owned((10 * MIB) as u32));
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            let other = ctrl.join_path(&tx, false);
+            let grant = tokio::time::timeout(std::time::Duration::from_secs(2), queued)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!live[1].wide());
+            assert_eq!(tx.available_permits(), 22 * MIB);
+            live[0].update(false);
+            drop(grant);
+            drop(other);
+            assert!(!live[1].wide());
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            live[0].update(true);
+            assert!(live[1].wide());
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            live[2].update(false);
+            live[2].update(false);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            live.truncate(LEAVE);
+            assert!(!live[0].wide());
+            drop(live);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            assert_eq!(ctrl.state.lock().unwrap().distant, 0);
+        }
+
+        #[test]
+        fn current_delay_can_veto_an_old_fast_minimum() {
+            use std::time::Duration as D;
+            let eligible = |a, b| Active::near((D::from_micros(a), D::from_micros(b)));
+            assert!(!eligible(0, 0));
+            assert!(eligible(6000, 24000));
+            assert!(!eligible(6001, 6001));
+            assert!(!eligible(100, 24001));
+            assert!(!eligible(333000, 333000));
         }
 
         #[test]

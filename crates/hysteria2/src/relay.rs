@@ -205,7 +205,16 @@ impl Stream {
                     if initial != 0 {
                         initial = initial.saturating_sub(written);
                         if initial == 0 {
-                            activity = self.credit.as_mut().and_then(|w| w.begin_bulk());
+                            let times = self.send.path_delays();
+                            let near = crate::credit::Active::near(times);
+                            if let Some(active) = &mut activity {
+                                active.update(near);
+                            } else {
+                                activity = self.credit.as_mut().and_then(|w| w.begin_path(near));
+                            }
+                            if activity.is_some() {
+                                initial = crate::credit::Active::RECHECK;
+                            }
                         }
                     }
                     sent(written);

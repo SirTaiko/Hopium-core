@@ -273,6 +273,8 @@ async fn drain(
 struct Spares {
     empty: std::sync::Mutex<Vec<(SemaphorePermit<'static>, Pipe)>>,
     borrowers: AtomicUsize,
+    #[cfg(test)]
+    preserve_high_water: std::sync::atomic::AtomicBool,
 }
 
 // Do not let a single waiting relay retain the entire high-water mark
@@ -290,6 +292,10 @@ impl Drop for Borrower<'_> {
     fn drop(&mut self) {
         let bank = self.0;
         let remaining = bank.borrowers.fetch_sub(1, Relaxed) - 1;
+        #[cfg(test)]
+        if bank.preserve_high_water.load(Relaxed) {
+            return;
+        }
         // The last strong reference frees the rest. The minimum of one
         // also lets a live observer lend an empty pipe to the next task.
         let mut idle = bank.empty.lock().unwrap();
@@ -307,6 +313,11 @@ impl Spares {
         // A borrower might finish draining after someone else trimmed
         // the bank. Recheck under the same lock as the membership drop.
         let mut idle = self.empty.lock().unwrap();
+        #[cfg(test)]
+        if self.preserve_high_water.load(Relaxed) {
+            idle.push(pair);
+            return;
+        }
         if idle.len() < self.borrowers.load(Relaxed) {
             idle.push(pair);
         }
@@ -1269,6 +1280,98 @@ mod tests {
         timeout(Duration::from_secs(3), origin.read_to_end(&mut delivered)).await??;
         assert_eq!(bytes.load(Relaxed), delivered.len());
         assert!(delivered.iter().all(|&b| b == 0x74));
+        Ok(())
+    }
+
+    #[test]
+    fn late_drain_after_departure_does_not_restore_surplus() {
+        let start = RELAYS.available_permits();
+        let bank = Spares::default();
+        let remaining = Borrower::new(&bank);
+        let departing = Borrower::new(&bank);
+        let draining = vision_splice().unwrap();
+        bank.recycle(vision_splice().unwrap());
+        drop(departing);
+        bank.recycle(draining);
+        assert_eq!(bank.empty.lock().unwrap().len(), 1);
+        assert_eq!(start - RELAYS.available_permits(), 1);
+        drop(remaining);
+        drop(bank);
+        assert_eq!(RELAYS.available_permits(), start);
+    }
+
+    #[tokio::test]
+    async fn cancel_idle_borrowers_reclaims_empty_pairs_without_crossing_streams() -> io::Result<()>
+    {
+        use std::{sync::Arc, time::Duration};
+        for preserve in [true, false] {
+            timeout(Duration::from_secs(8), async {
+                let start = RELAYS.available_permits();
+                let bank = Arc::new(Spares::default());
+                bank.preserve_high_water.store(preserve, Relaxed);
+                let mut sessions = Vec::new();
+                for tag in 0..32u8 {
+                    let (client, src, dst, target) = loan_sockets().await?;
+                    let counter = Arc::new(AtomicUsize::new(0));
+                    let task =
+                        tokio::spawn(share_ready_wrapper(src, dst, bank.clone(), counter.clone()));
+                    sessions.push((tag, client, target, counter, task));
+                }
+                while bank.borrowers.load(Relaxed) != 32 {
+                    tokio::task::yield_now().await;
+                }
+                // A readiness notification may race the arrival of later
+                // borrowers. Seed the same high-water mark only once all
+                // tasks have registered, before any body is submitted.
+                let initial = bank.empty.lock().unwrap().len();
+                assert!(initial <= 32);
+                for _ in initial..32 {
+                    bank.empty.lock().unwrap().push(vision_splice().unwrap());
+                }
+                let primed = bank.empty.lock().unwrap().len();
+                assert_eq!(primed, 32);
+                for (tag, client, _, _, _) in &mut sessions {
+                    client.write_all(&[*tag; 4096]).await?;
+                }
+                for (tag, _, target, counter, _) in &mut sessions {
+                    let mut buf = [0; 4096];
+                    target.read_exact(&mut buf).await?;
+                    assert_eq!(buf, [*tag; 4096]);
+                    assert_eq!(counter.load(Relaxed), 4096);
+                }
+                assert_eq!(bank.borrowers.load(Relaxed), 32);
+                let after_body = bank.empty.lock().unwrap().len();
+                assert_eq!(after_body, 32);
+                let (_, mut client, mut target, count, survivor) = sessions.pop().unwrap();
+                for (_, _, _, _, task) in &sessions {
+                    task.abort();
+                }
+                for (_, client, target, _, task) in sessions {
+                    assert!(task.await.unwrap_err().is_cancelled());
+                    drop((client, target));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(bank.borrowers.load(Relaxed), 1);
+                let kept = bank.empty.lock().unwrap().len();
+                assert_eq!(kept, if preserve { 32 } else { 1 });
+                assert_eq!(start - RELAYS.available_permits(), kept);
+                eprintln!(
+                    "LAB_BURST preserve={} cancelled=31 live=1 kept={kept} permits={kept}",
+                    u8::from(preserve)
+                );
+                drop(bank);
+                client.write_all(b"last").await?;
+                client.shutdown().await?;
+                let mut last = Vec::new();
+                target.read_to_end(&mut last).await?;
+                survivor.await??;
+                assert_eq!(last, b"last");
+                assert_eq!(count.load(Relaxed), 4100);
+                assert_eq!(RELAYS.available_permits(), start);
+                Ok::<_, io::Error>(())
+            })
+            .await??;
+        }
         Ok(())
     }
 

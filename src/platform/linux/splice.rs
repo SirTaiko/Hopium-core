@@ -135,7 +135,16 @@ async fn write(dst: &TcpStream, mut data: &[u8], count: impl Fn(usize)) -> io::R
 }
 
 async fn buffered(src: &TcpStream, dst: &TcpStream, count: impl Fn(usize)) -> io::Result<()> {
-    let mut buf = vec![0; 8192];
+    buffered_copy(src, dst, count, 8192).await
+}
+
+async fn buffered_copy(
+    src: &TcpStream,
+    dst: &TcpStream,
+    count: impl Fn(usize),
+    capacity: usize,
+) -> io::Result<()> {
+    let mut buf = vec![0; capacity];
     loop {
         src.readable().await?;
         // Unlike async_io in the splice path, readiness plus try_read
@@ -567,7 +576,7 @@ async fn tcp_to_vision<const SERVER_RESPONSE: bool>(
     }
 }
 
-async fn vision_to_tcp<'a>(
+async fn vision_to_tcp<'a, const SERVER_UPLOAD: bool>(
     activate: usize,
     mut reader: impl AsyncRead + Unpin,
     socket: &OnceLock<VisionPath>,
@@ -620,7 +629,19 @@ async fn vision_to_tcp<'a>(
             // Neither resource scarcity nor a rejected splice can rewind
             // the stream. Any bytes already in the pipe have been drained.
             tracing::debug!("Vision buffered raw");
-            return buffered(source, destination, count_direct).await;
+            if !SERVER_UPLOAD {
+                return buffered(source, destination, count_direct).await;
+            }
+            // This direction has already crossed the raw transfer
+            // threshold. Use the existing bulk buffer ceiling only for
+            // the rest of the copy, without waiting to fill the buffer.
+            return buffered_copy(
+                source,
+                destination,
+                count_direct,
+                max_buffer.clamp(INITIAL, BATCH),
+            )
+            .await;
         }
         if n == 0 {
             return SockRef::from(destination).shutdown(Shutdown::Write);
@@ -673,7 +694,7 @@ async fn relay_vision(flow: &Flow, near: &TcpStream, meter: &mut Meter) -> Optio
     };
     // Meter counts the framed traffic until the socket takes over.
     let up = tcp_to_vision::<false>(near, writer, size, |_| {});
-    let down = vision_to_tcp(
+    let down = vision_to_tcp::<false>(
         16 * 1024,
         reader,
         &socket,
@@ -705,7 +726,7 @@ async fn relay_server_vision(
         probe: Some(crate::vless::server::raw_read),
     });
     // The plain destination bypasses Meter in both directions.
-    let up = vision_to_tcp(
+    let up = vision_to_tcp::<true>(
         16 * 1024,
         reader,
         &socket,
@@ -1044,7 +1065,7 @@ mod tests {
                 socket: &path,
                 probe: Some(|s| RawRead::Socket(s)),
             };
-            let relay = vision_to_tcp(
+            let relay = vision_to_tcp::<true>(
                 8192,
                 gate,
                 &path,
@@ -1103,7 +1124,7 @@ mod tests {
             };
             let bytes = Cell::new(0);
             let opened = Cell::new(false);
-            let relay = vision_to_tcp(
+            let relay = vision_to_tcp::<true>(
                 0,
                 gate,
                 &path,
@@ -1179,7 +1200,7 @@ mod tests {
                     Some(|_| RawRead::NotYet)
                 },
             };
-            let relay = vision_to_tcp(
+            let relay = vision_to_tcp::<true>(
                 0,
                 gated,
                 &socket,
@@ -1241,7 +1262,7 @@ mod tests {
                 };
                 let reader = io::Cursor::new(&payload).chain(last);
                 let path = OnceLock::from(VisionPath::Buffered);
-                let relay = vision_to_tcp(
+                let relay = vision_to_tcp::<true>(
                     0,
                     reader,
                     &path,

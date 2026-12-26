@@ -211,6 +211,9 @@ async fn splice_stream(
     }
 }
 
+#[cfg(test)]
+thread_local! { static DRAIN_TEST: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+
 // Return true only after an uninterrupted splice drained every byte.
 async fn drain(
     pipe: &Pipe,
@@ -220,7 +223,23 @@ async fn drain(
 ) -> io::Result<bool> {
     while pending != 0 {
         match dst
-            .async_io(Interest::WRITABLE, || splice(&pipe.read, dst, pending))
+            .async_io(Interest::WRITABLE, || {
+                #[cfg(test)]
+                match DRAIN_TEST.get() {
+                    1 => {
+                        let n = splice(&pipe.read, dst, pending.min(7))?;
+                        assert_eq!(n, 7);
+                        DRAIN_TEST.set(2);
+                        return Ok(n);
+                    }
+                    2 => {
+                        DRAIN_TEST.set(3);
+                        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+                    }
+                    _ => {}
+                }
+                splice(&pipe.read, dst, pending)
+            })
             .await
         {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -1084,6 +1103,234 @@ mod tests {
         })
         .await??;
         assert_eq!(delivered.get(), total);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reuse_only_empty_pipes_across_independent_streams() -> io::Result<()> {
+        use std::{sync::Arc, time::Duration};
+        let bank = Arc::new(Spares::default());
+        let weak = Arc::downgrade(&bank);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mut last_fd = None;
+        for tag in [0xa7u8, 0x5c] {
+            let (mut client, (source, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let (destination, (mut origin, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let bytes = std::sync::Arc::new(AtomicUsize::new(0));
+            let out = bytes.clone();
+            let relay = tokio::spawn(share_ready_wrapper(source, destination, bank.clone(), out));
+            let payload = vec![tag; CHUNK + 117];
+            timeout(Duration::from_secs(3), async {
+                client.write_all(&payload).await?;
+                let mut seen = vec![0; payload.len()];
+                origin.read_exact(&mut seen).await?;
+                assert_eq!(seen, payload);
+                // Parked, with the input still open. The next direction may use the pipe.
+                loop {
+                    if !bank.0.lock().unwrap().is_empty() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                let fd = bank.0.lock().unwrap()[0].1.read.as_raw_fd();
+                if let Some(old) = last_fd {
+                    assert_eq!(fd, old);
+                }
+                last_fd = Some(fd);
+                assert_eq!(bytes.load(Relaxed), payload.len());
+                relay.abort();
+                assert!(relay.await.unwrap_err().is_cancelled());
+                assert_eq!(origin.read(&mut [0]).await?, 0);
+                Ok::<_, io::Error>(())
+            })
+            .await??;
+        }
+        drop(bank);
+        assert!(weak.upgrade().is_none());
+        Ok(())
+    }
+
+    async fn share_ready_wrapper(
+        src: TcpStream,
+        dst: TcpStream,
+        bank: std::sync::Arc<Spares>,
+        bytes: std::sync::Arc<AtomicUsize>,
+    ) -> io::Result<()> {
+        share_ready(
+            &src,
+            &dst,
+            |n| {
+                bytes.fetch_add(n, Relaxed);
+            },
+            bank,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn cancelled_pending_output_never_returns_a_dirty_pipe() -> io::Result<()> {
+        use std::{sync::Arc, time::Duration};
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut client, (source, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let (destination, (mut origin, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let bank = Arc::new(Spares::default());
+        let (slot, pipe) = vision_splice().expect("test needs splice");
+        let probe = pipe.read.try_clone()?;
+        bank.0.lock().unwrap().push((slot, pipe));
+        // Prevent progress in the write half. Do not rely on any chosen packet size.
+        SockRef::from(&destination).set_send_buffer_size(4096)?;
+        SockRef::from(&origin).set_recv_buffer_size(4096)?;
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let relay = tokio::spawn(share_ready_wrapper(
+            source,
+            destination,
+            bank.clone(),
+            bytes.clone(),
+        ));
+        let sender =
+            tokio::spawn(async move { client.write_all(&vec![0x74; 4 * 1024 * 1024]).await });
+        timeout(Duration::from_secs(3), async {
+            loop {
+                let mut unread: libc::c_int = 0;
+                // FIONREAD reports the number of bytes, without consuming the pipe.
+                assert_eq!(
+                    unsafe { libc::ioctl(probe.as_raw_fd(), libc::FIONREAD, &mut unread) },
+                    0
+                );
+                if unread > 0 && bank.0.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        relay.abort();
+        assert!(relay.await.unwrap_err().is_cancelled());
+        sender.abort();
+        let _ = sender.await;
+        assert!(bank.0.lock().unwrap().is_empty());
+        // Retaining a duplicate read fd for inspection must not let queued data
+        // appear in any subsequent connection.
+        drop(probe);
+        let mut delivered = Vec::new();
+        timeout(Duration::from_secs(3), origin.read_to_end(&mut delivered)).await??;
+        assert_eq!(bytes.load(Relaxed), delivered.len());
+        assert!(delivered.iter().all(|&b| b == 0x74));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn one_idle_relay_holds_the_spares_until_eof() -> io::Result<()> {
+        use std::{sync::Arc, time::Duration};
+        let (mut client, source, destination, mut target) = loan_sockets().await?;
+        let permits = RELAYS.available_permits();
+        let bank = Spares::active();
+        let observer = Arc::downgrade(&bank);
+        let mut fds = Vec::new();
+        for _ in 0..32 {
+            let item = vision_splice().expect("test requires spare fds");
+            fds.push((item.1.read.as_raw_fd(), item.1.write.as_raw_fd()));
+            bank.0.lock().unwrap().push(item);
+        }
+        let count = Arc::new(AtomicUsize::new(0));
+        let relay = tokio::spawn(share_ready_wrapper(
+            source,
+            destination,
+            bank,
+            count.clone(),
+        ));
+        client.write_all(&[0x43; 4096]).await?;
+        let mut seen = [0; 4096];
+        timeout(Duration::from_secs(3), target.read_exact(&mut seen)).await??;
+        assert_eq!(seen, [0x43; 4096]);
+        for delay in [50, 1200, 3000] {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let spare = observer.upgrade().unwrap();
+            let held = spare.0.lock().unwrap().len();
+            assert_eq!(held, 32);
+            let fds_live = fds
+                .iter()
+                .flat_map(|&(a, b)| [a, b])
+                .filter(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")).is_ok())
+                .count();
+            assert_eq!(fds_live, 64);
+            let used = permits - RELAYS.available_permits();
+            assert_eq!(used, 32);
+            eprintln!("LAB_IDLE wait_ms={delay} held={held} fds={fds_live} permits={used}");
+        }
+        client.shutdown().await?;
+        assert_eq!(
+            timeout(Duration::from_secs(3), target.read(&mut [0])).await??,
+            0
+        );
+        timeout(Duration::from_secs(3), relay).await???;
+        assert_eq!(count.load(Relaxed), 4096);
+        assert!(observer.upgrade().is_none());
+        assert_eq!(RELAYS.available_permits(), permits);
+        assert!(
+            fds.iter()
+                .flat_map(|&(a, b)| [a, b])
+                .all(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")).is_err())
+        );
+        eprintln!("LAB_IDLE wait_ms=0 held=0 fds=0 permits=0");
+        Ok(())
+    }
+
+    async fn loan_sockets() -> io::Result<(TcpStream, TcpStream, TcpStream, TcpStream)> {
+        let l = TcpListener::bind("127.0.0.1:0").await?;
+        let (client, (src, _)) = tokio::try_join!(TcpStream::connect(l.local_addr()?), l.accept())?;
+        let (dst, (origin, _)) = tokio::try_join!(TcpStream::connect(l.local_addr()?), l.accept())?;
+        Ok((client, src, dst, origin))
+    }
+
+    #[tokio::test]
+    async fn partial_splice_then_buffered_preserves_body_and_never_relends() -> io::Result<()> {
+        use std::{sync::Arc, time::Duration};
+        let (mut client, source, destination, mut target) = loan_sockets().await?;
+        let permits = RELAYS.available_permits();
+        let bank = Arc::new(Spares::default());
+        let count = AtomicUsize::new(0);
+        let body: Vec<u8> = (0..CHUNK + 117).map(|i| (i % 251) as u8).collect();
+        client.write_all(&body[..4096]).await?;
+        // Execute a real short splice, then simulate unsupported output.
+        DRAIN_TEST.set(1);
+        let job = share_ready(
+            &source,
+            &destination,
+            |n| {
+                count.fetch_add(n, Relaxed);
+            },
+            bank.clone(),
+        );
+        let mut got = Vec::new();
+        timeout(Duration::from_secs(4), async {
+            tokio::try_join!(
+                job,
+                async {
+                    client.write_all(&body[4096..]).await?;
+                    client.shutdown().await
+                },
+                target.read_to_end(&mut got)
+            )
+        })
+        .await??;
+        assert_eq!(DRAIN_TEST.replace(0), 3);
+        assert_eq!(got, body);
+        assert_eq!(count.load(Relaxed), got.len());
+        assert!(bank.0.lock().unwrap().is_empty());
+        assert_eq!(RELAYS.available_permits(), permits);
         Ok(())
     }
 

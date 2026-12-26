@@ -115,8 +115,6 @@ impl Pool {
             group: self.2.clone(),
             #[cfg(target_os = "linux")]
             bulk: false,
-            #[cfg(target_os = "linux")]
-            gate: None,
         }
     }
 }
@@ -132,65 +130,6 @@ pub(crate) struct Writer {
     group: Option<Arc<elasticity::Group>>,
     #[cfg(target_os = "linux")]
     bulk: bool,
-    #[cfg(target_os = "linux")]
-    gate: Option<Box<Admission>>,
-}
-
-// Single producer per stream. Owners in Quinn can only decrease this
-// count. Do not retain the writer, its task or a connection in an owner.
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct Outstanding {
-    bytes: std::sync::atomic::AtomicUsize,
-    released: Arc<tokio::sync::Notify>,
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct Admission {
-    used: Arc<Outstanding>,
-    wait: Option<Pin<Box<dyn Future<Output = ()> + Send + Sync>>>,
-    active: bool,
-}
-
-#[cfg(target_os = "linux")]
-impl Admission {
-    const LIMIT: usize = 2 * 512 * 1024;
-
-    fn poll_room(
-        &mut self,
-        cx: &mut Context<'_>,
-        group: &elasticity::Group,
-        len: usize,
-    ) -> Poll<()> {
-        // The entire intended read must fit. Do not turn a full-size
-        // transfer into several smaller FIFO requests.
-        while self.active
-            && group.engaged()
-            && self.used.bytes.load(Ordering::Acquire) > Self::LIMIT - len
-        {
-            if self.wait.is_none() {
-                // Both notifications observe notify_waiters from creation.
-                // Recheck the predicate before the first poll, closing
-                // the race with a final ACK or the group leaving wide.
-                let freed = self.used.released.clone().notified_owned();
-                let left = group.left.clone().notified_owned();
-                self.wait = Some(Box::pin(async move {
-                    tokio::select! { biased; _ = freed => (), _ = left => () }
-                }));
-                continue;
-            }
-            ready!(self.wait.as_mut().unwrap().as_mut().poll(cx));
-            self.wait = None;
-        }
-        self.wait = None;
-        Poll::Ready(())
-    }
-
-    fn charge(&self, len: usize) -> Arc<Outstanding> {
-        self.used.bytes.fetch_add(len, Ordering::AcqRel);
-        self.used.clone()
-    }
 }
 
 struct CreditWait {
@@ -205,18 +144,11 @@ struct Retained {
     group: Option<Arc<elasticity::Group>>,
     bytes: Bytes,
     _permit: OwnedSemaphorePermit,
-    #[cfg(target_os = "linux")]
-    used: Option<Arc<Outstanding>>,
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for Retained {
     fn drop(&mut self) {
-        if let Some(used) = &self.used {
-            used.bytes
-                .fetch_sub(self._permit.num_permits(), Ordering::AcqRel);
-            used.released.notify_waiters();
-        }
         if let Some(g) = &self.group {
             g.retire(&mut self._permit);
         }
@@ -234,9 +166,6 @@ impl Writer {
     pub(crate) fn begin_path(&mut self, near: bool) -> Option<Active> {
         let group = self.group.as_ref()?;
         self.bulk = true;
-        if self.reserve.is_some() {
-            self.gate.get_or_insert_with(Default::default).active = true;
-        }
         Some(group.join_path(&self.permits.clone_inner(), near))
     }
     #[cfg(all(target_os = "linux", test))]
@@ -250,19 +179,7 @@ impl Writer {
         move || group.as_ref().is_some_and(|g| g.engaged())
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn pause_admission(&mut self) {
-        if let Some(gate) = &mut self.gate {
-            gate.active = false;
-            gate.wait = None;
-        }
-    }
-
     pub(crate) fn waiting_for_credit(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        if self.gate.as_ref().is_some_and(|gate| gate.wait.is_some()) {
-            return true;
-        }
         self.queued.is_some()
     }
 
@@ -275,20 +192,6 @@ impl Writer {
         // Each grant covers at most one relay read. This also keeps an
         // unrelated caller supplying a very large chunk from pinning it.
         let len = len.min(self.local_limit);
-        // Keep a request that has already joined the shared FIFO, even
-        // if wide was entered since then. At most one such request can
-        // be outstanding per writer. Only gate new ordinary requests.
-        #[cfg(target_os = "linux")]
-        let len = if self.first == 0
-            && self.queued.is_none()
-            && let (Some(gate), Some(group)) = (&mut self.gate, &self.group)
-        {
-            let len = len.min(Admission::LIMIT);
-            ready!(gate.poll_room(cx, group, len));
-            len
-        } else {
-            len
-        };
         // Never race two queued acquisitions. Once in the FIFO, wait for
         // that grant even if a separate reservation becomes available.
         // A newly opened short stream need not join the common FIFO
@@ -302,8 +205,6 @@ impl Writer {
         {
             return Poll::Ready(Ok(Bytes::from_owner(Retained {
                 group: Some(group.clone()),
-                #[cfg(target_os = "linux")]
-                used: None,
                 bytes: make(permit.num_permits()),
                 _permit: permit,
             })));
@@ -321,8 +222,6 @@ impl Writer {
             return Poll::Ready(Ok(Bytes::from_owner(Retained {
                 #[cfg(target_os = "linux")]
                 group: None,
-                #[cfg(target_os = "linux")]
-                used: None,
                 bytes: make(permit.num_permits()),
                 _permit: permit,
             })));
@@ -349,8 +248,6 @@ impl Writer {
             #[cfg(target_os = "linux")]
             group: if self.bulk { self.group.clone() } else { None },
             bytes: make(len),
-            #[cfg(target_os = "linux")]
-            used: self.gate.as_ref().map(|gate| gate.charge(len)),
             _permit: permit,
         })))
     }
@@ -392,10 +289,6 @@ impl Writer {
 
     pub(crate) fn release_wait(&mut self) -> Option<Waker> {
         let wait = self.waiting.take()?;
-        #[cfg(target_os = "linux")]
-        if let Some(gate) = &mut self.gate {
-            gate.wait = None;
-        }
         // Drop just this queued acquisition, returning any partial grant.
         // Payload already held for retransmission retains its own permits.
         self.permits = PollSemaphore::new(self.permits.clone_inner());
@@ -734,7 +627,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
-    pub(super) fn loopback(
+    fn loopback(
         size: usize,
         window: u32,
     ) -> io::Result<(Pool, crate::ClientConfig, crate::Server)> {
@@ -1156,7 +1049,6 @@ mod elasticity {
         wide: AtomicBool,
         state: Mutex<State>,
         collecting: AtomicBool,
-        pub(super) left: Arc<tokio::sync::Notify>,
     }
 
     // One guard per active upload half. Never store a connection here.
@@ -1184,7 +1076,9 @@ mod elasticity {
                 s.distant += 1;
             }
             self.2 = near;
-            self.0.refresh(s, &self.1);
+            let released = self.0.adjust(&mut s, &self.1);
+            drop(s);
+            drop(released);
         }
 
         pub(crate) fn wide(&self) -> bool {
@@ -1245,20 +1139,11 @@ mod elasticity {
             if !near {
                 s.distant += 1;
             }
-            self.refresh(s, pool);
-            Active(self.clone(), pool.clone(), near)
-        }
-        fn refresh(&self, mut s: std::sync::MutexGuard<'_, State>, pool: &Arc<Semaphore>) {
-            let was_busy = s.busy;
             let released = self.adjust(&mut s, pool);
-            let left = was_busy && !s.busy;
             drop(s);
             drop(released);
-            if left {
-                self.left.notify_waiters();
-            }
+            Active(self.clone(), pool.clone(), near)
         }
-
         // Never drop parked permits under the mutex: their release can
         // schedule an already waiting future, including on another runtime.
         fn adjust(&self, s: &mut State, pool: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
@@ -1327,7 +1212,9 @@ mod elasticity {
             if !self.2 {
                 s.distant -= 1;
             }
-            self.0.refresh(s, &self.1);
+            let released = self.0.adjust(&mut s, &self.1);
+            drop(s);
+            drop(released);
         }
     }
 
@@ -1563,276 +1450,3 @@ mod elasticity {
 
 #[cfg(target_os = "linux")]
 pub(crate) use elasticity::Active;
-
-#[cfg(all(test, feature = "server", target_os = "linux"))]
-mod admission_tests {
-    use super::*;
-    use std::{future::poll_fn, time::Duration};
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        time::timeout,
-    };
-    const BLOCK: usize = 512 * 1024;
-    const MIB: usize = 1024 * 1024;
-
-    fn start() -> (Pool, Writer, Vec<Active>) {
-        let pool = Pool::listener(64 * MIB);
-        let mut writer = pool.writer();
-        writer.first = 0;
-        writer.local_limit = BLOCK;
-        let mut active = vec![writer.begin_bulk().unwrap()];
-        for _ in 1..32 {
-            active.push(pool.writer().begin_bulk().unwrap());
-        }
-        assert_eq!(pool.0.available_permits(), 8 * MIB);
-        (pool, writer, active)
-    }
-    fn make(n: usize) -> Bytes {
-        Bytes::from(vec![0x67; n])
-    }
-    fn take(w: &mut Writer, n: usize) -> Bytes {
-        let mut cx = Context::from_waker(Waker::noop());
-        let Poll::Ready(Ok(b)) = w.retain(&mut cx, n, make) else {
-            panic!("grant expected")
-        };
-        b
-    }
-    fn full(w: &mut Writer) -> (Bytes, Bytes) {
-        (take(w, BLOCK), take(w, BLOCK))
-    }
-
-    #[tokio::test]
-    async fn last_slice_notifies_waiter_without_taking_a_shared_permit() {
-        let (pool, mut w, _active) = start();
-        let (a, b) = full(&mut w);
-        let tail = a.slice(a.len() - 1..);
-        drop(a);
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let job = tokio::spawn(async move {
-            let mut first = std::pin::pin!(poll_fn(|cx| w.retain(cx, BLOCK, make)));
-            assert!(futures_util::poll!(first.as_mut()).is_pending());
-            tx.send(()).unwrap();
-            first.await.unwrap()
-        });
-        rx.await.unwrap();
-        let other = pool
-            .0
-            .clone()
-            .try_acquire_many_owned((7 * MIB) as u32)
-            .unwrap();
-        assert_eq!(pool.0.available_permits(), 0);
-        let mut short = pool.writer();
-        let response = take(&mut short, 2048);
-        assert_eq!(response.len(), 2048);
-        assert_eq!(
-            pool.1.as_ref().unwrap().bytes.available_permits(),
-            16 * MIB - 2048
-        );
-        assert!(!job.is_finished());
-        drop(tail);
-        let next = timeout(Duration::from_secs(2), job).await.unwrap().unwrap();
-        assert_eq!(next.len(), BLOCK);
-        drop((next, b, other, response));
-        assert_eq!(pool.0.available_permits(), 8 * MIB);
-        assert_eq!(pool.1.as_ref().unwrap().bytes.available_permits(), 16 * MIB);
-    }
-    #[tokio::test]
-    async fn leave_by_rtt_or_population_wakes_local_wait_without_an_ack() {
-        for distant in [false, true] {
-            let (pool, mut w, mut group) = start();
-            let held = full(&mut w);
-            let mut wait = std::pin::pin!(poll_fn(|cx| w.retain(cx, BLOCK, make)));
-            assert!(futures_util::poll!(wait.as_mut()).is_pending());
-            let change = async {
-                tokio::task::yield_now().await;
-                if distant {
-                    let near = Active::near((Duration::from_millis(1), Duration::from_millis(25)));
-                    assert!(!near);
-                    group[1].update(near);
-                } else {
-                    group.truncate(24);
-                }
-            };
-            let (grant, ()) = timeout(Duration::from_secs(2), async {
-                tokio::join!(biased;wait.as_mut(),change)
-            })
-            .await
-            .unwrap();
-            assert!(!group[0].wide());
-            assert_eq!(pool.0.available_permits(), 48 * MIB - 3 * BLOCK);
-            drop((held, grant.unwrap()));
-            assert_eq!(pool.0.available_permits(), 48 * MIB);
-        }
-    }
-    #[tokio::test]
-    async fn shrink_retry_and_cancel_do_not_take_a_fifo_position() {
-        let (pool, mut w, _group) = start();
-        let part = take(&mut w, 17);
-        let block = take(&mut w, BLOCK);
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(w.retain(&mut cx, BLOCK, make).is_pending());
-        assert_eq!(w.queued, None);
-        let rest = take(&mut w, BLOCK - 17);
-        assert_eq!(rest.len(), BLOCK - 17);
-        assert!(w.retain(&mut cx, 1, make).is_pending());
-        let account = Arc::downgrade(&w.gate.as_ref().unwrap().used);
-        drop(w);
-        assert_eq!(pool.0.available_permits(), 7 * MIB);
-        let mut fresh = pool.writer();
-        fresh.local_limit = 2 * MIB;
-        fresh.first = 0;
-        let _member = fresh.begin_bulk().unwrap();
-        let over = take(&mut fresh, 3 * MIB);
-        assert_eq!(over.len(), MIB);
-        drop((part, block, rest, over));
-        assert!(account.upgrade().is_none());
-        assert_eq!(pool.0.available_permits(), 8 * MIB);
-    }
-    #[tokio::test]
-    async fn preserve_an_older_global_wait_when_wide_reenters() {
-        let (pool, mut w, mut group) = start();
-        let held = full(&mut w);
-        group[1].update(false);
-        let all = pool
-            .0
-            .clone()
-            .try_acquire_many_owned((47 * MIB) as u32)
-            .unwrap();
-        let r = pool.1.as_ref().unwrap();
-        let spare = r
-            .bytes
-            .clone()
-            .try_acquire_many_owned(r.capacity as u32)
-            .unwrap();
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(w.retain(&mut cx, BLOCK, make).is_pending());
-        assert_eq!(w.queued, Some(BLOCK as u32));
-        group[1].update(true);
-        assert!(group[0].wide());
-        let mut next = pool.writer();
-        next.first = 0;
-        assert!(next.retain(&mut cx, 1, make).is_pending());
-        let mut all = all;
-        drop(all.split(BLOCK).unwrap());
-        assert!(next.retain(&mut cx, 1, make).is_pending());
-        let grandfathered = take(&mut w, BLOCK);
-        assert!(w.retain(&mut cx, 1, make).is_pending());
-        assert!(w.queued.is_none());
-        drop((held, grandfathered, spare, all, next, w, group));
-        assert_eq!(pool.0.available_permits(), 48 * MIB);
-    }
-    #[tokio::test]
-    async fn pause_and_restart_keep_the_charge_until_the_last_slice() {
-        let (pool, mut w, _group) = start();
-        let held = full(&mut w);
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(w.retain(&mut cx, 1, make).is_pending());
-        w.pause_admission();
-        let small = take(&mut w, 123);
-        let _again = w.begin_bulk().unwrap();
-        assert!(w.retain(&mut cx, 1, make).is_pending());
-        drop(held);
-        let small2 = take(&mut w, 123);
-        drop((small, small2));
-        assert_eq!(pool.0.available_permits(), 8 * MIB);
-    }
-    #[tokio::test]
-    async fn quinn_partial_and_complete_writes_return_every_owner() -> io::Result<()> {
-        timeout(Duration::from_secs(8), async {
-            let (_, config, server) = super::tests::loopback(MIB, (BLOCK + 12345) as u32)?;
-            let client = config.connect().await?;
-            let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
-            let crate::Request::Tcp(req) = server.accept().await? else {
-                panic!("expected TCP")
-            };
-            let mut peer = req.accept().await?;
-            let (pool, w, _active) = start();
-            // The client's send half targets the small advertised stream
-            // window. Use the same listener writer as the server path.
-            local.credit = Some(w);
-            let body = Bytes::from(
-                (0..4 * BLOCK + 13)
-                    .map(|i| (i % 251) as u8)
-                    .collect::<Vec<_>>(),
-            );
-            let mut rest = body.clone();
-            {
-                let mut cx = Context::from_waker(Waker::noop());
-                assert!(matches!(
-                    local.poll_write_chunk(&mut cx, &mut rest),
-                    Poll::Ready(Ok(BLOCK))
-                ));
-                let Poll::Ready(Ok(n)) = local.poll_write_chunk(&mut cx, &mut rest) else {
-                    panic!("partial write")
-                };
-                assert!((1..BLOCK).contains(&n));
-                assert_eq!(rest, body.slice(BLOCK + n..));
-                assert!(local.poll_write_chunk(&mut cx, &mut rest).is_pending());
-                let w = local.credit.as_ref().unwrap();
-                assert!(w.waiting_for_credit() && w.queued.is_none());
-                assert_eq!(pool.0.available_permits(), 7 * MIB);
-            }
-            let mut got = Vec::new();
-            tokio::try_join!(
-                async {
-                    while !rest.is_empty() {
-                        assert_ne!(
-                            poll_fn(|cx| local.poll_write_chunk(cx, &mut rest)).await?,
-                            0
-                        );
-                    }
-                    local.shutdown().await
-                },
-                peer.read_to_end(&mut got)
-            )?;
-            assert_eq!(got, body);
-            assert_eq!(local.send.stopped().await.map_err(io::Error::other)?, None);
-            assert_eq!(pool.0.available_permits(), 8 * MIB);
-            Ok::<_, io::Error>(())
-        })
-        .await?
-    }
-    #[tokio::test]
-    async fn peer_stop_interrupts_local_wait_and_reconnect_starts_empty() -> io::Result<()> {
-        timeout(Duration::from_secs(8), async {
-            let (_, config, server) = super::tests::loopback(MIB, crate::STREAM_RECEIVE_WINDOW)?;
-            let (pool, mut w, _active) = start();
-            let held = full(&mut w);
-            let client = config.connect().await?;
-            let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
-            let crate::Request::Tcp(req) = server.accept().await? else {
-                panic!("expected TCP")
-            };
-            let mut peer = req.accept().await?;
-            poll_fn(|cx| local.recv.poll_confirm(cx)).await?;
-            peer.credit = Some(w);
-            let mut bytes = Bytes::from_static(b"must remain unchanged");
-            {
-                let mut write = std::pin::pin!(poll_fn(|cx| peer.poll_write_chunk(cx, &mut bytes)));
-                assert!(futures_util::poll!(write.as_mut()).is_pending());
-                local.recv.confirmed().stop(1u32.into()).unwrap();
-                assert_eq!(
-                    write.await.unwrap_err().kind(),
-                    io::ErrorKind::ConnectionReset
-                );
-            }
-            assert_eq!(bytes, &b"must remain unchanged"[..]);
-            assert!(!peer.credit.as_ref().unwrap().waiting_for_credit());
-            drop((peer, local, client));
-            let new = config.connect().await?;
-            let mut again = new.open_tcp_fast("127.0.0.1:8080").await?;
-            let crate::Request::Tcp(req) = server.accept().await? else {
-                panic!("expected TCP")
-            };
-            let mut fresh = req.accept().await?;
-            fresh.credit = Some(pool.writer());
-            fresh.write_all(b"fresh").await?;
-            let mut got = [0; 5];
-            again.read_exact(&mut got).await?;
-            assert_eq!(&got, b"fresh");
-            drop(held);
-            Ok::<_, io::Error>(())
-        })
-        .await?
-    }
-}

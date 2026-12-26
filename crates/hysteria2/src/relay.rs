@@ -153,13 +153,6 @@ impl Stream {
                     input.read_buf(&mut buf),
                 )
                 .await?;
-                // The input can go idle while Active::read is pending.
-                // Preserve ownership accounting across the next warmup.
-                if activity.is_none()
-                    && let Some(writer) = &mut self.credit
-                {
-                    writer.pause_admission();
-                }
                 if n == 0 {
                     Self::prepare_fin(&mut self.credit, self._client.as_deref());
                     return self.send.shutdown().await;

@@ -162,6 +162,12 @@ impl Writer {
         Some(group.join(&self.permits.clone_inner()))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn bulk_hint(&self) -> impl Fn() -> bool + Send + Sync + Unpin + use<> {
+        let group = self.group.clone();
+        move || group.as_ref().is_some_and(|g| g.engaged())
+    }
+
     pub(crate) fn waiting_for_credit(&self) -> bool {
         self.queued.is_some()
     }
@@ -1062,6 +1068,9 @@ mod elasticity {
     }
 
     impl Group {
+        pub(super) fn engaged(&self) -> bool {
+            self.wide.load(Ordering::Acquire)
+        }
         #[cfg(feature = "server")]
         pub(super) fn listener(ordinary: usize) -> Self {
             let target = 8usize * 1024 * 1024;

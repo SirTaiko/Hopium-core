@@ -87,14 +87,15 @@ impl Stream {
     /// Raise the ceiling for a local Linux TCP producer. Retained
     /// blocks are still charged to the same group or listener budget.
     #[doc(hidden)]
-    pub fn use_local_tcp_batches(&mut self) {
-        if let Some(writer) = &mut self.credit {
-            writer.local_limit = if self._client.is_some() {
-                512 * 1024
-            } else {
-                512 * 1024
-            };
-        }
+    pub fn local_tcp_batches(
+        &mut self,
+        local: bool,
+    ) -> impl Fn() -> bool + Send + Sync + Unpin + use<> {
+        let hint = self.credit.as_mut().filter(|_| local).map(|writer| {
+            writer.local_limit = 512 * 1024;
+            writer.bulk_hint()
+        });
+        move || hint.as_ref().is_some_and(|active| active())
     }
 
     /// Relay a connected TCP socket while keeping the QUIC session alive.
@@ -114,7 +115,7 @@ impl Stream {
             let shared = self
                 .credit
                 .as_ref()
-                .is_some_and(|writer| self._client.is_some() || writer.local_limit > 128 * 1024);
+                .is_some_and(|writer| writer.local_limit > 128 * 1024);
             let client = self._client.is_some();
             let maximum = self.credit.as_ref().map_or(128 * 1024, |c| c.local_limit);
             #[cfg(feature = "server")]
@@ -132,10 +133,12 @@ impl Stream {
             let mut bulk = false;
             let mut buf = BytesMut::with_capacity(capacity);
             loop {
-                let limit = if client && !activity.as_ref().is_some_and(|x| x.wide()) {
+                let limit = if activity.as_ref().is_some_and(|x| x.wide()) {
+                    maximum
+                } else if client {
                     32 * 1024
                 } else {
-                    maximum
+                    128 * 1024
                 };
                 if capacity > limit {
                     capacity = limit;

@@ -32,6 +32,8 @@ pub(crate) trait IoStream: AsyncRead + AsyncWrite + Unpin + Send + std::any::Any
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> IoStream for T {}
 pub(crate) type Stream = Box<dyn IoStream>;
 mod hysteria_pool;
+#[cfg(target_os = "linux")]
+mod local;
 use hysteria_pool::Pool;
 
 pub(crate) struct Snapshot {
@@ -927,26 +929,27 @@ fn tune_hy2_local_producer(tcp: &TcpStream) {
 }
 
 #[cfg(target_os = "linux")]
-fn enable_local_hy2_batches(tcp: &TcpStream) -> bool {
-    const SIZE: usize = 512 * 1024;
-    // Keep both endpoints local. Leave remote paths and any existing
-    // small receive window on the original relay behavior.
-    if !tcp
-        .local_addr()
+fn is_local_batch_source(tcp: &TcpStream) -> bool {
+    tcp.local_addr()
         .is_ok_and(|a| a.ip().to_canonical().is_loopback())
-        || !tcp
+        && tcp
             .peer_addr()
             .is_ok_and(|a| a.ip().to_canonical().is_loopback())
-    {
+        && socket2::SockRef::from(tcp)
+            .recv_buffer_size()
+            .is_ok_and(|n| n >= 128 * 1024)
+}
+
+#[cfg(target_os = "linux")]
+fn enable_local_hy2_batches(tcp: &TcpStream) -> bool {
+    const SIZE: usize = 512 * 1024;
+    if !is_local_batch_source(tcp) {
         return false;
     }
     let socket = socket2::SockRef::from(tcp);
     let Ok(before) = socket.recv_buffer_size() else {
         return false;
     };
-    if before < 128 * 1024 {
-        return false;
-    }
     if before != SIZE * 2 && socket.set_recv_buffer_size(SIZE).is_err() {
         return false;
     }
@@ -1112,16 +1115,14 @@ impl Flow {
                 }
                 // This path bypasses Meter. Count accepted QUIC writes and
                 // ordered QUIC reads, including the sniffed TCP prefix.
-                if self.snapshot.clients.len() > 1
-                    && let Some(tcp) = local.plain_socket()
-                {
-                    if enable_local_hy2_batches(tcp) {
-                        quic.use_local_tcp_batches();
-                    } else {
+                let allowed = self.snapshot.clients.len() > 1
+                    && local.plain_socket().is_some_and(|tcp| {
                         tune_hy2_local_producer(tcp);
-                    }
-                }
+                        is_local_batch_source(tcp)
+                    });
+                let busy = quic.local_tcp_batches(allowed);
                 let (input, output) = local.split_for_relay();
+                let input = local::Producer::new(input, busy);
                 Some(
                     quic.relay_tcp(input, output, |n| self.sent(n), |n| self.received(n))
                         .await,
@@ -1133,17 +1134,14 @@ impl Flow {
                 // path. Do not start consuming QUIC a second time in that case.
                 let quic = source.downcast_mut::<Replay<hy::Stream>>()?.drained_mut()?;
                 let dst = (&mut *meter.stream as &mut dyn Any).downcast_mut::<TcpStream>()?;
-                if enable_local_hy2_batches(dst) {
-                    quic.use_local_tcp_batches();
-                } else {
-                    tune_hy2_local_producer(dst);
-                }
+                tune_hy2_local_producer(dst);
+                let busy = quic.local_tcp_batches(is_local_batch_source(dst));
                 if let Err(e) = dst.set_nodelay(true) {
                     return Some(Err(e));
                 }
                 // Direct traffic is counted at the destination socket, including
                 // partial writes. Leave Meter in place for both directions.
-                let (input, output) = tokio::io::split(meter);
+                let (input, output) = tokio::io::split(local::Producer::new(meter, busy));
                 Some(quic.relay_tcp(input, output, |_| {}, |_| {}).await)
             }
             _ => None,

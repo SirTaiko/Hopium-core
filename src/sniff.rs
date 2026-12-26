@@ -246,10 +246,19 @@ impl<T> Replay<T> {
     }
 }
 #[cfg(target_os = "linux")]
+impl Replay<tokio::net::tcp::ReadHalf<'_>> {
+    pub(crate) fn read_socket(&self) -> &tokio::net::TcpStream {
+        self.inner.as_ref()
+    }
+}
+#[cfg(target_os = "linux")]
 impl Replay<tokio::net::TcpStream> {
     pub fn split_for_relay(
         &mut self,
-    ) -> (impl AsyncRead + Unpin + '_, tokio::net::tcp::WriteHalf<'_>) {
+    ) -> (
+        Replay<tokio::net::tcp::ReadHalf<'_>>,
+        tokio::net::tcp::WriteHalf<'_>,
+    ) {
         let (input, output) = self.inner.split();
         (Replay::new(input, std::mem::take(&mut self.prefix)), output)
     }

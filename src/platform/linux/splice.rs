@@ -270,9 +270,48 @@ async fn drain(
 // cancellation, EOF and errors simply close it. Keep the existing pipe permit
 // attached to both fds, including during idle time between bursts.
 #[derive(Default)]
-struct Spares(std::sync::Mutex<Vec<(SemaphorePermit<'static>, Pipe)>>);
+struct Spares {
+    empty: std::sync::Mutex<Vec<(SemaphorePermit<'static>, Pipe)>>,
+    borrowers: AtomicUsize,
+}
+
+// Do not let a single waiting relay retain the entire high-water mark
+// of a burst. In-flight pipes never enter this list. Each borrowing
+// future owns exactly one guard, including on cancellation and error.
+struct Borrower<'a>(&'a Spares);
+
+impl<'a> Borrower<'a> {
+    fn new(bank: &'a Spares) -> Self {
+        bank.borrowers.fetch_add(1, Relaxed);
+        Self(bank)
+    }
+}
+impl Drop for Borrower<'_> {
+    fn drop(&mut self) {
+        let bank = self.0;
+        let remaining = bank.borrowers.fetch_sub(1, Relaxed) - 1;
+        // The last strong reference frees the rest. The minimum of one
+        // also lets a live observer lend an empty pipe to the next task.
+        let mut idle = bank.empty.lock().unwrap();
+        let limit = remaining.max(1);
+        if idle.len() > limit {
+            let removed = idle.split_off(limit);
+            drop(idle);
+            drop(removed);
+        }
+    }
+}
 
 impl Spares {
+    fn recycle(&self, pair: (SemaphorePermit<'static>, Pipe)) {
+        // A borrower might finish draining after someone else trimmed
+        // the bank. Recheck under the same lock as the membership drop.
+        let mut idle = self.empty.lock().unwrap();
+        if idle.len() < self.borrowers.load(Relaxed) {
+            idle.push(pair);
+        }
+        // Unused descriptors and their permit drop outside the lock.
+    }
     fn active() -> std::sync::Arc<Self> {
         use std::sync::{Arc, Mutex, Weak};
         static CURRENT: Mutex<Weak<Spares>> = Mutex::new(Weak::new());
@@ -292,10 +331,11 @@ async fn share_ready(
     count: impl Fn(usize),
     bank: std::sync::Arc<Spares>,
 ) -> io::Result<()> {
+    let member = Borrower::new(&bank);
     loop {
         src.readable().await?;
         tokio::task::consume_budget().await;
-        let idle = bank.0.lock().unwrap().pop();
+        let idle = bank.empty.lock().unwrap().pop();
         let Some((permit, pipe)) = idle.or_else(vision_splice) else {
             break;
         };
@@ -309,8 +349,9 @@ async fn share_ready(
         if !drain(&pipe, dst, pending, &count).await? {
             break;
         }
-        bank.0.lock().unwrap().push((permit, pipe));
+        bank.recycle((permit, pipe));
     }
+    drop(member);
     drop(bank);
     tracing::debug!("Vision buffered raw");
     buffered(src, dst, count).await
@@ -1133,12 +1174,12 @@ mod tests {
                 assert_eq!(seen, payload);
                 // Parked, with the input still open. The next direction may use the pipe.
                 loop {
-                    if !bank.0.lock().unwrap().is_empty() {
+                    if !bank.empty.lock().unwrap().is_empty() {
                         break;
                     }
                     tokio::task::yield_now().await;
                 }
-                let fd = bank.0.lock().unwrap()[0].1.read.as_raw_fd();
+                let fd = bank.empty.lock().unwrap()[0].1.read.as_raw_fd();
                 if let Some(old) = last_fd {
                     assert_eq!(fd, old);
                 }
@@ -1188,7 +1229,7 @@ mod tests {
         let bank = Arc::new(Spares::default());
         let (slot, pipe) = vision_splice().expect("test needs splice");
         let probe = pipe.read.try_clone()?;
-        bank.0.lock().unwrap().push((slot, pipe));
+        bank.empty.lock().unwrap().push((slot, pipe));
         // Prevent progress in the write half. Do not rely on any chosen packet size.
         SockRef::from(&destination).set_send_buffer_size(4096)?;
         SockRef::from(&origin).set_recv_buffer_size(4096)?;
@@ -1209,7 +1250,7 @@ mod tests {
                     unsafe { libc::ioctl(probe.as_raw_fd(), libc::FIONREAD, &mut unread) },
                     0
                 );
-                if unread > 0 && bank.0.lock().unwrap().is_empty() {
+                if unread > 0 && bank.empty.lock().unwrap().is_empty() {
                     break;
                 }
                 tokio::task::yield_now().await;
@@ -1220,7 +1261,7 @@ mod tests {
         assert!(relay.await.unwrap_err().is_cancelled());
         sender.abort();
         let _ = sender.await;
-        assert!(bank.0.lock().unwrap().is_empty());
+        assert!(bank.empty.lock().unwrap().is_empty());
         // Retaining a duplicate read fd for inspection must not let queued data
         // appear in any subsequent connection.
         drop(probe);
@@ -1232,17 +1273,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_idle_relay_holds_the_spares_until_eof() -> io::Result<()> {
+    async fn one_idle_relay_returns_surplus_and_frees_the_last_pair_at_eof() -> io::Result<()> {
         use std::{sync::Arc, time::Duration};
         let (mut client, source, destination, mut target) = loan_sockets().await?;
         let permits = RELAYS.available_permits();
         let bank = Spares::active();
         let observer = Arc::downgrade(&bank);
+        let active = bank.clone();
+        let burst: Vec<_> = (0..31).map(|_| Borrower::new(&active)).collect();
         let mut fds = Vec::new();
         for _ in 0..32 {
             let item = vision_splice().expect("test requires spare fds");
             fds.push((item.1.read.as_raw_fd(), item.1.write.as_raw_fd()));
-            bank.0.lock().unwrap().push(item);
+            bank.empty.lock().unwrap().push(item);
         }
         let count = Arc::new(AtomicUsize::new(0));
         let relay = tokio::spawn(share_ready_wrapper(
@@ -1255,19 +1298,25 @@ mod tests {
         let mut seen = [0; 4096];
         timeout(Duration::from_secs(3), target.read_exact(&mut seen)).await??;
         assert_eq!(seen, [0x43; 4096]);
+        assert_eq!(active.borrowers.load(Relaxed), 32);
+        assert_eq!(active.empty.lock().unwrap().len(), 32);
+        assert_eq!(permits - RELAYS.available_permits(), 32);
+        drop(burst);
+        assert_eq!(active.borrowers.load(Relaxed), 1);
+        drop(active);
         for delay in [50, 1200, 3000] {
             tokio::time::sleep(Duration::from_millis(delay)).await;
             let spare = observer.upgrade().unwrap();
-            let held = spare.0.lock().unwrap().len();
-            assert_eq!(held, 32);
+            let held = spare.empty.lock().unwrap().len();
+            assert_eq!(held, 1);
             let fds_live = fds
                 .iter()
                 .flat_map(|&(a, b)| [a, b])
                 .filter(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")).is_ok())
                 .count();
-            assert_eq!(fds_live, 64);
+            assert_eq!(fds_live, 2);
             let used = permits - RELAYS.available_permits();
-            assert_eq!(used, 32);
+            assert_eq!(used, 1);
             eprintln!("LAB_IDLE wait_ms={delay} held={held} fds={fds_live} permits={used}");
         }
         client.shutdown().await?;
@@ -1329,7 +1378,7 @@ mod tests {
         assert_eq!(DRAIN_TEST.replace(0), 3);
         assert_eq!(got, body);
         assert_eq!(count.load(Relaxed), got.len());
-        assert!(bank.0.lock().unwrap().is_empty());
+        assert!(bank.empty.lock().unwrap().is_empty());
         assert_eq!(RELAYS.available_permits(), permits);
         Ok(())
     }

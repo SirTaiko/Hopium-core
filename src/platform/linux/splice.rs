@@ -31,16 +31,6 @@ static RELAYS: Semaphore = Semaphore::const_new(96);
 // opposite way. Under pressure step down at the next empty pipe.
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 static WRITERS: AtomicUsize = AtomicUsize::new(0);
-// Lab only: default to the original strategy. The measurement client is
-// the unmodified binary. Never consult the environment inside a relay.
-static LOAN: OnceLock<bool> = OnceLock::new();
-pub(crate) fn init_strategy() {
-    LOAN.get_or_init(|| {
-        let enabled = std::env::var_os("LAB_LOAN").is_some_and(|v| v == "1");
-        eprintln!("LAB_STRATEGY loan={}", u8::from(enabled));
-        enabled
-    });
-}
 const MINIMUM: usize = 256 * 1024;
 struct WriterActivity<'a> {
     counter: &'a AtomicUsize,
@@ -193,7 +183,7 @@ async fn splice_stream(
         if demote() {
             return Ok(SpliceEnd::Buffered);
         }
-        let pending = match src
+        let mut pending = match src
             .async_io(Interest::READABLE, || splice(src, &pipe.write, CHUNK))
             .await
         {
@@ -205,167 +195,33 @@ async fn splice_stream(
             Err(e) if unavailable(&e) => return Ok(SpliceEnd::Buffered),
             Err(e) => return Err(e),
         };
-        if !drain(&pipe, dst, pending, &count).await? {
-            return Ok(SpliceEnd::Buffered);
-        }
-    }
-}
-
-#[cfg(test)]
-thread_local! { static DRAIN_TEST: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
-
-// Return true only after an uninterrupted splice drained every byte.
-async fn drain(
-    pipe: &Pipe,
-    dst: &TcpStream,
-    mut pending: usize,
-    count: &impl Fn(usize),
-) -> io::Result<bool> {
-    while pending != 0 {
-        match dst
-            .async_io(Interest::WRITABLE, || {
-                #[cfg(test)]
-                match DRAIN_TEST.get() {
-                    1 => {
-                        let n = splice(&pipe.read, dst, pending.min(7))?;
-                        assert_eq!(n, 7);
-                        DRAIN_TEST.set(2);
-                        return Ok(n);
-                    }
-                    2 => {
-                        DRAIN_TEST.set(3);
-                        return Err(io::Error::from_raw_os_error(libc::EINVAL));
-                    }
-                    _ => {}
-                }
-                splice(&pipe.read, dst, pending)
-            })
-            .await
-        {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => {
-                count(n);
-                pending -= n;
-            }
-            Err(e) if unavailable(&e) => {
-                let mut buf = vec![0; pending.min(8192)];
-                while pending != 0 {
-                    let limit = pending.min(buf.len());
-                    let n = pipe.read_pending(&mut buf[..limit])?;
-                    if n == 0 {
-                        return Err(io::ErrorKind::UnexpectedEof.into());
-                    }
-                    write(dst, &buf[..n], count).await?;
+        while pending != 0 {
+            match dst
+                .async_io(Interest::WRITABLE, || splice(&pipe.read, dst, pending))
+                .await
+            {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    count(n);
                     pending -= n;
                 }
-                return Ok(false);
+                Err(e) if unavailable(&e) => {
+                    let mut buf = vec![0; pending.min(8192)];
+                    while pending != 0 {
+                        let limit = pending.min(buf.len());
+                        let n = pipe.read_pending(&mut buf[..limit])?;
+                        if n == 0 {
+                            return Err(io::ErrorKind::UnexpectedEof.into());
+                        }
+                        write(dst, &buf[..n], &count).await?;
+                        pending -= n;
+                    }
+                    return Ok(SpliceEnd::Buffered);
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
         }
     }
-    Ok(true)
-}
-
-// Only empty pipes may be reused. A pending transfer owns its pipe exclusively;
-// cancellation, EOF and errors simply close it. Keep the existing pipe permit
-// attached to both fds, including during idle time between bursts.
-#[derive(Default)]
-struct Spares {
-    empty: std::sync::Mutex<Vec<(SemaphorePermit<'static>, Pipe)>>,
-    borrowers: AtomicUsize,
-    #[cfg(test)]
-    preserve_high_water: std::sync::atomic::AtomicBool,
-}
-
-// Do not let a single waiting relay retain the entire high-water mark
-// of a burst. In-flight pipes never enter this list. Each borrowing
-// future owns exactly one guard, including on cancellation and error.
-struct Borrower<'a>(&'a Spares);
-
-impl<'a> Borrower<'a> {
-    fn new(bank: &'a Spares) -> Self {
-        bank.borrowers.fetch_add(1, Relaxed);
-        Self(bank)
-    }
-}
-impl Drop for Borrower<'_> {
-    fn drop(&mut self) {
-        let bank = self.0;
-        let remaining = bank.borrowers.fetch_sub(1, Relaxed) - 1;
-        #[cfg(test)]
-        if bank.preserve_high_water.load(Relaxed) {
-            return;
-        }
-        // The last strong reference frees the rest. The minimum of one
-        // also lets a live observer lend an empty pipe to the next task.
-        let mut idle = bank.empty.lock().unwrap();
-        let limit = remaining.max(1);
-        if idle.len() > limit {
-            let removed = idle.split_off(limit);
-            drop(idle);
-            drop(removed);
-        }
-    }
-}
-
-impl Spares {
-    fn recycle(&self, pair: (SemaphorePermit<'static>, Pipe)) {
-        // A borrower might finish draining after someone else trimmed
-        // the bank. Recheck under the same lock as the membership drop.
-        let mut idle = self.empty.lock().unwrap();
-        #[cfg(test)]
-        if self.preserve_high_water.load(Relaxed) {
-            idle.push(pair);
-            return;
-        }
-        if idle.len() < self.borrowers.load(Relaxed) {
-            idle.push(pair);
-        }
-        // Unused descriptors and their permit drop outside the lock.
-    }
-    fn active() -> std::sync::Arc<Self> {
-        use std::sync::{Arc, Mutex, Weak};
-        static CURRENT: Mutex<Weak<Spares>> = Mutex::new(Weak::new());
-        let mut current = CURRENT.lock().unwrap();
-        if let Some(bank) = current.upgrade() {
-            return bank;
-        }
-        let bank = Arc::new(Self::default());
-        *current = Arc::downgrade(&bank);
-        bank
-    }
-}
-
-async fn share_ready(
-    src: &TcpStream,
-    dst: &TcpStream,
-    count: impl Fn(usize),
-    bank: std::sync::Arc<Spares>,
-) -> io::Result<()> {
-    let member = Borrower::new(&bank);
-    loop {
-        src.readable().await?;
-        tokio::task::consume_budget().await;
-        let idle = bank.empty.lock().unwrap().pop();
-        let Some((permit, pipe)) = idle.or_else(vision_splice) else {
-            break;
-        };
-        let pending = match src.try_io(Interest::READABLE, || splice(src, &pipe.write, CHUNK)) {
-            Ok(0) => return SockRef::from(dst).shutdown(Shutdown::Write),
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
-            Err(e) if unavailable(&e) => break,
-            Err(e) => return Err(e),
-        };
-        if !drain(&pipe, dst, pending, &count).await? {
-            break;
-        }
-        bank.recycle((permit, pipe));
-    }
-    drop(member);
-    drop(bank);
-    tracing::debug!("Vision buffered raw");
-    buffered(src, dst, count).await
 }
 
 fn permit(count: u32) -> Option<SemaphorePermit<'static>> {
@@ -750,29 +606,16 @@ async fn vision_to_tcp<'a>(
                 write(destination, &buf[..amount], &count_direct).await?;
                 used += amount;
             }
-            // With substantial reverse traffic the process has room for only
-            // 32 dedicated pipes. Lend empty pipes across ready directions.
-            let loan = LOAN.get().copied().unwrap_or(false);
-            if (!loan || WRITERS.load(Relaxed) < 32)
-                && let Some((_slot, pipe)) = start_splice()
-            {
+            if let Some((_slot, pipe)) = start_splice() {
                 tracing::debug!("Vision splice active");
                 if let SpliceEnd::Eof =
                     splice_stream(source, destination, pipe, &count_direct, || {
-                        if loan {
-                            WRITERS.load(Relaxed) >= 32
-                        } else {
-                            under_pressure(false)
-                        }
+                        under_pressure(false)
                     })
                     .await?
                 {
                     return Ok(());
                 }
-            }
-            if loan && WRITERS.load(Relaxed) >= 32 {
-                tracing::debug!("Vision shared raw");
-                return share_ready(source, destination, count_direct, Spares::active()).await;
             }
             // Neither resource scarcity nor a rejected splice can rewind
             // the stream. Any bytes already in the pipe have been drained.
@@ -1155,334 +998,6 @@ mod tests {
         })
         .await??;
         assert_eq!(delivered.get(), total);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn reuse_only_empty_pipes_across_independent_streams() -> io::Result<()> {
-        use std::{sync::Arc, time::Duration};
-        let bank = Arc::new(Spares::default());
-        let weak = Arc::downgrade(&bank);
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let mut last_fd = None;
-        for tag in [0xa7u8, 0x5c] {
-            let (mut client, (source, _)) = tokio::try_join!(
-                TcpStream::connect(listener.local_addr()?),
-                listener.accept()
-            )?;
-            let (destination, (mut origin, _)) = tokio::try_join!(
-                TcpStream::connect(listener.local_addr()?),
-                listener.accept()
-            )?;
-            let bytes = std::sync::Arc::new(AtomicUsize::new(0));
-            let out = bytes.clone();
-            let relay = tokio::spawn(share_ready_wrapper(source, destination, bank.clone(), out));
-            let payload = vec![tag; CHUNK + 117];
-            timeout(Duration::from_secs(3), async {
-                client.write_all(&payload).await?;
-                let mut seen = vec![0; payload.len()];
-                origin.read_exact(&mut seen).await?;
-                assert_eq!(seen, payload);
-                // Parked, with the input still open. The next direction may use the pipe.
-                loop {
-                    if !bank.empty.lock().unwrap().is_empty() {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
-                let fd = bank.empty.lock().unwrap()[0].1.read.as_raw_fd();
-                if let Some(old) = last_fd {
-                    assert_eq!(fd, old);
-                }
-                last_fd = Some(fd);
-                assert_eq!(bytes.load(Relaxed), payload.len());
-                relay.abort();
-                assert!(relay.await.unwrap_err().is_cancelled());
-                assert_eq!(origin.read(&mut [0]).await?, 0);
-                Ok::<_, io::Error>(())
-            })
-            .await??;
-        }
-        drop(bank);
-        assert!(weak.upgrade().is_none());
-        Ok(())
-    }
-
-    async fn share_ready_wrapper(
-        src: TcpStream,
-        dst: TcpStream,
-        bank: std::sync::Arc<Spares>,
-        bytes: std::sync::Arc<AtomicUsize>,
-    ) -> io::Result<()> {
-        share_ready(
-            &src,
-            &dst,
-            |n| {
-                bytes.fetch_add(n, Relaxed);
-            },
-            bank,
-        )
-        .await
-    }
-
-    #[tokio::test]
-    async fn cancelled_pending_output_never_returns_a_dirty_pipe() -> io::Result<()> {
-        use std::{sync::Arc, time::Duration};
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let (mut client, (source, _)) = tokio::try_join!(
-            TcpStream::connect(listener.local_addr()?),
-            listener.accept()
-        )?;
-        let (destination, (mut origin, _)) = tokio::try_join!(
-            TcpStream::connect(listener.local_addr()?),
-            listener.accept()
-        )?;
-        let bank = Arc::new(Spares::default());
-        let (slot, pipe) = vision_splice().expect("test needs splice");
-        let probe = pipe.read.try_clone()?;
-        bank.empty.lock().unwrap().push((slot, pipe));
-        // Prevent progress in the write half. Do not rely on any chosen packet size.
-        SockRef::from(&destination).set_send_buffer_size(4096)?;
-        SockRef::from(&origin).set_recv_buffer_size(4096)?;
-        let bytes = Arc::new(AtomicUsize::new(0));
-        let relay = tokio::spawn(share_ready_wrapper(
-            source,
-            destination,
-            bank.clone(),
-            bytes.clone(),
-        ));
-        let sender =
-            tokio::spawn(async move { client.write_all(&vec![0x74; 4 * 1024 * 1024]).await });
-        timeout(Duration::from_secs(3), async {
-            loop {
-                let mut unread: libc::c_int = 0;
-                // FIONREAD reports the number of bytes, without consuming the pipe.
-                assert_eq!(
-                    unsafe { libc::ioctl(probe.as_raw_fd(), libc::FIONREAD, &mut unread) },
-                    0
-                );
-                if unread > 0 && bank.empty.lock().unwrap().is_empty() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        relay.abort();
-        assert!(relay.await.unwrap_err().is_cancelled());
-        sender.abort();
-        let _ = sender.await;
-        assert!(bank.empty.lock().unwrap().is_empty());
-        // Retaining a duplicate read fd for inspection must not let queued data
-        // appear in any subsequent connection.
-        drop(probe);
-        let mut delivered = Vec::new();
-        timeout(Duration::from_secs(3), origin.read_to_end(&mut delivered)).await??;
-        assert_eq!(bytes.load(Relaxed), delivered.len());
-        assert!(delivered.iter().all(|&b| b == 0x74));
-        Ok(())
-    }
-
-    #[test]
-    fn late_drain_after_departure_does_not_restore_surplus() {
-        let start = RELAYS.available_permits();
-        let bank = Spares::default();
-        let remaining = Borrower::new(&bank);
-        let departing = Borrower::new(&bank);
-        let draining = vision_splice().unwrap();
-        bank.recycle(vision_splice().unwrap());
-        drop(departing);
-        bank.recycle(draining);
-        assert_eq!(bank.empty.lock().unwrap().len(), 1);
-        assert_eq!(start - RELAYS.available_permits(), 1);
-        drop(remaining);
-        drop(bank);
-        assert_eq!(RELAYS.available_permits(), start);
-    }
-
-    #[tokio::test]
-    async fn cancel_idle_borrowers_reclaims_empty_pairs_without_crossing_streams() -> io::Result<()>
-    {
-        use std::{sync::Arc, time::Duration};
-        for preserve in [true, false] {
-            timeout(Duration::from_secs(8), async {
-                let start = RELAYS.available_permits();
-                let bank = Arc::new(Spares::default());
-                bank.preserve_high_water.store(preserve, Relaxed);
-                let mut sessions = Vec::new();
-                for tag in 0..32u8 {
-                    let (client, src, dst, target) = loan_sockets().await?;
-                    let counter = Arc::new(AtomicUsize::new(0));
-                    let task =
-                        tokio::spawn(share_ready_wrapper(src, dst, bank.clone(), counter.clone()));
-                    sessions.push((tag, client, target, counter, task));
-                }
-                while bank.borrowers.load(Relaxed) != 32 {
-                    tokio::task::yield_now().await;
-                }
-                // A readiness notification may race the arrival of later
-                // borrowers. Seed the same high-water mark only once all
-                // tasks have registered, before any body is submitted.
-                let initial = bank.empty.lock().unwrap().len();
-                assert!(initial <= 32);
-                for _ in initial..32 {
-                    bank.empty.lock().unwrap().push(vision_splice().unwrap());
-                }
-                let primed = bank.empty.lock().unwrap().len();
-                assert_eq!(primed, 32);
-                for (tag, client, _, _, _) in &mut sessions {
-                    client.write_all(&[*tag; 4096]).await?;
-                }
-                for (tag, _, target, counter, _) in &mut sessions {
-                    let mut buf = [0; 4096];
-                    target.read_exact(&mut buf).await?;
-                    assert_eq!(buf, [*tag; 4096]);
-                    assert_eq!(counter.load(Relaxed), 4096);
-                }
-                assert_eq!(bank.borrowers.load(Relaxed), 32);
-                let after_body = bank.empty.lock().unwrap().len();
-                assert_eq!(after_body, 32);
-                let (_, mut client, mut target, count, survivor) = sessions.pop().unwrap();
-                for (_, _, _, _, task) in &sessions {
-                    task.abort();
-                }
-                for (_, client, target, _, task) in sessions {
-                    assert!(task.await.unwrap_err().is_cancelled());
-                    drop((client, target));
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                assert_eq!(bank.borrowers.load(Relaxed), 1);
-                let kept = bank.empty.lock().unwrap().len();
-                assert_eq!(kept, if preserve { 32 } else { 1 });
-                assert_eq!(start - RELAYS.available_permits(), kept);
-                eprintln!(
-                    "LAB_BURST preserve={} cancelled=31 live=1 kept={kept} permits={kept}",
-                    u8::from(preserve)
-                );
-                drop(bank);
-                client.write_all(b"last").await?;
-                client.shutdown().await?;
-                let mut last = Vec::new();
-                target.read_to_end(&mut last).await?;
-                survivor.await??;
-                assert_eq!(last, b"last");
-                assert_eq!(count.load(Relaxed), 4100);
-                assert_eq!(RELAYS.available_permits(), start);
-                Ok::<_, io::Error>(())
-            })
-            .await??;
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn one_idle_relay_returns_surplus_and_frees_the_last_pair_at_eof() -> io::Result<()> {
-        use std::{sync::Arc, time::Duration};
-        let (mut client, source, destination, mut target) = loan_sockets().await?;
-        let permits = RELAYS.available_permits();
-        let bank = Spares::active();
-        let observer = Arc::downgrade(&bank);
-        let active = bank.clone();
-        let burst: Vec<_> = (0..31).map(|_| Borrower::new(&active)).collect();
-        let mut fds = Vec::new();
-        for _ in 0..32 {
-            let item = vision_splice().expect("test requires spare fds");
-            fds.push((item.1.read.as_raw_fd(), item.1.write.as_raw_fd()));
-            bank.empty.lock().unwrap().push(item);
-        }
-        let count = Arc::new(AtomicUsize::new(0));
-        let relay = tokio::spawn(share_ready_wrapper(
-            source,
-            destination,
-            bank,
-            count.clone(),
-        ));
-        client.write_all(&[0x43; 4096]).await?;
-        let mut seen = [0; 4096];
-        timeout(Duration::from_secs(3), target.read_exact(&mut seen)).await??;
-        assert_eq!(seen, [0x43; 4096]);
-        assert_eq!(active.borrowers.load(Relaxed), 32);
-        assert_eq!(active.empty.lock().unwrap().len(), 32);
-        assert_eq!(permits - RELAYS.available_permits(), 32);
-        drop(burst);
-        assert_eq!(active.borrowers.load(Relaxed), 1);
-        drop(active);
-        for delay in [50, 1200, 3000] {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
-            let spare = observer.upgrade().unwrap();
-            let held = spare.empty.lock().unwrap().len();
-            assert_eq!(held, 1);
-            let fds_live = fds
-                .iter()
-                .flat_map(|&(a, b)| [a, b])
-                .filter(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")).is_ok())
-                .count();
-            assert_eq!(fds_live, 2);
-            let used = permits - RELAYS.available_permits();
-            assert_eq!(used, 1);
-            eprintln!("LAB_IDLE wait_ms={delay} held={held} fds={fds_live} permits={used}");
-        }
-        client.shutdown().await?;
-        assert_eq!(
-            timeout(Duration::from_secs(3), target.read(&mut [0])).await??,
-            0
-        );
-        timeout(Duration::from_secs(3), relay).await???;
-        assert_eq!(count.load(Relaxed), 4096);
-        assert!(observer.upgrade().is_none());
-        assert_eq!(RELAYS.available_permits(), permits);
-        assert!(
-            fds.iter()
-                .flat_map(|&(a, b)| [a, b])
-                .all(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")).is_err())
-        );
-        eprintln!("LAB_IDLE wait_ms=0 held=0 fds=0 permits=0");
-        Ok(())
-    }
-
-    async fn loan_sockets() -> io::Result<(TcpStream, TcpStream, TcpStream, TcpStream)> {
-        let l = TcpListener::bind("127.0.0.1:0").await?;
-        let (client, (src, _)) = tokio::try_join!(TcpStream::connect(l.local_addr()?), l.accept())?;
-        let (dst, (origin, _)) = tokio::try_join!(TcpStream::connect(l.local_addr()?), l.accept())?;
-        Ok((client, src, dst, origin))
-    }
-
-    #[tokio::test]
-    async fn partial_splice_then_buffered_preserves_body_and_never_relends() -> io::Result<()> {
-        use std::{sync::Arc, time::Duration};
-        let (mut client, source, destination, mut target) = loan_sockets().await?;
-        let permits = RELAYS.available_permits();
-        let bank = Arc::new(Spares::default());
-        let count = AtomicUsize::new(0);
-        let body: Vec<u8> = (0..CHUNK + 117).map(|i| (i % 251) as u8).collect();
-        client.write_all(&body[..4096]).await?;
-        // Execute a real short splice, then simulate unsupported output.
-        DRAIN_TEST.set(1);
-        let job = share_ready(
-            &source,
-            &destination,
-            |n| {
-                count.fetch_add(n, Relaxed);
-            },
-            bank.clone(),
-        );
-        let mut got = Vec::new();
-        timeout(Duration::from_secs(4), async {
-            tokio::try_join!(
-                job,
-                async {
-                    client.write_all(&body[4096..]).await?;
-                    client.shutdown().await
-                },
-                target.read_to_end(&mut got)
-            )
-        })
-        .await??;
-        assert_eq!(DRAIN_TEST.replace(0), 3);
-        assert_eq!(got, body);
-        assert_eq!(count.load(Relaxed), got.len());
-        assert!(bank.empty.lock().unwrap().is_empty());
-        assert_eq!(RELAYS.available_permits(), permits);
         Ok(())
     }
 

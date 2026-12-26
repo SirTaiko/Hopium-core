@@ -110,12 +110,13 @@ impl Stream {
         // This relay owns both halves and polls them in the same task.
         self.recv.clear_writer();
         let upload = async {
-            // A plain network producer shares the client retransmission
-            // budget too. Count it for parking without changing its read size.
+            // The Linux client shares its retransmission budget across
+            // multiple outbounds. Avoid a separate FIFO wait per 32 KiB.
+            let shared = self
+                .credit
+                .as_ref()
+                .is_some_and(|writer| writer.local_limit > 128 * 1024);
             let client = self._client.is_some();
-            let shared = self.credit.as_ref().is_some_and(|writer| {
-                writer.local_limit > 128 * 1024 || (client && writer.grouped_upload())
-            });
             let maximum = self.credit.as_ref().map_or(128 * 1024, |c| c.local_limit);
             #[cfg(feature = "server")]
             let mut start = DownloadStart::new(self._client.is_none());
@@ -132,7 +133,7 @@ impl Stream {
             let mut bulk = false;
             let mut buf = BytesMut::with_capacity(capacity);
             loop {
-                let limit = if maximum > 128 * 1024 && activity.as_ref().is_some_and(|x| x.wide()) {
+                let limit = if activity.as_ref().is_some_and(|x| x.wide()) {
                     maximum
                 } else if client {
                     32 * 1024

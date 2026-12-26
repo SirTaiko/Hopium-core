@@ -113,6 +113,19 @@ impl Endpoint {
         )
     }
 
+    /// Share transient RX storage among Linux UDP clients using the Tokio
+    /// socket implementation. There is no sharing of connections or keys.
+    #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+    pub fn new_pooled_client(
+        config: EndpointConfig,
+        socket: std::net::UdpSocket,
+        pool: &ReceiveBuffers,
+    ) -> io::Result<Self> {
+        let runtime = Arc::new(crate::TokioRuntime);
+        let socket = runtime.wrap_udp_socket(socket)?;
+        Self::new_inner(config, None, socket, runtime, Some(pool.clone()))
+    }
+
     /// Construct an endpoint with arbitrary configuration and socket
     #[cfg(not(wasm_browser))]
     pub fn new(
@@ -135,6 +148,23 @@ impl Endpoint {
         socket: Arc<dyn AsyncUdpSocket>,
         runtime: Arc<dyn Runtime>,
     ) -> io::Result<Self> {
+        Self::new_inner(
+            config,
+            server_config,
+            socket,
+            runtime,
+            #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+            None,
+        )
+    }
+
+    fn new_inner(
+        config: EndpointConfig,
+        server_config: Option<ServerConfig>,
+        socket: Arc<dyn AsyncUdpSocket>,
+        runtime: Arc<dyn Runtime>,
+        #[cfg(all(target_os = "linux", feature = "runtime-tokio"))] pool: Option<ReceiveBuffers>,
+    ) -> io::Result<Self> {
         let addr = socket.local_addr()?;
         let allow_mtud = !socket.may_fragment();
         let rc = EndpointRef::new(
@@ -147,6 +177,8 @@ impl Endpoint {
             ),
             addr.is_ipv6(),
             runtime.clone(),
+            #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+            pool,
         );
         let driver = EndpointDriver(rc.clone());
         runtime.spawn(Box::pin(
@@ -253,6 +285,13 @@ impl Endpoint {
         let addr = socket.local_addr()?;
         let mut inner = self.inner.state.lock().unwrap();
         let recv_buf_size = RecvState::buffer_size(socket.max_receive_segments(), &inner.inner);
+        // A rebind may install an arbitrary AsyncUdpSocket. Stop sharing
+        // before the replacement is visible and preserve the higher GRO limit.
+        #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+        let recv_buf_size = match inner.recv_state.scratch.take() {
+            Some((_, previous)) => previous.max(recv_buf_size),
+            None => recv_buf_size,
+        };
         if recv_buf_size > inner.recv_state.recv_buf.len() {
             inner.recv_state.recv_buf = vec![0; recv_buf_size].into_boxed_slice();
         }
@@ -713,9 +752,16 @@ impl EndpointRef {
         inner: proto::Endpoint,
         ipv6: bool,
         runtime: Arc<dyn Runtime>,
+        #[cfg(all(target_os = "linux", feature = "runtime-tokio"))] pool: Option<ReceiveBuffers>,
     ) -> Self {
         let (sender, events) = mpsc::unbounded_channel();
-        let recv_state = RecvState::new(sender, socket.max_receive_segments(), &inner);
+        let recv_state = RecvState::new(
+            sender,
+            socket.max_receive_segments(),
+            &inner,
+            #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+            pool,
+        );
         Self(Arc::new(EndpointInner {
             shared: Shared {
                 incoming: Notify::new(),
@@ -772,6 +818,8 @@ struct RecvState {
     incoming: VecDeque<proto::Incoming>,
     connections: ConnectionSet,
     recv_buf: Box<[u8]>,
+    #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+    scratch: Option<(ReceiveBuffers, usize)>,
     recv_limiter: WorkLimiter,
 }
 
@@ -786,8 +834,18 @@ impl RecvState {
         sender: mpsc::UnboundedSender<(ConnectionHandle, EndpointEvent)>,
         max_receive_segments: usize,
         endpoint: &proto::Endpoint,
+        #[cfg(all(target_os = "linux", feature = "runtime-tokio"))] pool: Option<ReceiveBuffers>,
     ) -> Self {
-        let recv_buf = vec![0; Self::buffer_size(max_receive_segments, endpoint)];
+        let bytes = Self::buffer_size(max_receive_segments, endpoint);
+        // Decide before memory is allocated and before the first poll. An
+        // unsupported size keeps full private storage, exactly as before.
+        #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+        let scratch = pool
+            .filter(|_| bytes > 0 && bytes <= ReceiveBuffers::MAX_BYTES)
+            .map(|p| (p, bytes));
+        #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+        let bytes = if scratch.is_some() { 0 } else { bytes };
+        let recv_buf = vec![0; bytes];
         Self {
             connections: ConnectionSet {
                 senders: FxHashMap::default(),
@@ -796,6 +854,8 @@ impl RecvState {
             },
             incoming: VecDeque::new(),
             recv_buf: recv_buf.into(),
+            #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+            scratch,
             recv_limiter: WorkLimiter::new(RECV_TIME_BOUND),
         }
     }
@@ -808,12 +868,21 @@ impl RecvState {
         runtime: &dyn Runtime,
     ) -> Result<PollProgress, io::Error> {
         let mut received_connection_packet = false;
+        // No borrow of scratch memory escapes this synchronous call.
+        // Each message is still copied into owned BytesMut before dispatch.
+        #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+        let mut lease = self.scratch.as_ref().map(|(pool, len)| pool.get(*len));
+        #[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+        let scratch = match &mut lease {
+            Some(b) => &mut b.bytes,
+            None => &mut self.recv_buf,
+        };
+        #[cfg(not(all(target_os = "linux", feature = "runtime-tokio")))]
+        let scratch = &mut self.recv_buf;
         let mut metas = [RecvMeta::default(); BATCH_SIZE];
         let mut iovs: [IoSliceMut; BATCH_SIZE] = {
-            let mut bufs = self
-                .recv_buf
-                .chunks_mut(self.recv_buf.len() / BATCH_SIZE)
-                .map(IoSliceMut::new);
+            let unit = scratch.len() / BATCH_SIZE;
+            let mut bufs = scratch.chunks_mut(unit).map(IoSliceMut::new);
 
             // expect() safe as self.recv_buf is chunked into BATCH_SIZE items
             // and iovs will be of size BATCH_SIZE, thus from_fn is called
@@ -953,4 +1022,98 @@ struct PollProgress {
     received_connection_packet: bool,
     /// Whether datagram handling was interrupted early by the work limiter for fairness
     keep_going: bool,
+}
+
+// This is storage for one synchronous poll_recv, not for queued messages.
+// Do not expose it to custom socket implementations or across upload groups.
+#[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+/// Bounded, opt-in cache of non-escaping receive buffers for one client group.
+#[derive(Default, Clone)]
+pub struct ReceiveBuffers(Arc<ReceiveFree>);
+
+#[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+#[derive(Default)]
+struct ReceiveFree {
+    slots: std::sync::Mutex<Vec<Box<[u8]>>>,
+}
+
+#[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+struct ReceiveLoan<'a> {
+    owner: &'a ReceiveBuffers,
+    bytes: Box<[u8]>,
+}
+
+#[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+impl ReceiveBuffers {
+    const MAX_CACHED: usize = 8;
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    fn get(&self, len: usize) -> ReceiveLoan<'_> {
+        // Unlock before both allocation and polling the OS. An empty
+        // cache never makes an endpoint depend on another reader's wake.
+        let spare = {
+            let mut list = self.0.slots.lock().unwrap();
+            list.iter()
+                .rposition(|b| b.len() == len)
+                .map(|pos| list.swap_remove(pos))
+        };
+        ReceiveLoan {
+            owner: self,
+            bytes: spare.unwrap_or_else(|| vec![0; len].into_boxed_slice()),
+        }
+    }
+}
+#[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+impl Drop for ReceiveLoan<'_> {
+    fn drop(&mut self) {
+        if self.bytes.len() > ReceiveBuffers::MAX_BYTES {
+            return;
+        }
+        let mut list = self.owner.0.slots.lock().unwrap();
+        if list.len() < ReceiveBuffers::MAX_CACHED {
+            list.push(std::mem::take(&mut self.bytes));
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "runtime-tokio"))]
+mod receive_pool_tests {
+    use super::*;
+    #[test]
+    fn held_loans_are_disjoint_and_an_empty_cache_never_waits() {
+        let pool = ReceiveBuffers::default();
+        let other = ReceiveBuffers::default();
+        let mut owned: Vec<_> = (0..23).map(|_| pool.get(4096)).collect();
+        for (i, item) in owned.iter_mut().enumerate() {
+            item.bytes.fill(i as u8 + 1);
+        }
+        for (i, item) in owned.iter().enumerate() {
+            assert!(item.bytes.iter().all(|n| *n == i as u8 + 1));
+        }
+        drop(owned);
+        assert!(other.0.slots.lock().unwrap().is_empty());
+        assert_eq!(pool.0.slots.lock().unwrap().len(), 8);
+        let same = pool.get(4096);
+        assert_eq!(pool.0.slots.lock().unwrap().len(), 7);
+        let changed = pool.get(8192);
+        assert_eq!(changed.bytes.len(), 8192);
+        assert_eq!(pool.0.slots.lock().unwrap().len(), 7);
+        drop((same, changed));
+        assert_eq!(pool.0.slots.lock().unwrap().len(), 8);
+    }
+
+    #[tokio::test]
+    async fn private_storage_returns_before_rebind() {
+        let pool = ReceiveBuffers::default();
+        let socket = || std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let ep = Endpoint::new_pooled_client(EndpointConfig::default(), socket(), &pool).unwrap();
+        let required = {
+            let state = ep.inner.state.lock().unwrap();
+            assert!(state.recv_state.recv_buf.is_empty());
+            state.recv_state.scratch.as_ref().unwrap().1
+        };
+        ep.rebind(socket()).unwrap();
+        let state = ep.inner.state.lock().unwrap();
+        assert!(state.recv_state.scratch.is_none());
+        assert!(state.recv_state.recv_buf.len() >= required);
+    }
 }

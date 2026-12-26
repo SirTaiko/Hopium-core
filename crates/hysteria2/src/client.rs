@@ -246,6 +246,18 @@ impl ClientConfig {
                 |n| sock.set_recv_buffer_size(n),
             );
         }
+        #[cfg(target_os = "linux")]
+        let endpoint = if let Some(group) = &self.upload_group {
+            Endpoint::new_pooled_client(Default::default(), socket, &group.1)?
+        } else {
+            Endpoint::new(
+                Default::default(),
+                None,
+                socket,
+                Arc::new(quinn::TokioRuntime),
+            )?
+        };
+        #[cfg(not(target_os = "linux"))]
         let endpoint = Endpoint::new(
             Default::default(),
             None,

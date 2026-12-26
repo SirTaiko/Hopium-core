@@ -19,7 +19,10 @@ use tokio_util::sync::PollSemaphore;
 /// connection reserves no payload. Clones share a single 32 MiB pool.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Clone)]
-pub struct UploadGroup(pub(crate) Pool);
+pub struct UploadGroup(
+    pub(crate) Pool,
+    #[cfg(target_os = "linux")] pub(crate) quinn::ReceiveBuffers,
+);
 
 #[cfg(any(target_os = "linux", windows))]
 impl Default for UploadGroup {
@@ -27,7 +30,11 @@ impl Default for UploadGroup {
         let pool = Pool::new(32 * 1024 * 1024);
         #[cfg(target_os = "linux")]
         let pool = Pool(pool.0, pool.1, Some(Arc::default()));
-        Self(pool)
+        Self(
+            pool,
+            #[cfg(target_os = "linux")]
+            Default::default(),
+        )
     }
 }
 
@@ -642,7 +649,11 @@ mod tests {
             auth,
             Some(pem),
         )?
-        .with_upload_group(UploadGroup(pool.clone()));
+        .with_upload_group(UploadGroup(
+            pool.clone(),
+            #[cfg(target_os = "linux")]
+            Default::default(),
+        ));
         Ok((pool, config, server))
     }
 

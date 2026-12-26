@@ -1307,6 +1307,67 @@ mod elasticity {
 
         #[cfg(feature = "server")]
         #[tokio::test]
+        async fn mixed_size_bulk_grants_keep_fifo_order_until_the_last_slice_drops() {
+            const SMALL: usize = 128 * 1024;
+            const LARGE: usize = 4 * SMALL;
+            let pool = Pool::listener(64 * MIB);
+            let mut guards = Vec::new();
+            let mut writers: Vec<_> = (0..ENTER)
+                .map(|_| {
+                    let mut w = pool.writer();
+                    w.first = 0;
+                    w.local_limit = LARGE;
+                    guards.push(w.begin_bulk().unwrap());
+                    w
+                })
+                .collect();
+            let shared = pool.0.clone();
+            assert_eq!(shared.available_permits(), 8 * MIB);
+            let occupied = shared
+                .clone()
+                .try_acquire_many_owned((8 * MIB - LARGE) as u32)
+                .unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            let make = |n| Bytes::from(vec![0x67; n]);
+            let Poll::Ready(Ok(first)) = writers[0].retain(&mut cx, SMALL, make) else {
+                panic!("first grant");
+            };
+            let Poll::Ready(Ok(second)) = writers[1].retain(&mut cx, LARGE - SMALL, make) else {
+                panic!("second grant");
+            };
+            let tail = second.slice(second.len() - 1..);
+            drop(second);
+            assert!(writers[2].retain(&mut cx, LARGE, make).is_pending());
+            assert!(writers[3].retain(&mut cx, SMALL, make).is_pending());
+            // Enough returned for the smaller request, but the older
+            // waiter owns that partial grant. An opener has a separate path.
+            drop(first);
+            assert_eq!(shared.available_permits(), 0);
+            assert!(writers[3].retain(&mut cx, SMALL, make).is_pending());
+            let Poll::Ready(Ok(prefix)) = pool.writer().retain(&mut cx, 4096, make) else {
+                panic!("opening blocked behind bulk");
+            };
+            assert_eq!(prefix.len(), 4096);
+            assert!(writers[2].retain(&mut cx, LARGE, make).is_pending());
+            drop(tail);
+            assert!(writers[3].retain(&mut cx, SMALL, make).is_pending());
+            let Poll::Ready(Ok(grant)) = writers[2].retain(&mut cx, LARGE, make) else {
+                panic!("lost FIFO position");
+            };
+            assert_eq!(grant.len(), LARGE);
+            drop(grant);
+            let Poll::Ready(Ok(next)) = writers[3].retain(&mut cx, SMALL, make) else {
+                panic!("second waiter stranded");
+            };
+            assert_eq!(next.len(), SMALL);
+            assert_eq!(shared.available_permits(), LARGE - SMALL);
+            drop((next, prefix, occupied, writers, guards));
+            assert_eq!(shared.available_permits(), 48 * MIB);
+            assert_eq!(pool.1.as_ref().unwrap().bytes.available_permits(), 16 * MIB);
+        }
+
+        #[cfg(feature = "server")]
+        #[tokio::test]
         async fn listener_keeps_its_prefix_pool_separate_under_pressure() {
             let pool = Pool::listener(64 * MIB);
             let main = pool.0.clone();

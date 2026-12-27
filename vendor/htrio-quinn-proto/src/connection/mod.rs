@@ -1378,6 +1378,20 @@ impl Connection {
         self.last_authenticated
     }
 
+    #[cfg(test)]
+    pub(crate) fn remove_ack_frequency_for_test(&mut self) {
+        self.peer_params.min_ack_delay = None;
+    }
+
+    /// Probe an established session. Ask for prompt confirmation only
+    /// after the peer advertised support for the ACK frequency extension.
+    pub fn ping_for_activity(&mut self, quiet: bool) {
+        self.ping();
+        if quiet && self.highest_space == SpaceId::Data && self.peer_supports_ack_frequency() {
+            self.immediate_ack();
+        }
+    }
+
     /// Ping the remote endpoint
     ///
     /// Causes an ACK-eliciting packet to be transmitted.

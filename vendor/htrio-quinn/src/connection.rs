@@ -443,8 +443,14 @@ impl Connection {
     /// Before assigning a new request to a quiet connection, wait for
     /// authenticated traffic or connection closure. Concurrent callers
     /// share a PING and do not consume stream IDs. No application request
-    /// is sent. The caller supplies the overall deadline.
-    pub async fn check_after_idle(&self, minimum: Duration) -> Result<(), ConnectionError> {
+    /// is sent. The caller supplies the overall deadline. On a quiet
+    /// connection with no other streams to elicit an ACK, ask a peer
+    /// that advertised support for an immediate acknowledgment.
+    pub async fn check_after_idle(
+        &self,
+        minimum: Duration,
+        quiet: bool,
+    ) -> Result<(), ConnectionError> {
         let notified = {
             let mut state = self.0.state.lock("check_after_idle");
             if let Some(err) = &state.error {
@@ -461,7 +467,7 @@ impl Connection {
                     return Ok(());
                 }
                 state.checking = Some(now);
-                state.inner.ping();
+                state.inner.ping_for_activity(quiet);
                 state.wake();
             }
             self.0.shared.activity.notified()

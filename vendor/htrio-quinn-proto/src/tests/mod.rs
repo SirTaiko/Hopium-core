@@ -4723,3 +4723,27 @@ fn no_replacement_stream_until_both_halves_close() {
     assert!(pair.client_streams(client).open(Dir::Bi).is_some());
     assert!(pair.client_streams(client).open(Dir::Bi).is_none());
 }
+
+#[test]
+fn activity_ping_respects_peer_ack_frequency_negotiation() {
+    let _guard = subscribe();
+    let mut pair = Pair::default_with_deterministic_pns();
+    let (client, _) = pair.connect_with(client_config_with_deterministic_pns());
+    pair.drive();
+    for (support, quiet) in [(true, true), (true, false), (false, true)] {
+        let c = pair.client_conn_mut(client);
+        if !support {
+            c.remove_ack_frequency_for_test();
+        }
+        let before = c.stats().frame_tx;
+        c.ping_for_activity(quiet);
+        pair.drive_client();
+        let after = pair.client_conn_mut(client).stats().frame_tx;
+        assert_eq!(after.ping - before.ping, 1);
+        assert_eq!(
+            after.immediate_ack - before.immediate_ack,
+            u64::from(support && quiet)
+        );
+        pair.drive();
+    }
+}

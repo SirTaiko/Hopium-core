@@ -1603,7 +1603,7 @@ async fn idle_check_coalesces_waiters_and_never_opens_a_stream() {
         let before = a.stats().frame_tx.ping;
         // Arm every waiter on this same task before letting the driver run.
         let mut waiting: Vec<_> = (0..16)
-            .map(|_| Box::pin(a.check_after_idle(Duration::ZERO)))
+            .map(|_| Box::pin(a.check_after_idle(Duration::ZERO, true)))
             .collect();
         std::future::poll_fn(|cx| {
             for w in &mut waiting {
@@ -1616,7 +1616,9 @@ async fn idle_check_coalesces_waiters_and_never_opens_a_stream() {
         for w in waiting {
             w.await.unwrap();
         }
-        a.check_after_idle(Duration::from_secs(3)).await.unwrap();
+        a.check_after_idle(Duration::from_secs(3), false)
+            .await
+            .unwrap();
         assert_eq!(a.stats().frame_tx.ping, before + 1);
         assert_eq!(a.stats().frame_tx.stream, 0);
         let (mut w, _r) = a.open_bi().await.unwrap();
@@ -1627,7 +1629,7 @@ async fn idle_check_coalesces_waiters_and_never_opens_a_stream() {
         rx.read_exact(&mut data).await.unwrap();
         assert_eq!(&data, b"ok");
         sleep(a.rtt() * 2 + Duration::from_millis(100)).await;
-        let mut pending = Box::pin(a.check_after_idle(Duration::ZERO));
+        let mut pending = Box::pin(a.check_after_idle(Duration::ZERO, true));
         std::future::poll_fn(|cx| {
             assert!(pending.as_mut().poll(cx).is_pending());
             Poll::Ready(())

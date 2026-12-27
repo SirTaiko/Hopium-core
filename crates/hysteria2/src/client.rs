@@ -449,7 +449,10 @@ impl Client {
     pub async fn check_after_idle(&self) -> io::Result<()> {
         self.lifetime
             .conn
-            .check_after_idle(std::time::Duration::from_millis(10))
+            .check_after_idle(
+                std::time::Duration::from_millis(10),
+                self.active_tcp_streams() == 0,
+            )
             .await
             .map_err(io::Error::other)
     }

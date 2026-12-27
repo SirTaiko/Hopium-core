@@ -1583,3 +1583,59 @@ async fn receive_batch_time_excludes_time_before_the_read() {
         .accept()
         .expect("a newly received batch must be fresh");
 }
+
+#[tokio::test]
+async fn idle_check_coalesces_waiters_and_never_opens_a_stream() {
+    timeout(Duration::from_secs(5), async {
+        let endpoints = EndpointFactory::new();
+        let server = endpoints.endpoint();
+        let mut transport = TransportConfig::default();
+        transport.mtu_discovery_config(None);
+        let client = endpoints.endpoint_with_config(transport);
+        let (a, b) = join!(
+            client
+                .connect(server.local_addr().unwrap(), "localhost")
+                .unwrap(),
+            async { server.accept().await.unwrap().await }
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        sleep(a.rtt() * 2 + Duration::from_millis(100)).await;
+        let before = a.stats().frame_tx.ping;
+        // Arm every waiter on this same task before letting the driver run.
+        let mut waiting: Vec<_> = (0..16)
+            .map(|_| Box::pin(a.check_after_idle(Duration::ZERO)))
+            .collect();
+        std::future::poll_fn(|cx| {
+            for w in &mut waiting {
+                assert!(w.as_mut().poll(cx).is_pending());
+            }
+            Poll::Ready(())
+        })
+        .await;
+        drop(waiting.pop());
+        for w in waiting {
+            w.await.unwrap();
+        }
+        a.check_after_idle(Duration::from_secs(3)).await.unwrap();
+        assert_eq!(a.stats().frame_tx.ping, before + 1);
+        assert_eq!(a.stats().frame_tx.stream, 0);
+        let (mut w, _r) = a.open_bi().await.unwrap();
+        assert_eq!(w.id().index(), 0);
+        w.write_all(b"ok").await.unwrap();
+        let (_tx, mut rx) = b.accept_bi().await.unwrap();
+        let mut data = [0; 2];
+        rx.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"ok");
+        sleep(a.rtt() * 2 + Duration::from_millis(100)).await;
+        let mut pending = Box::pin(a.check_after_idle(Duration::ZERO));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        a.close(0u32.into(), b"");
+        assert!(pending.await.is_err());
+    })
+    .await
+    .unwrap()
+}

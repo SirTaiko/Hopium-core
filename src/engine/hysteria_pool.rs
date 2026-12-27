@@ -223,35 +223,41 @@ impl Pool {
         let entry =
             hopium_hysteria2::diagnostics::stage("client.pool", self.primary(ctx, out, until))
                 .await?;
-        // Never multiply a configured bandwidth or a negotiated fixed rate.
-        let allow_pool = out.allow_hy_tcp_pool(ctx.snapshot.cfg.optimisation)
-            && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_));
-        let result = if allow_pool {
-            let reservation = hopium_hysteria2::diagnostics::stage(
-                "client.credit",
-                self.reserve(&entry, ctx.snapshot.egress),
+        let select = async {
+            // A locally available ID says nothing about a peer that
+            // disappeared while the route was quiet. Verify the primary
+            // before selecting any stream, without replaying a request.
+            hopium_hysteria2::diagnostics::stage(
+                "client.activity",
+                entry.client.check_after_idle(),
             )
-            .await;
-            match reservation {
-                // Once a lane is selected, never repeat its destination
-                // request because a different lane happened to close.
-                Ok(reservation) => return reservation.open(destination, fast_open).await,
-                Err(error) => Err(error),
-            }
-        } else {
-            Client::open_tcp_on_any(std::slice::from_ref(&entry.client), destination, fast_open)
+            .await?;
+            if out.allow_hy_tcp_pool(ctx.snapshot.cfg.optimisation)
+                && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_))
+            {
+                hopium_hysteria2::diagnostics::stage(
+                    "client.credit",
+                    self.reserve(&entry, ctx.snapshot.egress),
+                )
                 .await
-        };
-        match result {
-            Err(e) if e.kind() != io::ErrorKind::ConnectionRefused && entry.client.is_closed() => {
-                // A stale primary can disappear before opening. Never send
-                // caller payload twice or retry a destination rejection.
-                let next = self.primary(ctx, out, until).await?;
-                Client::open_tcp_on_any(std::slice::from_ref(&next.client), destination, fast_open)
-                    .await
+            } else {
+                Client::reserve_tcp_on_any(std::slice::from_ref(&entry.client)).await
             }
-            result => result,
-        }
+        };
+        let result = tokio::select! {
+            biased;
+            _ = self.stop.cancelled()=>return Err(invalid("Hysteria2 pool stopped")),
+            result=select=>result,
+        };
+        let reservation = match result {
+            Err(_) if entry.client.is_closed() => {
+                let next = self.primary(ctx, out, until).await?;
+                Client::reserve_tcp_on_any(std::slice::from_ref(&next.client)).await?
+            }
+            r => r?,
+        };
+        // Once a lane is selected, never repeat its destination request.
+        reservation.open(destination, fast_open).await
     }
 
     async fn reserve(&self, primary: &Entry, egress: Egress) -> io::Result<TcpReservation> {

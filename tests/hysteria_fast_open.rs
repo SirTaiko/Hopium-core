@@ -2131,3 +2131,90 @@ async fn client_pool_replacement_preserves_old_streams_and_isolates_new_logins()
     .await
     .unwrap()
 }
+
+/// Simulate a peer losing the old session while the address stays reachable.
+/// Drop traffic from the original client UDP port only. No path is allowed
+/// to deliver the same destination request twice.
+#[tokio::test]
+async fn pool_recovers_before_selection_but_does_not_replay_an_unconfirmed_request() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    for after_header in [false, true] {
+        timeout(Duration::from_secs(14),async {
+            let fixture = Fixture::new();
+            let peer=fixture.server.local_addr().unwrap();
+            let relay=UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let addr=relay.local_addr().unwrap();
+            let stopped=Arc::new(AtomicBool::new(false));
+            let stale=stopped.clone();
+            let pump=tokio::spawn(async move {
+                let mut first=None;
+                let mut current=None;
+                let mut buf=vec![0;65536];
+                loop {
+                    let (n,sender)=relay.recv_from(&mut buf).await.unwrap();
+                    let to=if sender==peer {
+                        if stale.load(Ordering::Acquire) && current==first {continue;}
+                        current.unwrap()
+                    }else{
+                        assert!(sender.ip().is_loopback());
+                        first.get_or_insert(sender);
+                        if stale.load(Ordering::Acquire) && Some(sender)==first {continue;}
+                        current=Some(sender);
+                        peer
+                    };
+                    relay.send_to(&buf[..n],to).await.unwrap();
+                }
+            });
+            let config=Config::builder()
+                .inbound("app",Inbound::socks(([127,0,0,1],0)))
+                .outbound("hy",Outbound::Hysteria2(outbound(addr,&fixture.cert,&fixture.password)))
+                .build().unwrap().with_hysteria2_tcp_pool("hy",!after_header).unwrap();
+            let engine=Engine::start(config).await.unwrap();
+            let proxy=engine.listeners()[0].1;
+            let open=async ||{
+                let mut socket=TcpStream::connect(proxy).await.unwrap();
+                socket.write_all(&[5,1,0,5,1,0,1,127,0,0,1,31,144]).await.unwrap();
+                let mut method=[0;2];
+                socket.read_exact(&mut method).await.unwrap();
+                assert_eq!(method,[5,0]);
+                socket
+            };
+            let mut original=open().await;
+            let mut origin=fixture.request().await.accept().await.unwrap();
+            let mut response=[0;10];
+            original.read_exact(&mut response).await.unwrap();
+            assert_eq!(response[1],0);
+            origin.write_u8(42).await.unwrap();
+            assert_eq!(original.read_u8().await.unwrap(),42);
+            if !after_header {
+                stopped.store(true,Ordering::Release);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let mut fresh=open().await;
+            let request=tokio::select!{
+                req=fixture.request()=>req,
+                r=fresh.read_exact(&mut response)=>panic!("request failed before reaching peer: {r:?}"),
+            };
+            if after_header {
+                stopped.store(true,Ordering::Release);
+                // The peer has the request but its confirmation cannot arrive.
+                let _remote=request.accept().await.unwrap();
+                tokio::select!{
+                    _=fixture.request()=>panic!("duplicated destination after response was lost"),
+                    r=fresh.read_exact(&mut response)=>{r.unwrap();assert_ne!(response[1],0);}
+                }
+            }else{
+                let mut remote=request.accept().await.unwrap();
+                remote.write_u8(17).await.unwrap();
+                fresh.read_exact(&mut response).await.unwrap();
+                assert_eq!(response[1],0);
+                assert_eq!(fresh.read_u8().await.unwrap(),17);
+            }
+            pump.abort();
+            engine.shutdown().await;
+        }).await.unwrap()
+    }
+}

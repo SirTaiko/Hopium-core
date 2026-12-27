@@ -440,6 +440,39 @@ impl Connection {
         self.0.state.lock("close_reason").error.clone()
     }
 
+    /// Before assigning a new request to a quiet connection, wait for
+    /// authenticated traffic or connection closure. Concurrent callers
+    /// share a PING and do not consume stream IDs. No application request
+    /// is sent. The caller supplies the overall deadline.
+    pub async fn check_after_idle(&self, minimum: Duration) -> Result<(), ConnectionError> {
+        let notified = {
+            let mut state = self.0.state.lock("check_after_idle");
+            if let Some(err) = &state.error {
+                return Err(err.clone());
+            }
+            if state.checking.is_none() {
+                let now = state.runtime.now();
+                let grace = minimum.max(state.inner.rtt().saturating_mul(2));
+                if state
+                    .inner
+                    .last_authenticated()
+                    .is_some_and(|t| now.saturating_duration_since(t) < grace)
+                {
+                    return Ok(());
+                }
+                state.checking = Some(now);
+                state.inner.ping();
+                state.wake();
+            }
+            self.0.shared.activity.notified()
+        };
+        notified.await;
+        match self.close_reason() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
     /// Close the connection immediately.
     ///
     /// Pending operations will fail immediately with [`ConnectionError::LocallyClosed`]. No
@@ -981,6 +1014,7 @@ impl ConnectionRef {
                 runtime,
                 send_buffer: Vec::new(),
                 buffered_transmit: None,
+                checking: None,
             }),
             shared: Shared::default(),
         }))
@@ -1039,6 +1073,7 @@ pub(crate) struct Shared {
     datagram_received: Notify,
     datagrams_unblocked: Notify,
     closed: Notify,
+    activity: Notify,
     /// Number of live handles that can used to initiate or handle I/O; excludes the driver
     ref_count: AtomicUsize,
 }
@@ -1063,6 +1098,7 @@ pub(crate) struct State {
     send_buffer: Vec<u8>,
     /// We buffer a transmit when the underlying I/O would block
     buffered_transmit: Option<proto::Transmit>,
+    checking: Option<Instant>,
 }
 
 impl State {
@@ -1157,6 +1193,14 @@ impl State {
                 }
                 Poll::Ready(Some(ConnectionEvent::Proto(event))) => {
                     self.inner.handle_event(event);
+                    if self.checking.is_some_and(|at| {
+                        self.inner
+                            .last_authenticated()
+                            .is_some_and(|last| last >= at)
+                    }) {
+                        self.checking = None;
+                        shared.activity.notify_waiters();
+                    }
                 }
                 Poll::Ready(Some(ConnectionEvent::Close { reason, error_code })) => {
                     self.close(error_code, reason, shared);
@@ -1296,6 +1340,8 @@ impl State {
             let _ = x.send(false);
         }
         wake_all_notify(&mut self.stopped);
+        self.checking = None;
+        shared.activity.notify_waiters();
         shared.closed.notify_waiters();
     }
 

@@ -444,6 +444,16 @@ impl Client {
         self.congestion
     }
 
+    /// Check a quiet session before reserving a stream for a new destination.
+    /// This does not send an application request or renew the dial deadline.
+    pub async fn check_after_idle(&self) -> io::Result<()> {
+        self.lifetime
+            .conn
+            .check_after_idle(std::time::Duration::from_millis(10))
+            .await
+            .map_err(io::Error::other)
+    }
+
     pub fn is_closed(&self) -> bool {
         self.lifetime.conn.close_reason().is_some()
     }

@@ -230,6 +230,7 @@ pub struct Connection {
     receiving_ecn: bool,
     /// Number of packets authenticated
     total_authed_packets: u64,
+    last_authenticated: Option<Instant>,
     /// Whether the last `poll_transmit` call yielded no data because there was
     /// no outgoing application data.
     app_limited: bool,
@@ -348,6 +349,7 @@ impl Connection {
             app_limited: false,
             receiving_ecn: false,
             total_authed_packets: 0,
+            last_authenticated: None,
 
             streams: StreamsState::new(
                 side,
@@ -1370,6 +1372,12 @@ impl Connection {
         stats
     }
 
+    /// Receive time of the last authenticated 1-RTT packet, if any.
+    /// The timestamp comes from the same clock as that used for packet processing.
+    pub fn last_authenticated(&self) -> Option<Instant> {
+        self.last_authenticated
+    }
+
     /// Ping the remote endpoint
     ///
     /// Causes an ACK-eliciting packet to be transmitted.
@@ -2030,6 +2038,9 @@ impl Connection {
         is_1rtt: bool,
     ) {
         self.total_authed_packets += 1;
+        if is_1rtt {
+            self.last_authenticated = Some(self.last_authenticated.map_or(now, |t| t.max(now)));
+        }
         self.reset_keep_alive(now);
         self.reset_idle_timeout(now, space_id);
         self.permit_idle_reset = true;

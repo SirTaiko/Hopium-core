@@ -131,13 +131,6 @@ impl Stream {
                 .is_some_and(|writer| writer.local_limit > 128 * 1024);
             let client = self._client.is_some();
             let maximum = self.credit.as_ref().map_or(128 * 1024, |c| c.local_limit);
-            // Keep participation in the shared upload group independent
-            // of the size of one network read. Preserve loopback batches.
-            let maximum = if client && maximum == 256 * 1024 {
-                224 * 1024
-            } else {
-                maximum
-            };
             #[cfg(feature = "server")]
             let mut start = DownloadStart::new(self._client.is_none());
             // Count real payload producers, not configured profiles or
@@ -180,7 +173,7 @@ impl Stream {
                 #[cfg(feature = "server")]
                 let limit = start.read_limit(limit);
                 if n == capacity && capacity < limit {
-                    capacity = (capacity * 2).min(limit);
+                    capacity *= 2;
                 }
                 // A tiny frame must not pin a large allocation on the
                 // retransmission queue. Transfer a well-filled buffer to QUIC.

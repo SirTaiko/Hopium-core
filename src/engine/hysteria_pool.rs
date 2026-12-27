@@ -265,7 +265,7 @@ impl Pool {
     }
 
     async fn reserve(&self, primary: &Entry, egress: Egress) -> io::Result<TcpReservation> {
-        loop {
+        'choose: loop {
             if self.stop.is_cancelled() {
                 return Err(invalid("Hysteria2 pool stopped"));
             }
@@ -282,16 +282,50 @@ impl Pool {
             } else {
                 (Vec::new(), true, None)
             };
-            let clients = if extra.is_empty() {
-                std::slice::from_ref(&primary.client)
-            } else {
-                &extra
-            };
-            tokio::select! {
-                biased;
-                _ = self.stop.cancelled() => return Err(invalid("Hysteria2 pool stopped")),
-                result = Client::reserve_tcp_on_any(clients) => return result,
-                _ = self.expand(primary, egress, clients.len(), retry_at), if can_grow => {}
+            if extra.is_empty() {
+                tokio::select! {
+                    biased;
+                    _ = self.stop.cancelled() => return Err(invalid("Hysteria2 pool stopped")),
+                    result = Client::reserve_tcp_on_any(std::slice::from_ref(&primary.client)) => return result,
+                    _ = self.expand(primary, egress, 1, retry_at) => continue,
+                }
+            }
+
+            // A live primary does not prove that a sibling's path still
+            // works. Check quiet connections before choosing a stream. Any
+            // ready lane wins immediately. A pending probe is not evidence
+            // of credit exhaustion and must not trigger an extra handshake.
+            use futures_util::{StreamExt, stream::FuturesUnordered};
+            let mut checking = extra
+                .iter()
+                .map(|client| async move { (client, client.check_after_idle().await) })
+                .collect::<FuturesUnordered<_>>();
+            let mut slots = FuturesUnordered::new();
+            loop {
+                let result = tokio::select! {
+                    biased;
+                    _ = self.stop.cancelled() => return Err(invalid("Hysteria2 pool stopped")),
+                    Some(result) = slots.next(), if !slots.is_empty() => result,
+                    Some((client, check)) = checking.next(), if !checking.is_empty() => {
+                        match check {
+                            Ok(()) => {
+                                slots.push(Client::reserve_tcp_on_any(std::slice::from_ref(client)));
+                                continue;
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    _ = self.expand(primary, egress, extra.len(), retry_at), if can_grow && checking.is_empty() => continue 'choose,
+                };
+                if result.is_err()
+                    && !primary.client.is_closed()
+                    && extra.iter().any(Client::is_closed)
+                {
+                    // Remove closed siblings, including one lost while
+                    // waiting for MAX_STREAMS in an otherwise full pool.
+                    continue 'choose;
+                }
+                return result;
             }
         }
     }

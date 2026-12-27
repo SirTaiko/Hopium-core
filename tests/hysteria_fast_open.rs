@@ -2341,3 +2341,10 @@ async fn pool_reopens_expansion_for_all_waiters_after_primary_loss() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn pool_checks_quiet_sibling_before_selecting_a_stream() {
+    timeout(Duration::from_secs(15), check_reconnect_batch(false))
+        .await
+        .unwrap();
+}

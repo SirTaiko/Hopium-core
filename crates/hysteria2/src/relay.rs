@@ -105,7 +105,12 @@ impl Stream {
             .as_mut()
             .filter(|_| local || network)
             .map(|writer| {
-                writer.local_limit = if local { 512 * 1024 } else { 256 * 1024 };
+                // Participation controls group parking. Network reads are
+                // still bounded by the ordinary per-write credit ceiling.
+                writer.allow_batches = true;
+                if local {
+                    writer.local_limit = 512 * 1024;
+                }
                 writer.bulk_hint()
             });
         move || hint.as_ref().is_some_and(|active| active())
@@ -128,7 +133,7 @@ impl Stream {
             let shared = self
                 .credit
                 .as_ref()
-                .is_some_and(|writer| writer.local_limit > 128 * 1024);
+                .is_some_and(|writer| writer.allow_batches);
             let client = self._client.is_some();
             let maximum = self.credit.as_ref().map_or(128 * 1024, |c| c.local_limit);
             #[cfg(feature = "server")]

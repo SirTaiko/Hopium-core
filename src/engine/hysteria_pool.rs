@@ -1,5 +1,5 @@
 use crate::{
-    config::{Optimisation, Outbound},
+    config::Outbound,
     platform::{Egress, NetworkPath},
     resolve::Context,
     wire::invalid,
@@ -224,8 +224,7 @@ impl Pool {
             hopium_hysteria2::diagnostics::stage("client.pool", self.primary(ctx, out, until))
                 .await?;
         // Never multiply a configured bandwidth or a negotiated fixed rate.
-        let allow_pool = ctx.snapshot.cfg.optimisation == Optimisation::Server
-            && out.unlimited_bandwidth()
+        let allow_pool = out.allow_hy_tcp_pool(ctx.snapshot.cfg.optimisation)
             && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_));
         let result = if allow_pool {
             let reservation = hopium_hysteria2::diagnostics::stage(

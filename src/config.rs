@@ -170,6 +170,27 @@ impl Config {
         ConfigBuilder::default()
     }
 
+    /// Allow up to four authenticated TCP sessions on this Hysteria2 route
+    /// only when all current sessions are out of bidirectional stream credit.
+    /// UDP always uses the primary. Configured or negotiated fixed bandwidth
+    /// still forbids expansion. A value of `false` enforces a single session.
+    ///
+    /// Defaults to enabled for the server profile and disabled for the client
+    /// profile unless the `hysteria2-client-pool` feature was selected.
+    pub fn with_hysteria2_tcp_pool(
+        mut self,
+        tag: &str,
+        enabled: bool,
+    ) -> Result<Self, ConfigError> {
+        let out = self
+            .outbounds
+            .iter_mut()
+            .find(|out| out.kind == OutboundKind::Hysteria2 && out.tag == tag)
+            .ok_or_else(|| error("$/outbounds", "unknown Hysteria2 outbound"))?;
+        out.hy_tcp_pool = Some(enabled);
+        Ok(self)
+    }
+
     /// Opt a validated Hysteria2 listener into parallel UDP reads on Linux.
     /// The tag is the effective inbound tag (its decimal index if omitted).
     /// With no explicit socket count, opting in caps the Linux server default at four sockets.

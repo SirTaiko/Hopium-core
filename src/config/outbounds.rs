@@ -28,6 +28,7 @@ pub(crate) struct Outbound {
     network: Option<opt::Network>,
     pub vless: Option<Arc<opt::VlessClient>>,
     pub fast_open: bool,
+    pub hy_tcp_pool: Option<bool>,
     hysteria: Option<Arc<HysteriaClient>>,
     pub outbounds: Vec<String>,
     pub default: String,
@@ -186,6 +187,13 @@ impl Outbound {
         self.vless
             .as_ref()
             .is_some_and(|client| client.reality.is_some())
+    }
+
+    pub(crate) fn allow_hy_tcp_pool(&self, profile: Optimisation) -> bool {
+        self.unlimited_bandwidth()
+            && self.hy_tcp_pool.unwrap_or(
+                profile == Optimisation::Server || cfg!(feature = "hysteria2-client-pool"),
+            )
     }
 
     pub(crate) fn unlimited_bandwidth(&self) -> bool {

@@ -898,7 +898,7 @@ async fn reset_waiting_socks_request(engine: &Engine) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
+async fn pool_respects_the_outbound_policy_and_bandwidth_in_both_profiles() {
     use hopium_hysteria2::ServerLimits;
     use std::sync::{
         Arc,
@@ -906,12 +906,31 @@ async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
     };
 
     timeout(Duration::from_secs(30), async {
-        for (profile, limit, bandwidth, requests, expected, wait_for_credit) in [
-            (Optimisation::Client, 8, 0, 66, 1, true),
-            (Optimisation::Server, 8, 0, 8, 1, false),
-            (Optimisation::Server, 8, 0, 66, 2, false),
-            (Optimisation::Server, 8, 32, 66, 1, true),
-            (Optimisation::Server, 1, 0, 66, 2, true),
+        for (profile, policy, limit, up, down, requests, expected, wait_for_credit) in [
+            (
+                Optimisation::Client,
+                None,
+                8,
+                0,
+                0,
+                66,
+                if cfg!(feature = "hysteria2-client-pool") {
+                    2
+                } else {
+                    1
+                },
+                !cfg!(feature = "hysteria2-client-pool"),
+            ),
+            (Optimisation::Client, Some(false), 8, 0, 0, 66, 1, true),
+            (Optimisation::Client, Some(true), 8, 0, 0, 66, 2, false),
+            (Optimisation::Client, Some(true), 8, 32, 0, 66, 1, true),
+            (Optimisation::Client, Some(true), 8, 0, 32, 66, 1, true),
+            (Optimisation::Client, Some(true), 1, 0, 0, 66, 2, true),
+            (Optimisation::Server, None, 8, 0, 0, 8, 1, false),
+            (Optimisation::Server, None, 8, 0, 0, 66, 2, false),
+            (Optimisation::Server, Some(false), 8, 0, 0, 66, 1, true),
+            (Optimisation::Server, None, 8, 32, 0, 66, 1, true),
+            (Optimisation::Server, None, 1, 0, 0, 66, 2, true),
         ] {
             let count = Arc::new(AtomicUsize::new(0));
             let attempts = count.clone();
@@ -930,13 +949,24 @@ async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
                 &fixture.cert,
                 &fixture.password,
             );
-            client.transport.up_mbps = bandwidth;
+            client.transport.up_mbps = up;
+            client.transport.down_mbps = down;
             let config = Config::builder()
                 .optimisation(profile)
                 .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
                 .outbound("hy", Outbound::Hysteria2(client))
                 .build()
                 .unwrap();
+            assert!(
+                config
+                    .clone()
+                    .with_hysteria2_tcp_pool("unknown", true)
+                    .is_err()
+            );
+            let config = match policy {
+                None => config,
+                Some(enabled) => config.with_hysteria2_tcp_pool("hy", enabled).unwrap(),
+            };
             let engine = Engine::start(config).await.unwrap();
             let mut active = Vec::new();
             let mut waited = false;
@@ -987,7 +1017,7 @@ async fn pool_only_grows_for_unlimited_parallel_server_traffic() {
             assert_eq!(
                 count.load(Ordering::Relaxed),
                 expected,
-                "{profile:?}/{limit}/{bandwidth}"
+                "{profile:?}/{policy:?}/{limit}/{up}/{down}"
             );
             for (index, (mut socket, mut peer)) in active.into_iter().enumerate() {
                 socket.write_u8(index as u8).await.unwrap();
@@ -1952,4 +1982,82 @@ async fn pool_retries_a_refused_sibling_after_backoff_without_another_caller() {
     })
     .await
     .unwrap()
+}
+
+/// Keep both halves of all bulk streams open. A probe serviced only when one
+/// of those streams finishes would give a false positive here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_pool_serves_new_requests_while_two_hundred_streams_are_live() {
+    use hopium_hysteria2::ServerLimits;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    timeout(Duration::from_secs(30), async {
+        let peers = Arc::new(AtomicUsize::new(0));
+        let counter = peers.clone();
+        let fixture = Fixture::with_server(|config| {
+            Server::bind_with_limits("127.0.0.1:0".parse().unwrap(), config, move || {
+                ServerLimits {
+                    peers: 8,
+                    udp_burst: counter.fetch_add(1, Ordering::Relaxed) != 0,
+                }
+            })
+            .unwrap()
+        });
+        let client = outbound(
+            fixture.server.local_addr().unwrap(),
+            &fixture.cert,
+            &fixture.password,
+        );
+        let config = Config::builder()
+            .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
+            .outbound("hy", Outbound::Hysteria2(client))
+            .build()
+            .unwrap()
+            .with_hysteria2_tcp_pool("hy", true)
+            .unwrap();
+        let engine = Engine::start(config).await.unwrap();
+        let mut held = Vec::new();
+        for index in 0..=200u8 {
+            let mut socket = TcpStream::connect(engine.listeners()[0].1).await.unwrap();
+            socket
+                .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 144])
+                .await
+                .unwrap();
+            let req = timeout(Duration::from_secs(2), fixture.request())
+                .await
+                .unwrap_or_else(|_| panic!("no stream with {index} live requests"));
+            let mut peer = req.accept().await.unwrap();
+            let mut reply = [0; 12];
+            socket.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply[..4], &[5, 0, 5, 0]);
+            peer.write_u8(index).await.unwrap();
+            assert_eq!(socket.read_u8().await.unwrap(), index);
+            if index < 32 {
+                assert_eq!(peers.load(Ordering::Relaxed), 1);
+            }
+            if index == 200 {
+                socket.shutdown().await.unwrap();
+                assert_eq!(peer.read(&mut reply).await.unwrap(), 0);
+                peer.write_all(b"ok").await.unwrap();
+                peer.shutdown().await.unwrap();
+                let mut response = Vec::new();
+                socket.read_to_end(&mut response).await.unwrap();
+                assert_eq!(&response, b"ok");
+            } else {
+                held.push((socket, peer));
+            }
+        }
+        check_primary_udp(&engine, &fixture).await;
+        assert_eq!(peers.load(Ordering::Relaxed), 4);
+        for (index, (mut socket, mut peer)) in held.into_iter().enumerate() {
+            socket.write_u8(index as u8).await.unwrap();
+            assert_eq!(peer.read_u8().await.unwrap(), index as u8);
+        }
+        engine.shutdown().await;
+    })
+    .await
+    .unwrap();
 }

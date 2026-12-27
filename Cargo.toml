@@ -28,6 +28,10 @@ server = ["vless-inbound", "hysteria2-inbound"]
 hysteria2-inbound = ["hopium-hysteria2/server"]
 vless-inbound = ["dep:hopium-reality-server"]
 
+# Opt into lazy stream-credit expansion for client outbounds by default.
+# Config::with_hysteria2_tcp_pool can override it per outbound.
+hysteria2-client-pool = []
+
 [dependencies]
 # Require the HRR-capable backend even when built in a separate workspace.
 shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["hopium-reality-hrr", "hopium-vision-batch"] }

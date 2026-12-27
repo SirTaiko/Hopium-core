@@ -1923,6 +1923,17 @@ fn server_udp_defaults_and_overrides_survive_admission_reload_and_restart() -> i
 /// further application connection arrives to drive a fresh attempt.
 #[tokio::test]
 async fn pool_retries_a_refused_sibling_after_backoff_without_another_caller() {
+    retry_expansion_with_full_sessions(1).await;
+}
+
+/// The multi-session route uses separate activity and credit waits for
+/// each lane. One caller must also drive the retry at the final expansion.
+#[tokio::test]
+async fn pool_retries_after_backoff_with_three_full_sessions() {
+    retry_expansion_with_full_sessions(3).await;
+}
+
+async fn retry_expansion_with_full_sessions(full: usize) {
     use hopium_hysteria2::ServerLimits;
     use std::sync::{
         Arc,
@@ -1936,7 +1947,7 @@ async fn pool_retries_a_refused_sibling_after_backoff_without_another_caller() {
             Server::bind_with_limits("127.0.0.1:0".parse().unwrap(), c, move || {
                 let attempt = attempts.fetch_add(1, Ordering::Relaxed);
                 ServerLimits {
-                    peers: if attempt == 1 { 1 } else { 4 },
+                    peers: if attempt == full { full } else { 4 },
                     udp_burst: false,
                 }
             })
@@ -1958,7 +1969,8 @@ async fn pool_retries_a_refused_sibling_after_backoff_without_another_caller() {
         let config = config.with_hysteria2_tcp_pool("hy", true).unwrap();
         let engine = Engine::start(config).await.unwrap();
         let mut held = Vec::new();
-        for index in 0..65 {
+        let capacity = full * 64;
+        for index in 0..=capacity {
             let mut socket = TcpStream::connect(engine.listeners()[0].1).await.unwrap();
             let start = tokio::time::Instant::now();
             socket
@@ -1972,9 +1984,9 @@ async fn pool_retries_a_refused_sibling_after_backoff_without_another_caller() {
             let mut reply = [0; 12];
             socket.read_exact(&mut reply).await.unwrap();
             assert_eq!(&reply[..4], &[5, 0, 5, 0]);
-            if index == 64 {
+            if index == capacity {
                 assert!(start.elapsed() >= Duration::from_secs(5));
-                assert_eq!(count.load(Ordering::Relaxed), 3);
+                assert_eq!(count.load(Ordering::Relaxed), full + 2);
             }
             held.push((socket, peer));
         }

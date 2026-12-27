@@ -2061,3 +2061,72 @@ async fn client_pool_serves_new_requests_while_two_hundred_streams_are_live() {
     .await
     .unwrap();
 }
+
+/// A replacement outbound with the same tag must not borrow a spare
+/// authenticated by a different peer. Established streams keep their owner.
+#[tokio::test]
+async fn client_pool_replacement_preserves_old_streams_and_isolates_new_logins() {
+    timeout(Duration::from_secs(15), async {
+        let first = Fixture::new();
+        let second = Fixture::new();
+        let settings = |fixture: &Fixture| {
+            let client = outbound(
+                fixture.server.local_addr().unwrap(),
+                &fixture.cert,
+                &fixture.password,
+            );
+            Config::builder()
+                .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
+                .outbound("hy", Outbound::Hysteria2(client))
+                .build()
+                .unwrap()
+                .with_hysteria2_tcp_pool("hy", true)
+                .unwrap()
+        };
+        let engine = Engine::start(settings(&first)).await.unwrap();
+        let open = async |fixture: &Fixture| {
+            let mut socket = TcpStream::connect(engine.listeners()[0].1).await.unwrap();
+            socket
+                .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 144])
+                .await
+                .unwrap();
+            let peer = fixture.request().await.accept().await.unwrap();
+            let mut reply = [0; 12];
+            socket.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply[..4], &[5, 0, 5, 0]);
+            (socket, peer)
+        };
+        let mut old = Vec::new();
+        for _ in 0..66 {
+            old.push(open(&first).await);
+        }
+        let version = engine.status().revision;
+        engine.apply(settings(&second)).await.unwrap();
+        assert_eq!(engine.status().revision, version + 1);
+        let (mut current, mut peer) = open(&second).await;
+        for (i, (mut app, mut previous)) in old.into_iter().enumerate() {
+            app.write_u8(i as u8).await.unwrap();
+            assert_eq!(previous.read_u8().await.unwrap(), i as u8);
+            previous.write_u8(!(i as u8)).await.unwrap();
+            assert_eq!(app.read_u8().await.unwrap(), !(i as u8));
+        }
+        current.write_all(b"new").await.unwrap();
+        current.shutdown().await.unwrap();
+        let mut v = Vec::new();
+        peer.read_to_end(&mut v).await.unwrap();
+        assert_eq!(v, b"new");
+        peer.write_all(b"reply").await.unwrap();
+        peer.shutdown().await.unwrap();
+        v.clear();
+        current.read_to_end(&mut v).await.unwrap();
+        assert_eq!(v, b"reply");
+        assert!(
+            timeout(Duration::from_millis(100), first.server.accept())
+                .await
+                .is_err()
+        );
+        engine.shutdown().await;
+    })
+    .await
+    .unwrap()
+}

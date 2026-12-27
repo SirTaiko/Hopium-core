@@ -1115,12 +1115,23 @@ impl Flow {
                 }
                 // This path bypasses Meter. Count accepted QUIC writes and
                 // ordered QUIC reads, including the sniffed TCP prefix.
-                let allowed = self.snapshot.clients.len() > 1
-                    && local.plain_socket().is_some_and(|tcp| {
-                        tune_hy2_local_producer(tcp);
-                        is_local_batch_source(tcp)
+                // A network producer keeps TCP autotuning. It may already
+                // have a deep queue, so use a shorter read than on a local
+                // socket. QUIC delay and active writer count still gate it.
+                let plain = local
+                    .plain_socket()
+                    .filter(|_| self.snapshot.clients.len() > 1);
+                if let Some(tcp) = plain {
+                    tune_hy2_local_producer(tcp);
+                }
+                let near = plain.is_some_and(is_local_batch_source);
+                let network = !near
+                    && plain.is_some_and(|tcp| {
+                        socket2::SockRef::from(tcp)
+                            .recv_buffer_size()
+                            .is_ok_and(|n| n >= 128 * 1024)
                     });
-                let busy = quic.local_tcp_batches(allowed);
+                let busy = quic.tcp_producer_batches(near, network);
                 let (input, output) = local.split_for_relay();
                 let input = local::Producer::new(input, busy);
                 Some(

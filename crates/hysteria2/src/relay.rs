@@ -91,10 +91,23 @@ impl Stream {
         &mut self,
         local: bool,
     ) -> impl Fn() -> bool + Send + Sync + Unpin + use<> {
-        let hint = self.credit.as_mut().filter(|_| local).map(|writer| {
-            writer.local_limit = 512 * 1024;
-            writer.bulk_hint()
-        });
+        self.tcp_producer_batches(local, false)
+    }
+
+    #[doc(hidden)]
+    pub fn tcp_producer_batches(
+        &mut self,
+        local: bool,
+        network: bool,
+    ) -> impl Fn() -> bool + Send + Sync + Unpin + use<> {
+        let hint = self
+            .credit
+            .as_mut()
+            .filter(|_| local || network)
+            .map(|writer| {
+                writer.local_limit = if local { 512 * 1024 } else { 256 * 1024 };
+                writer.bulk_hint()
+            });
         move || hint.as_ref().is_some_and(|active| active())
     }
 

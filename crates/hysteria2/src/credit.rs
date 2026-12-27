@@ -1224,6 +1224,47 @@ mod elasticity {
         const MIB: usize = 1024 * 1024;
 
         #[tokio::test]
+        async fn cancelled_network_grant_keeps_the_next_writer_live_across_a_path_change() {
+            const LARGE: usize = 256 * 1024;
+            const SMALL: usize = 32 * 1024;
+            let pool = UploadGroup::default().0;
+            let free = &pool.0;
+            let group = pool.2.as_ref().unwrap();
+            let mut active: Vec<_> = (0..ENTER).map(|_| group.join(free)).collect();
+            assert!(active[0].wide());
+            let taken = free
+                .clone()
+                .try_acquire_many_owned((8 * MIB - SMALL) as u32)
+                .unwrap();
+            let make = |n| Bytes::from(vec![0xa1; n]);
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut first = pool.writer();
+            let mut next = pool.writer();
+            first.first = 0;
+            next.first = 0;
+            first.local_limit = LARGE;
+            assert!(first.retain(&mut cx, LARGE, make).is_pending());
+            assert!(next.retain(&mut cx, SMALL, make).is_pending());
+            assert_eq!(free.available_permits(), 0);
+            drop(first);
+            let Poll::Ready(Ok(block)) = next.retain(&mut cx, SMALL, make) else {
+                panic!("partial grant stranded after cancellation");
+            };
+            let tail = block.slice(SMALL - 1..);
+            drop(block);
+            active[0].update(false);
+            assert!(!active[1].wide());
+            assert_eq!(free.available_permits(), 24 * MIB);
+            active[0].update(true);
+            assert!(active[1].wide());
+            assert_eq!(free.available_permits(), 0);
+            drop(tail);
+            assert_eq!(free.available_permits(), SMALL);
+            drop((taken, next, active));
+            assert_eq!(free.available_permits(), 32 * MIB);
+        }
+
+        #[tokio::test]
         async fn network_sized_blocks_return_all_credit_when_the_group_drains() {
             let pool = UploadGroup::default().0;
             let tx = pool.0.clone();

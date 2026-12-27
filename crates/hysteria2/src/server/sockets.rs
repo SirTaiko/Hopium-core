@@ -583,6 +583,83 @@ mod tests {
     use tokio::time::timeout;
 
     #[test]
+    fn gso_retry_wraps_once_and_stops_at_success_or_permanent_error() {
+        use std::sync::Mutex;
+
+        #[derive(Debug)]
+        struct Mock {
+            index: usize,
+            attempts: Arc<Mutex<Vec<usize>>>,
+            result: Option<io::ErrorKind>,
+        }
+        impl AsyncUdpSocket for Mock {
+            fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+                unreachable!()
+            }
+            fn try_send(&self, t: &Transmit<'_>) -> io::Result<()> {
+                self.attempts.lock().unwrap().push(self.index);
+                assert_eq!(t.destination.port(), 4433);
+                assert_eq!(t.segment_size, Some(1200));
+                assert_eq!(t.contents, &[0x51; 2407]);
+                self.result.map_or(Ok(()), |err| Err(err.into()))
+            }
+            fn poll_recv(
+                &self,
+                _: &mut Context<'_>,
+                _: &mut [IoSliceMut<'_>],
+                _: &mut [RecvMeta],
+            ) -> Poll<io::Result<usize>> {
+                Poll::Pending
+            }
+            fn local_addr(&self) -> io::Result<SocketAddr> {
+                Ok(([127, 0, 0, 1], 4430).into())
+            }
+            fn max_transmit_segments(&self) -> usize {
+                16
+            }
+        }
+
+        // Port 4433 chooses index 2 first. The last UDP segment is short.
+        let tx = Transmit {
+            destination: ([127, 0, 0, 1], 4433).into(),
+            contents: &[0x51; 2407],
+            ecn: None,
+            segment_size: Some(1200),
+            src_ip: None,
+        };
+        let block = Some(io::ErrorKind::WouldBlock);
+        let fail = Some(io::ErrorKind::PermissionDenied);
+        for (answers, expected, error) in [
+            ([None, None, block], &[2, 0][..], None),
+            ([block, None, block], &[2, 0, 1][..], None),
+            ([fail, None, block], &[2, 0][..], fail),
+            ([block; 3], &[2, 0, 1][..], block),
+            ([block, block, None], &[2][..], None),
+        ] {
+            let attempts = Arc::new(Mutex::new(Vec::new()));
+            let group = Group {
+                addr: ([127, 0, 0, 1], 4430).into(),
+                cursor: AtomicUsize::new(0),
+                intake: None,
+                _pool: None,
+                sockets: answers
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, result)| {
+                        Arc::new(Mock {
+                            index,
+                            result,
+                            attempts: attempts.clone(),
+                        }) as SocketRef
+                    })
+                    .collect(),
+            };
+            assert_eq!(group.try_send(&tx).err().map(|e| e.kind()), error);
+            assert_eq!(*attempts.lock().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn explicit_requests_can_shrink_inherited_buffers_and_set_failures_are_nonfatal() {
         use std::cell::Cell;
         let size = Cell::new(32 * 1024 * 1024);

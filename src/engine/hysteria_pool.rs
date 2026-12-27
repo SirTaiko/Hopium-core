@@ -370,3 +370,104 @@ impl Pool {
         Arc::new(Flight { key, dial })
     }
 }
+
+#[cfg(all(test, feature = "hysteria2-inbound"))]
+mod tests {
+    use super::*;
+    use hopium_hysteria2::{Request, Server, ServerConfig};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Exercise the reservation layer below the engine's 256 inbound slots.
+    // Peer credit can be smaller than, or equal to, the listener capacity.
+    #[tokio::test]
+    async fn saturated_pool_cancels_waiters_and_reuses_one_returned_slot() {
+        timeout(Duration::from_secs(20), async {
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+            let pem = cert.cert.pem();
+            let password = getrandom::u64().unwrap().to_string();
+            let server = Server::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                ServerConfig::new(
+                    &pem,
+                    &cert.signing_key.serialize_pem(),
+                    vec![password.clone()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let addr = server.local_addr().unwrap();
+            let config = ClientConfig::new(
+                "127.0.0.1".into(),
+                addr.port(),
+                "localhost".into(),
+                password,
+                Some(pem),
+            )
+            .unwrap();
+            let primary = Entry {
+                route: (addr, NetworkPath::default()),
+                client: config.connect().await.unwrap(),
+                parallel: OnceLock::new(),
+            };
+            let pool = Pool::new(config);
+            let egress = Egress::default();
+            let open = || pool.reserve(&primary, egress);
+            let mut active = Vec::new();
+            for _ in 0..(MAX_SESSIONS * 64) {
+                let mut stream = open()
+                    .await
+                    .unwrap()
+                    .open("127.0.0.1:8080", true)
+                    .await
+                    .unwrap();
+                let Request::Tcp(q) = server.accept().await.unwrap() else {
+                    panic!()
+                };
+                let mut peer = q.accept().await.unwrap();
+                peer.write_u8(42).await.unwrap();
+                assert_eq!(stream.read_u8().await.unwrap(), 42);
+                active.push((stream, peer));
+            }
+            let state = primary.parallel.get().unwrap();
+            let leases = || {
+                let set = state.lock().unwrap();
+                assert_eq!(set.clients.len() + 1, MAX_SESSIONS);
+                assert!(set.opening.upgrade().is_none());
+                set.clients
+                    .iter()
+                    .map(Client::active_tcp_streams)
+                    .sum::<usize>()
+                    + primary.client.active_tcp_streams()
+            };
+            assert_eq!(leases(), active.len());
+            assert!(timeout(Duration::from_millis(50), open()).await.is_err());
+            assert_eq!(leases(), active.len());
+            let mut waiting = Box::pin(open());
+            assert!(futures_util::poll!(&mut waiting).is_pending());
+            let (mut stream, mut peer) = active.pop().unwrap();
+            stream.shutdown().await.unwrap();
+            assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+            // FIN on one half must not grant a new bidirectional stream.
+            assert!(
+                timeout(Duration::from_millis(30), &mut waiting)
+                    .await
+                    .is_err()
+            );
+            peer.shutdown().await.unwrap();
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+            drop((stream, peer));
+            let grant = timeout(Duration::from_secs(2), waiting)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(leases(), active.len() + 1);
+            drop(grant);
+            drop(active);
+            assert_eq!(leases(), 0);
+            pool.clear();
+            assert!(open().await.is_err());
+        })
+        .await
+        .unwrap()
+    }
+}

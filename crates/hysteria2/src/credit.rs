@@ -1223,6 +1223,37 @@ mod elasticity {
         use super::*;
         const MIB: usize = 1024 * 1024;
 
+        #[test]
+        fn near_boundary_and_hysteresis_survive_one_distant_writer() {
+            use std::time::Duration;
+            let min = Duration::from_millis(6);
+            let current = Duration::from_millis(24);
+            let epsilon = Duration::from_nanos(1);
+            assert!(Active::near((min, current)));
+            assert!(!Active::near((Duration::ZERO, current)));
+            assert!(!Active::near((min + epsilon, current)));
+            assert!(!Active::near((min, current + epsilon)));
+            let pool = UploadGroup::default().0;
+            let free = &pool.0;
+            let group = pool.2.as_ref().unwrap();
+            let mut guards: Vec<_> = (0..31).map(|_| group.join(free)).collect();
+            assert!(!guards[0].wide());
+            guards.push(group.join(free));
+            assert!(guards[0].wide());
+            let mut peer = group.join(free);
+            assert!(peer.wide());
+            peer.update(false);
+            assert_eq!(free.available_permits(), 32 * MIB);
+            assert!(!guards[0].wide());
+            drop(peer);
+            assert_eq!(free.available_permits(), 8 * MIB);
+            guards.truncate(25);
+            assert!(guards[0].wide());
+            guards.truncate(24);
+            assert!(!guards[0].wide());
+            assert_eq!(free.available_permits(), 32 * MIB);
+        }
+
         #[tokio::test]
         async fn cancelled_network_grant_keeps_the_next_writer_live_across_a_path_change() {
             const LARGE: usize = 256 * 1024;

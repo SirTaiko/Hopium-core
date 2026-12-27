@@ -1480,6 +1480,7 @@ async fn spurious_writable_yields_with_the_same_transmit() {
     enum End {
         #[default]
         Success,
+        ShortGso,
         SendError,
         PollError,
         Cancel,
@@ -1488,7 +1489,7 @@ async fn spurious_writable_yields_with_the_same_transmit() {
     struct Backpressure {
         end: End,
         attempts: AtomicUsize,
-        contents: Mutex<Option<Vec<u8>>>,
+        submissions: Mutex<Vec<(Option<usize>, Vec<u8>)>>,
         polls: AtomicUsize,
         waiter: Mutex<Option<Waker>>,
     }
@@ -1514,12 +1515,11 @@ async fn spurious_writable_yields_with_the_same_transmit() {
         }
 
         fn try_send(&self, t: &Transmit<'_>) -> io::Result<()> {
-            let mut first = self.contents.lock().unwrap();
-            if let Some(data) = first.as_ref() {
-                assert!(data.as_slice() == t.contents, "changed buffered datagram");
-            } else {
-                *first = Some(t.contents.to_vec());
-            }
+            // Inspect the submitted bytes outside the driver lock.
+            self.submissions
+                .lock()
+                .unwrap()
+                .push((t.segment_size, t.contents.to_vec()));
             if self.attempts.fetch_add(1, Ordering::Relaxed) < 3 {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
@@ -1538,6 +1538,14 @@ async fn spurious_writable_yields_with_the_same_transmit() {
             Poll::Pending
         }
 
+        fn max_transmit_segments(&self) -> usize {
+            if matches!(self.end, End::ShortGso) {
+                3
+            } else {
+                1
+            }
+        }
+
         fn local_addr(&self) -> io::Result<SocketAddr> {
             Ok(([127, 0, 0, 1], 4433).into())
         }
@@ -1545,7 +1553,13 @@ async fn spurious_writable_yields_with_the_same_transmit() {
 
     // No await on this current-thread runtime: drive one deterministic
     // step at a time before the spawned driver gets its first turn.
-    for end in [End::Success, End::SendError, End::PollError, End::Cancel] {
+    for end in [
+        End::Success,
+        End::ShortGso,
+        End::SendError,
+        End::PollError,
+        End::Cancel,
+    ] {
         let ep = crate::tests::endpoint();
         let pending = ep
             .connect(([127, 0, 0, 1], 4434).into(), "localhost")
@@ -1554,6 +1568,21 @@ async fn spurious_writable_yields_with_the_same_transmit() {
             end,
             ..Backpressure::default()
         });
+        const PARTIAL: usize = 2 * 1200 + 1;
+        if matches!(end, End::ShortGso) {
+            // Keep the first Initial ready behind a saved batch. The last
+            // segment consists of one byte and must survive every retry.
+            let mut state = pending.conn.as_ref().unwrap().state.lock("test GSO");
+            state.send_buffer = vec![37; PARTIAL];
+            state.send_buffer[PARTIAL - 1] = 91;
+            state.buffered_transmit = Some(proto::Transmit {
+                destination: ([127, 0, 0, 1], 4434).into(),
+                ecn: None,
+                size: PARTIAL,
+                segment_size: Some(1200),
+                src_ip: None,
+            });
+        }
         let mut io = DriverIo::new(sock.clone());
         let notified = Arc::new(Notified::default());
         let waker = Waker::from(notified.clone());
@@ -1586,6 +1615,10 @@ async fn spurious_writable_yields_with_the_same_transmit() {
             .take()
             .expect("missing readiness subscription");
         assert_eq!(notified.0.load(Ordering::Relaxed), 0);
+        {
+            let tx = sock.submissions.lock().unwrap();
+            assert!(tx.windows(2).all(|pair| pair[0] == pair[1]));
+        }
         if matches!(end, End::Cancel) {
             drop(pending);
             drop(io);
@@ -1603,6 +1636,12 @@ async fn spurious_writable_yields_with_the_same_transmit() {
                 result.unwrap();
                 4
             }
+            End::ShortGso => {
+                result.unwrap();
+                // Three datagrams fit into the budget with room to spare.
+                // Progress to the Initial without waiting for another wake.
+                5
+            }
             End::SendError => {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
                 4
@@ -1615,6 +1654,20 @@ async fn spurious_writable_yields_with_the_same_transmit() {
         };
         assert!(!buffered);
         assert_eq!(sock.attempts.load(Ordering::Relaxed), attempts);
-        assert_eq!(sock.polls.load(Ordering::Relaxed), 5);
+        let partial = matches!(end, End::ShortGso);
+        assert_eq!(sock.polls.load(Ordering::Relaxed), 5 + usize::from(partial));
+        let tx = sock.submissions.lock().unwrap();
+        assert_eq!(tx.len(), attempts);
+        assert!(tx[..attempts.min(4)]
+            .windows(2)
+            .all(|pair| pair[0] == pair[1]));
+        if partial {
+            let mut expected = vec![37; PARTIAL];
+            expected[PARTIAL - 1] = 91;
+            assert_eq!(tx[0].0, Some(1200));
+            assert_eq!(tx[0].1.len(), PARTIAL, "missing final GSO suffix");
+            assert_eq!(tx[0].1, expected);
+            assert_ne!(tx[4], tx[0]);
+        }
     }
 }

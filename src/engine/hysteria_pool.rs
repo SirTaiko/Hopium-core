@@ -220,41 +220,45 @@ impl Pool {
         fast_open: bool,
         until: Instant,
     ) -> io::Result<Stream> {
-        let entry =
-            hopium_hysteria2::diagnostics::stage("client.pool", self.primary(ctx, out, until))
-                .await?;
-        let select = async {
-            // A locally available ID says nothing about a peer that
-            // disappeared while the route was quiet. Verify the primary
-            // before selecting any stream, without replaying a request.
-            hopium_hysteria2::diagnostics::stage(
-                "client.activity",
-                entry.client.check_after_idle(),
-            )
-            .await?;
-            if out.allow_hy_tcp_pool(ctx.snapshot.cfg.optimisation)
-                && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_))
-            {
+        let mut can_reconnect = true;
+        let reservation = loop {
+            let entry =
+                hopium_hysteria2::diagnostics::stage("client.pool", self.primary(ctx, out, until))
+                    .await?;
+            let select = async {
+                // A locally available ID says nothing about a peer that
+                // disappeared while the route was quiet. Verify the primary
+                // before selecting any stream, without replaying a request.
                 hopium_hysteria2::diagnostics::stage(
-                    "client.credit",
-                    self.reserve(&entry, ctx.snapshot.egress),
+                    "client.activity",
+                    entry.client.check_after_idle(),
                 )
-                .await
-            } else {
-                Client::reserve_tcp_on_any(std::slice::from_ref(&entry.client)).await
+                .await?;
+                if out.allow_hy_tcp_pool(ctx.snapshot.cfg.optimisation)
+                    && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_))
+                {
+                    hopium_hysteria2::diagnostics::stage(
+                        "client.credit",
+                        self.reserve(&entry, ctx.snapshot.egress),
+                    )
+                    .await
+                } else {
+                    Client::reserve_tcp_on_any(std::slice::from_ref(&entry.client)).await
+                }
+            };
+            let result = tokio::select! {
+                biased;
+                _ = self.stop.cancelled()=>return Err(invalid("Hysteria2 pool stopped")),
+                result=select=>result,
+            };
+            match result {
+                Err(_) if can_reconnect && entry.client.is_closed() => {
+                    // All waiters retry through the same admission policy. A
+                    // fresh primary alone may not fit the outstanding burst.
+                    can_reconnect = false;
+                }
+                r => break r?,
             }
-        };
-        let result = tokio::select! {
-            biased;
-            _ = self.stop.cancelled()=>return Err(invalid("Hysteria2 pool stopped")),
-            result=select=>result,
-        };
-        let reservation = match result {
-            Err(_) if entry.client.is_closed() => {
-                let next = self.primary(ctx, out, until).await?;
-                Client::reserve_tcp_on_any(std::slice::from_ref(&next.client)).await?
-            }
-            r => r?,
         };
         // Once a lane is selected, never repeat its destination request.
         reservation.open(destination, fast_open).await

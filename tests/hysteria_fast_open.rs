@@ -2218,3 +2218,126 @@ async fn pool_recovers_before_selection_but_does_not_replay_an_unconfirmed_reque
         }).await.unwrap()
     }
 }
+
+/// Route distinct source ports independently so we can blackhole just one
+/// established QUIC session. No new caller arrives after the final batch.
+async fn check_reconnect_batch(lose_primary: bool) {
+    use std::{
+        collections::HashMap,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+    let fixture = Fixture::new();
+    let peer = fixture.server.local_addr().unwrap();
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr = socket.local_addr().unwrap();
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let lost = blocked.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let dialed = count.clone();
+    let relay = tokio::spawn(async move {
+        let mut routes = HashMap::new();
+        let mut writers = tokio::task::JoinSet::new();
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let (n, sender) = socket.recv_from(&mut buf).await.unwrap();
+            let index = routes.len() + 1;
+            let (id, upstream) = match routes.entry(sender) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let stream = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+                    stream.connect(peer).await.unwrap();
+                    dialed.store(index, Ordering::Release);
+                    let read = stream.clone();
+                    let output = socket.clone();
+                    let off = lost.clone();
+                    writers.spawn(async move {
+                        let mut data = vec![0u8; 65536];
+                        loop {
+                            let n = read.recv(&mut data).await.unwrap();
+                            if off.load(Ordering::Acquire) != index {
+                                output.send_to(&data[..n], sender).await.unwrap();
+                            }
+                        }
+                    });
+                    e.insert((index, stream))
+                }
+            };
+            if lost.load(Ordering::Acquire) != *id {
+                upstream.send(&buf[..n]).await.unwrap();
+            }
+        }
+    });
+    let config = Config::builder()
+        .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
+        .outbound(
+            "hy",
+            Outbound::Hysteria2(outbound(addr, &fixture.cert, &fixture.password)),
+        )
+        .build()
+        .unwrap()
+        .with_hysteria2_tcp_pool("hy", true)
+        .unwrap();
+    let engine = Engine::start(config).await.unwrap();
+    let proxy = engine.listeners()[0].1;
+    let mut held = Vec::new();
+    for round in 0..2 {
+        let size = if lose_primary == (round == 0) { 1 } else { 65 };
+        if round == 1 {
+            let id = if lose_primary { 1 } else { 2 };
+            assert_eq!(count.load(Ordering::Acquire), id);
+            blocked.store(id, Ordering::Release);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut local = Vec::new();
+        for _ in 0..size {
+            let mut socket = TcpStream::connect(proxy).await.unwrap();
+            socket
+                .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 144])
+                .await
+                .unwrap();
+            let mut method = [0; 2];
+            socket.read_exact(&mut method).await.unwrap();
+            assert_eq!(method, [5, 0]);
+            local.push(socket);
+        }
+        let mut remote = Vec::new();
+        for index in 0..size {
+            let limit = if round == 1 && index == 0 {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_secs(1)
+            };
+            let req = timeout(limit, fixture.request())
+                .await
+                .unwrap_or_else(|_| panic!("missing stream in round {round} at {index}/{size}"));
+            let mut stream = req.accept().await.unwrap();
+            stream.write_u8(91).await.unwrap();
+            remote.push(stream);
+        }
+        for socket in &mut local {
+            let mut reply = [0; 10];
+            socket.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply[..2], &[5, 0]);
+            assert_eq!(socket.read_u8().await.unwrap(), 91);
+        }
+        held.push((local, remote));
+    }
+    assert_eq!(count.load(Ordering::Acquire), 3);
+    assert!(
+        timeout(Duration::from_millis(50), fixture.request())
+            .await
+            .is_err()
+    );
+    relay.abort();
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn pool_reopens_expansion_for_all_waiters_after_primary_loss() {
+    timeout(Duration::from_secs(15), check_reconnect_batch(true))
+        .await
+        .unwrap();
+}

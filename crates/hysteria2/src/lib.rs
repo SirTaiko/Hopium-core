@@ -171,10 +171,25 @@ impl Stream {
 
     /// Enqueue an owned prefix for retransmission. On Pending or error the
     /// chunk is unchanged. On success it contains only the unsent suffix.
+    /// When a shared byte budget is active, copy the accepted prefix of
+    /// unknown backing storage so a short view cannot pin an entire file.
     pub fn poll_write_chunk(
         &mut self,
         cx: &mut Context<'_>,
         chunk: &mut bytes::Bytes,
+    ) -> Poll<io::Result<usize>> {
+        self.poll_write_bounded_chunk(cx, chunk, usize::MAX)
+    }
+
+    /// Like `poll_write_chunk`, but the producer knows an upper bound on
+    /// the size of the original allocation behind this view. The bound
+    /// must include any consumed prefix. Pass `usize::MAX` if unknown.
+    #[doc(hidden)]
+    pub fn poll_write_bounded_chunk(
+        &mut self,
+        cx: &mut Context<'_>,
+        chunk: &mut bytes::Bytes,
+        allocation: usize,
     ) -> Poll<io::Result<usize>> {
         if matches!(self.recv, Receive::Failed) {
             return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
@@ -182,7 +197,7 @@ impl Stream {
         if chunk.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let poll = credit::poll_chunk(cx, &mut self.send, &mut self.credit, chunk);
+        let poll = credit::poll_chunk(cx, &mut self.send, &mut self.credit, chunk, allocation);
         self.track_write(cx, poll.is_pending());
         let written = std::task::ready!(poll)?;
         #[cfg(windows)]

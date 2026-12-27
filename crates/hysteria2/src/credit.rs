@@ -316,12 +316,14 @@ pub(crate) fn poll_chunk(
     send: &mut SendStream,
     credit: &mut Option<Writer>,
     chunk: &mut Bytes,
+    allocation: usize,
 ) -> Poll<io::Result<usize>> {
     let n = if let Some(writer) = credit {
         let bytes = ready!(writer.retain_for_send(cx, send, chunk.len(), |n| {
-            // External callers may supply a whole file. Do not retain it
-            // just to retransmit a small prefix.
-            if chunk.len() > n * 2 {
+            // A visible suffix can keep a much larger allocation alive
+            // after earlier ranges have been acknowledged. Compare the
+            // grant with the original storage, even after partial writes.
+            if allocation.max(chunk.len()) > n * 2 {
                 Bytes::copy_from_slice(&chunk[..n])
             } else {
                 chunk.slice(..n)
@@ -875,6 +877,81 @@ mod tests {
             Ok::<(), io::Error>(())
         })
         .await?
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    #[tokio::test]
+    async fn a_tiny_public_slice_does_not_pin_an_unrelated_large_owner() -> io::Result<()> {
+        use crate::Request;
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (pool, config, server) = loopback(512, crate::STREAM_RECEIVE_WINDOW)?;
+            let client = config.connect().await?;
+            let mut writer = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let Request::Tcp(req) = server.accept().await? else {
+                panic!("expected TCP");
+            };
+            let mut peer = req.accept().await?;
+            let owner: Arc<[u8]> = vec![73; 2 * 1024 * 1024].into();
+            let witness = Arc::downgrade(&owner);
+            let block = Bytes::from_owner(owner);
+            let mut tail = block.slice(block.len() - 41..);
+            drop(block);
+            {
+                // No connection driver can run until the next await.
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(matches!(
+                    writer.poll_write_chunk(&mut cx, &mut tail),
+                    Poll::Ready(Ok(41))
+                ));
+                assert!(tail.is_empty());
+                drop(tail);
+                assert_eq!(pool.0.available_permits(), 512 - 41);
+                assert!(
+                    witness.upgrade().is_none(),
+                    "retained the whole allocation for a tiny visible suffix"
+                );
+            }
+            let mut body = [0; 41];
+            peer.read_exact(&mut body).await?;
+            assert_eq!(body, [73; 41]);
+            let all = pool.0.clone().acquire_many_owned(512).await.unwrap();
+            drop(all);
+            Ok::<(), io::Error>(())
+        })
+        .await?
+    }
+
+    #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
+    #[tokio::test]
+    async fn relay_retains_a_full_block_but_compacts_a_small_remainder() -> io::Result<()> {
+        use crate::Request;
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (pool, config, server) = loopback(1024, crate::STREAM_RECEIVE_WINDOW)?;
+            let client = config.connect().await?;
+            let mut writer = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let Request::Tcp(req) = server.accept().await? else { panic!("expected TCP"); };
+            let mut peer = req.accept().await?;
+            for n in [256,128,127,7] {
+                let owner:Arc<[u8]>=vec![91;256].into();
+                let witness=Arc::downgrade(&owner);
+                let mut data=Bytes::from_owner(owner).slice(256-n..);
+                {
+                    let mut cx=Context::from_waker(Waker::noop());
+                    assert!(matches!(writer.poll_write_bounded_chunk(&mut cx,&mut data,256),Poll::Ready(Ok(m)) if m==n));
+                    drop(data);
+                    assert_eq!(pool.0.available_permits(),1024-n);
+                    assert_eq!(witness.upgrade().is_some(),n>=128);
+                }
+                let mut body=vec![0;n];peer.read_exact(&mut body).await?;
+                assert_eq!(body,vec![91;n]);
+                let all=pool.0.clone().acquire_many_owned(1024).await.unwrap();
+                assert!(witness.upgrade().is_none());
+                drop(all);
+            }
+            Ok::<(),io::Error>(())
+        }).await?
     }
 
     #[cfg(all(feature = "server", any(target_os = "linux", windows)))]

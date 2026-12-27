@@ -50,7 +50,10 @@ impl Meter {
         } = (&mut **stream as &mut dyn Any).downcast_mut::<Self>()?;
         let quic = (&mut **stream as &mut dyn Any).downcast_mut::<hopium_hysteria2::Stream>()?;
         Some(move |cx: &mut Context<'_>, chunk: &mut bytes::Bytes| {
-            let n = std::task::ready!(quic.poll_write_chunk(cx, chunk))?;
+            // The pinned netstack seals uploads into blocks of at most
+            // 16 KiB. A partially consumed block still owns that storage.
+            const UPLOAD_BLOCK: usize = 16 * 1024;
+            let n = std::task::ready!(quic.poll_write_bounded_chunk(cx, chunk, UPLOAD_BLOCK))?;
             totals.sent(n);
             session.sent(n);
             Poll::Ready(Ok(n))

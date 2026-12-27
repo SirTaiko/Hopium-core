@@ -164,12 +164,14 @@ impl Stream {
                 }
                 // A tiny frame must not pin a large allocation on the
                 // retransmission queue. Transfer a well-filled buffer to QUIC.
-                let mut pending = if n < buf.capacity() / 2 {
+                let (mut pending, allocation) = if n < buf.capacity() / 2 {
                     let bytes = Bytes::copy_from_slice(&buf);
                     buf.clear();
-                    bytes
+                    (bytes, n)
                 } else {
-                    std::mem::take(&mut buf).freeze()
+                    let block = std::mem::take(&mut buf);
+                    let size = block.capacity();
+                    (block.freeze(), size)
                 };
                 while !pending.is_empty() {
                     #[cfg(feature = "server")]
@@ -186,6 +188,7 @@ impl Stream {
                             &mut self.send,
                             &mut self.credit,
                             &mut pending,
+                            allocation,
                         );
                         Self::writer_waiting(
                             self._client.as_deref(),

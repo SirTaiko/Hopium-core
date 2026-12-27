@@ -255,6 +255,17 @@ fn fd_ceiling() -> Option<libc::rlim_t> {
     }
 }
 
+// A separate readiness registration is optional. Like a splice
+// pipe it must leave room for accepted sockets and control traffic.
+fn vision_reader(socket: &TcpStream, soft: Option<libc::rlim_t>) -> Option<TcpStream> {
+    let soft = soft?;
+    let copy = SockRef::from(socket).try_clone().ok()?;
+    if !vision_fd_room(copy.as_raw_fd(), soft) {
+        return None;
+    }
+    TcpStream::from_std(copy.into()).ok()
+}
+
 // Do not reserve a slot for a stream which may stay in TLS forever.
 fn vision_splice() -> Option<(SemaphorePermit<'static>, Pipe)> {
     if under_pressure(true) {
@@ -357,11 +368,9 @@ impl<T: AsyncRead + Unpin + ?Sized> AsyncRead for VisionReadGate<'_, T> {
                 RawRead::Socket(socket) => {
                     // The write half still uses Vision. Give the read half its own
                     // readiness registration after Vision drains its buffered bytes.
-                    let socket = SockRef::from(socket)
-                        .try_clone()
-                        .and_then(|socket| TcpStream::from_std(socket.into()));
+                    let socket = vision_reader(socket, fd_ceiling());
                     self.probe = None;
-                    if let Ok(socket) = socket {
+                    if let Some(socket) = socket {
                         let _ = self.socket.set(VisionPath::Raw(socket));
                         // The download loop checks the socket before treating
                         // an empty read as EOF.
@@ -883,6 +892,28 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.raw_os_error(), Some(libc::ENOTCONN));
+    }
+
+    #[tokio::test]
+    async fn direct_reader_uses_the_same_fd_reserve_as_pipes() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut app, (mut carrier, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        assert!(vision_reader(&carrier, None).is_none());
+        assert!(vision_reader(&carrier, Some(192)).is_none());
+        app.write_all(b"short").await?;
+        app.shutdown().await?;
+        let mut bytes = Vec::new();
+        carrier.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, b"short");
+        carrier.write_all(b"reply").await?;
+        carrier.shutdown().await?;
+        bytes.clear();
+        app.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, b"reply");
+        Ok(())
     }
 
     #[test]

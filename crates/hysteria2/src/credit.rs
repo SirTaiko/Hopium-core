@@ -109,8 +109,6 @@ impl Pool {
             queued: None,
             first: 64 * 1024,
             local_limit: 128 * 1024,
-            #[cfg(target_os = "linux")]
-            allow_batches: false,
             reserve: self.1.clone(),
             waiting: None,
             #[cfg(target_os = "linux")]
@@ -126,8 +124,6 @@ pub(crate) struct Writer {
     queued: Option<u32>,
     first: usize,
     pub(crate) local_limit: usize,
-    #[cfg(target_os = "linux")]
-    pub(crate) allow_batches: bool,
     reserve: Option<Arc<Reserve>>,
     waiting: Option<CreditWait>,
     #[cfg(target_os = "linux")]

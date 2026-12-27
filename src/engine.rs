@@ -48,6 +48,19 @@ pub(crate) struct Snapshot {
     pub resolver: Option<crate::dns::Resolver>,
 }
 impl Snapshot {
+    // Four independent send windows could otherwise retain 64 MiB on a
+    // single client outbound. Use the existing 32 MiB group for the primary
+    // and its siblings. A strict single-session client keeps its usual path.
+    #[cfg(any(target_os = "linux", windows))]
+    fn share_upload_budget(cfg: &Config) -> bool {
+        cfg.hy_clients.len() > 1
+            || (cfg.optimisation == Optimisation::Client
+                && cfg
+                    .outbounds
+                    .iter()
+                    .any(|out| out.allow_hy_tcp_pool(cfg.optimisation)))
+    }
+
     async fn prepare_sets(
         self: &Arc<Self>,
         choices: Arc<HashMap<String, String>>,
@@ -71,7 +84,7 @@ impl Snapshot {
         // A cloned Config may start independent engines. Share no TLS
         // session state between them, even when both start concurrently.
         #[cfg(any(target_os = "linux", windows))]
-        let upload_group = (cfg.hy_clients.len() > 1).then(hy::UploadGroup::default);
+        let upload_group = Self::share_upload_budget(&cfg).then(hy::UploadGroup::default);
         let clients = std::mem::take(&mut cfg.hy_clients)
             .into_iter()
             .map(|(tag, prepared)| {

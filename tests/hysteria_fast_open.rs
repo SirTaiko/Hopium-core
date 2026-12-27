@@ -1943,7 +1943,7 @@ async fn pool_retries_a_refused_sibling_after_backoff_without_another_caller() {
             .unwrap()
         });
         let config = Config::builder()
-            .optimisation(Optimisation::Server)
+            .optimisation(Optimisation::Client)
             .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
             .outbound(
                 "hy",
@@ -1955,6 +1955,7 @@ async fn pool_retries_a_refused_sibling_after_backoff_without_another_caller() {
             )
             .build()
             .unwrap();
+        let config = config.with_hysteria2_tcp_pool("hy", true).unwrap();
         let engine = Engine::start(config).await.unwrap();
         let mut held = Vec::new();
         for index in 0..65 {

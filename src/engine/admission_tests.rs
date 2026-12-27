@@ -176,3 +176,40 @@ fn quic_peer_limit_validation_and_effective_limits() {
         "$/inbounds/0/quic_peer_limit"
     );
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn outbound_pool_shares_the_upload_budget_without_changing_client_limits() {
+    use crate::options::{Hysteria2Client, Outbound};
+    let client = |mbps| {
+        let mut c =
+            Hysteria2Client::new(std::net::SocketAddr::from(([127, 0, 0, 1], 443)), "fixture");
+        c.tls.server_name = "localhost".into();
+        c.transport.up_mbps = mbps;
+        Outbound::Hysteria2(c)
+    };
+    let single = |mbps| {
+        Config::builder()
+            .outbound("a", client(mbps))
+            .build()
+            .unwrap()
+    };
+    let strict = single(0).with_hysteria2_tcp_pool("a", false).unwrap();
+    let opted = strict.clone().with_hysteria2_tcp_pool("a", true).unwrap();
+    assert!(!Snapshot::share_upload_budget(&strict));
+    assert!(Snapshot::share_upload_budget(&opted));
+    assert_eq!(opted.optimisation, Optimisation::Client);
+    assert_eq!(opted.optimisation.connection_slots(), 256);
+    let limited = single(50).with_hysteria2_tcp_pool("a", true).unwrap();
+    assert!(!Snapshot::share_upload_budget(&limited));
+    let many = Config::builder()
+        .outbound("a", client(0))
+        .outbound("b", client(0))
+        .build()
+        .unwrap()
+        .with_hysteria2_tcp_pool("a", false)
+        .unwrap()
+        .with_hysteria2_tcp_pool("b", false)
+        .unwrap();
+    assert!(Snapshot::share_upload_budget(&many));
+}

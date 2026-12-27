@@ -1074,6 +1074,14 @@ impl State {
             .socket
             .max_transmit_segments()
             .min(transmit_segments(self.inner.current_mtu()));
+        // Limit new client batches only. A buffered transmit keeps its
+        // original size and segmentation across every readiness retry.
+        #[cfg(target_os = "linux")]
+        let max_datagrams = if self.inner.side().is_client() {
+            max_datagrams.min(MAX_TRANSMIT_DATAGRAMS)
+        } else {
+            max_datagrams
+        };
 
         loop {
             // Retry the last transmit, or get a new one.

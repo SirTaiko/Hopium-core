@@ -727,7 +727,28 @@ async fn relay_server_vision(
             tune_local_origin(far);
         }
     });
-    Some(tokio::try_join!(up, down).map(|_| ()))
+    Some(join_server_vision(up, down).await)
+}
+
+#[cfg(feature = "vless-inbound")]
+async fn join_server_vision(
+    upload: impl std::future::Future<Output = io::Result<()>>,
+    download: impl std::future::Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    use futures_util::{FutureExt, future::FusedFuture};
+    let mut reply = std::pin::pin!(download.fuse());
+    let result = tokio::try_join!(upload, reply.as_mut());
+    // The destination may have sent a reply just before a reset. In
+    // that case shutdown(Write) can fail before try_join ever polls the
+    // reverse direction. Offer queued bytes one nonblocking pass without
+    // waiting for more input, retrying any write or hiding the failure.
+    if let Err(e) = &result
+        && e.raw_os_error() == Some(libc::ENOTCONN)
+        && !reply.is_terminated()
+    {
+        let _ = reply.as_mut().now_or_never();
+    }
+    result.map(|_| ())
 }
 
 #[cfg(test)]
@@ -834,6 +855,34 @@ mod tests {
         .await??;
         assert_eq!(received, payload);
         Ok(())
+    }
+
+    #[cfg(feature = "vless-inbound")]
+    #[tokio::test]
+    async fn terminal_reply_does_not_wait_or_repeat_completed_work() {
+        use futures_util::FutureExt;
+        use std::{
+            cell::Cell,
+            future::{pending, poll_fn, ready},
+        };
+        let failure = |code| ready(Err(io::Error::from_raw_os_error(code)));
+        for (error, expected) in [(libc::ENOTCONN, 1), (libc::ECONNRESET, 0), (libc::EPIPE, 0)] {
+            let calls = Cell::new(0);
+            let blocked = poll_fn(|_| {
+                calls.set(calls.get() + 1);
+                Poll::Pending
+            });
+            let e = join_server_vision(failure(error), blocked)
+                .now_or_never()
+                .expect("waited after a terminal error")
+                .unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(error));
+            assert_eq!(calls.get(), expected);
+        }
+        let e = join_server_vision(pending(), failure(libc::ENOTCONN))
+            .await
+            .unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOTCONN));
     }
 
     #[test]

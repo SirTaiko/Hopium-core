@@ -146,3 +146,82 @@ async fn cancellation_before_during_and_after_mode_selection() -> io::Result<()>
     engine.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn ready_reply_preceding_a_reset_gets_a_turn_on_eof() -> io::Result<()> {
+    use std::any::Any;
+
+    timeout(Duration::from_secs(8), async {
+        let engine = Engine::start(
+            Config::builder()
+                .optimisation(crate::Optimisation::Server)
+                .outbound("d", crate::Outbound::direct())
+                .build()
+                .unwrap(),
+        )
+        .await?;
+        for mode in [1, 2] {
+            for reset in [false, true] {
+                let (mut client, inner) = pair().await?;
+                let listener = TcpListener::bind("127.0.0.1:0").await?;
+                let target = Target::from_socket(listener.local_addr()?)?;
+                let flow = engine.shared.flow("v", &target, "tcp", Some("d")).await?;
+                let (mut outgoing, (mut origin, _)) =
+                    tokio::try_join!(flow.open_tcp(), listener.accept())?;
+                // Consume the entire header before invoking the relay, just
+                // as a sniffed stream can do. Leave only EOF in this half.
+                client.write_all(&[mode, 0, 1, 0, 0, 7]).await?;
+                client.shutdown().await?;
+                inner.readable().await?;
+                inner.writable().await?;
+                let mut vision = Vision::server(Box::new(inner), [0x42; 16], Command::Tcp);
+                assert_eq!(vision.read_u8().await?, 7);
+                let mut replay = Replay::new(vision, BytesMut::new());
+                origin.write_all(b"reply").await?;
+                let meter = (&*outgoing as &dyn Any)
+                    .downcast_ref::<crate::meter::Meter>()
+                    .unwrap();
+                let far = (&*meter.stream as &dyn Any)
+                    .downcast_ref::<TcpStream>()
+                    .unwrap();
+                let mut probe = [0; 5];
+                assert_eq!(far.peek(&mut probe).await?, 5);
+                assert_eq!(&probe, b"reply");
+                if reset {
+                    socket2::SockRef::from(&origin).set_linger(Some(Duration::ZERO))?;
+                    drop(origin);
+                    while far.peer_addr().is_ok() {
+                        tokio::task::yield_now().await;
+                    }
+                    assert_eq!(far.peek(&mut probe).await?, 5);
+                } else {
+                    origin.shutdown().await?;
+                }
+                let result = splice::try_relay(&flow, &mut replay, &mut *outgoing)
+                    .await
+                    .expect("Vision relay");
+                if reset {
+                    let error = result.expect_err("an origin reset must be reported");
+                    assert!(matches!(
+                        error.kind(),
+                        io::ErrorKind::NotConnected | io::ErrorKind::ConnectionReset
+                    ));
+                } else {
+                    result?;
+                }
+                drop(replay);
+                let mut received = Vec::new();
+                client.read_to_end(&mut received).await?;
+                assert!(
+                    received.len() >= 26,
+                    "queued reply was skipped, mode={mode}, reset={reset}"
+                );
+                assert_eq!(&received[21..26], b"reply");
+                assert_eq!(flow.bytes.bytes().1, 5);
+            }
+        }
+        engine.shutdown().await;
+        Ok(())
+    })
+    .await?
+}

@@ -2221,7 +2221,13 @@ async fn pool_recovers_before_selection_but_does_not_replay_an_unconfirmed_reque
 
 /// Route distinct source ports independently so we can blackhole just one
 /// established QUIC session. No new caller arrives after the final batch.
-async fn check_reconnect_batch(lose_primary: bool) {
+enum LostPath {
+    Only,
+    Spare,
+    PrimaryWithSpare(usize),
+}
+
+async fn check_reconnect_batch(loss: LostPath) {
     use std::{
         collections::HashMap,
         sync::{
@@ -2283,12 +2289,15 @@ async fn check_reconnect_batch(lose_primary: bool) {
     let engine = Engine::start(config).await.unwrap();
     let proxy = engine.listeners()[0].1;
     let mut held = Vec::new();
-    for round in 0..2 {
-        let size = if lose_primary == (round == 0) { 1 } else { 65 };
+    let (before, lost, after, expected): (usize, usize, usize, usize) = match loss {
+        LostPath::Only => (1, 1, 65, 3),
+        LostPath::Spare => (65, 2, 1, 3),
+        LostPath::PrimaryWithSpare(waiters) => (65, 1, waiters, 2),
+    };
+    for (round, size) in [before, after].into_iter().enumerate() {
         if round == 1 {
-            let id = if lose_primary { 1 } else { 2 };
-            assert_eq!(count.load(Ordering::Acquire), id);
-            blocked.store(id, Ordering::Release);
+            assert_eq!(count.load(Ordering::Acquire), before.div_ceil(64));
+            blocked.store(lost, Ordering::Release);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let mut local = Vec::new();
@@ -2306,7 +2315,13 @@ async fn check_reconnect_batch(lose_primary: bool) {
         let mut remote = Vec::new();
         for index in 0..size {
             let limit = if round == 1 && index == 0 {
-                Duration::from_secs(10)
+                if expected == 2 {
+                    // One route is silent but there is verified free credit on
+                    // a healthy sibling. No connection timeout is necessary.
+                    Duration::from_secs(3)
+                } else {
+                    Duration::from_secs(10)
+                }
             } else {
                 Duration::from_secs(1)
             };
@@ -2325,7 +2340,7 @@ async fn check_reconnect_batch(lose_primary: bool) {
         }
         held.push((local, remote));
     }
-    assert_eq!(count.load(Ordering::Acquire), 3);
+    assert_eq!(count.load(Ordering::Acquire), expected);
     assert!(
         timeout(Duration::from_millis(50), fixture.request())
             .await
@@ -2337,14 +2352,32 @@ async fn check_reconnect_batch(lose_primary: bool) {
 
 #[tokio::test]
 async fn pool_reopens_expansion_for_all_waiters_after_primary_loss() {
-    timeout(Duration::from_secs(15), check_reconnect_batch(true))
-        .await
-        .unwrap();
+    timeout(
+        Duration::from_secs(15),
+        check_reconnect_batch(LostPath::Only),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn pool_checks_quiet_sibling_before_selecting_a_stream() {
-    timeout(Duration::from_secs(15), check_reconnect_batch(false))
+    timeout(
+        Duration::from_secs(15),
+        check_reconnect_batch(LostPath::Spare),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pool_uses_live_spare_while_primary_is_unresponsive() {
+    for waiters in [1, 16] {
+        timeout(
+            Duration::from_secs(10),
+            check_reconnect_batch(LostPath::PrimaryWithSpare(waiters)),
+        )
         .await
         .unwrap();
+    }
 }

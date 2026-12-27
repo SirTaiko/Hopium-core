@@ -226,14 +226,6 @@ impl Pool {
                 hopium_hysteria2::diagnostics::stage("client.pool", self.primary(ctx, out, until))
                     .await?;
             let select = async {
-                // A locally available ID says nothing about a peer that
-                // disappeared while the route was quiet. Verify the primary
-                // before selecting any stream, without replaying a request.
-                hopium_hysteria2::diagnostics::stage(
-                    "client.activity",
-                    entry.client.check_after_idle(),
-                )
-                .await?;
                 if out.allow_hy_tcp_pool(ctx.snapshot.cfg.optimisation)
                     && matches!(entry.client.congestion_control(), CongestionControl::Bbr(_))
                 {
@@ -243,6 +235,11 @@ impl Pool {
                     )
                     .await
                 } else {
+                    hopium_hysteria2::diagnostics::stage(
+                        "client.activity",
+                        entry.client.check_after_idle(),
+                    )
+                    .await?;
                     Client::reserve_tcp_on_any(std::slice::from_ref(&entry.client)).await
                 }
             };
@@ -283,6 +280,13 @@ impl Pool {
                 (Vec::new(), true, None)
             };
             if extra.is_empty() {
+                // Check a solitary path before arming the expansion timer.
+                // A silent peer is not evidence that stream credit ran out.
+                hopium_hysteria2::diagnostics::stage(
+                    "client.activity",
+                    primary.client.check_after_idle(),
+                )
+                .await?;
                 tokio::select! {
                     biased;
                     _ = self.stop.cancelled() => return Err(invalid("Hysteria2 pool stopped")),
@@ -291,9 +295,9 @@ impl Pool {
                 }
             }
 
-            // A live primary does not prove that a sibling's path still
-            // works. Check quiet connections before choosing a stream. Any
-            // ready lane wins immediately. A pending probe is not evidence
+            // Each connection can fail independently. Verify quiet paths
+            // concurrently so a silent primary cannot block a live spare.
+            // Any ready lane wins immediately. A pending probe is not evidence
             // of credit exhaustion and must not trigger an extra handshake.
             use futures_util::{StreamExt, stream::FuturesUnordered};
             let mut checking = extra

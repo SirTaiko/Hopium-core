@@ -420,6 +420,7 @@ fn application_record(bytes: &[u8]) -> Option<usize> {
         .then_some(5 + len)
 }
 
+#[cfg(any(feature = "vless-inbound", test))]
 fn same_host(local: std::net::SocketAddr, remote: std::net::SocketAddr) -> bool {
     let a = local.ip().to_canonical();
     let b = remote.ip().to_canonical();
@@ -678,15 +679,7 @@ async fn relay_vision(flow: &Flow, near: &TcpStream, meter: &mut Meter) -> Optio
         &socket,
         near,
         128 * 1024,
-        || {
-            if let (Ok(local), Ok(peer)) = (near.local_addr(), near.peer_addr())
-                && !same_host(local, peer)
-            {
-                // Lab control for the impact of congestion-window history.
-                let _ = SockRef::from(near).set_tcp_congestion(b"reno");
-            }
-            vision_splice()
-        },
+        vision_splice,
         |_| {},
         |n| flow.received(n),
     );

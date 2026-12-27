@@ -74,7 +74,10 @@ windows across both endpoints, 22,916 out of 12,772,087 sendmsg calls
 returned EAGAIN. All affected batches eventually completed locally.
 The adapter also returned WouldBlock without a syscall 89,136 times.
 No partial send or masked syscall failure was observed. Successful local
-submission says nothing about subsequent QUIC loss or delivery.
+submission alone does not establish subsequent QUIC delivery. Of 4,281
+server EAGAIN returns, 4,250 were followed by success on a different
+descriptor. Repeated STREAM offsets in new packets are accounted for
+separately from retries of an already formed batch.
 
 In the central fourteen seconds of one loopback-origin run, 3,089 out of
 3,172 blocked first attempts of nine-segment client batches could be
@@ -85,17 +88,27 @@ network reads to 192 KiB suppressed most client EAGAIN events but reduced
 PUT in both selection pairs. Group128 separates admission from the read
 ceiling. It retains the ordinary 128 KiB credit ceiling for network reads.
 
-## Decision
+## Paired checks and decision
 
 With a network generator and a loopback origin, NetMid improved GET
 and full p99 in all eight fresh comparisons with Combined. Median credited
 GET and PUT changed from 0.515 and 3.609 to 2.427 and 3.831 Gbit/s.
 Median p99 went from 121 to 75 ms. PUT fell in two pairs, by 1.49% and
-3.08%. The lowest per-user PUT fell 4.03% in the latter. With a veth
+3.08%. The lowest per-user PUT fell 4.04% in the latter. With a veth
 origin, three of four pairs lost PUT. With the generator on the client
 guest both orders showed lower GET despite the local path staying eligible
 for the original read size. Treat this as a sensitivity check on a shared
 host. A client-side change cannot establish a server speedup.
+
+Split the full-window credit by receiver time to see the directional
+trade-off. In the first ten seconds of the eight network-generator pairs
+with a loopback origin, median PUT went from 3.493 to 4.126 Gbit/s.
+In the last ten seconds it went from 3.825 to 3.623 Gbit/s, falling in
+four pairs. Requiring both send and receive offsets to be inside that
+second half gives 3.497 and 3.247 Gbit/s and the same four declines.
+Over the final five seconds PUT fell in six pairs. GET improved in all
+eight pairs in each half. All 12,800 scheduled probes in these pairs
+completed. The medians above are medians of individual windows.
 
 Group128 reduced client send pressure but lost PUT in three of four
 comparisons with Combined. A single configured outbound does not create
@@ -105,8 +118,8 @@ timeouts and were excluded. The existing server optimization profile on
 the client allowed the pool to grow to four connections on one outbound.
 All requests completed in that separate control.
 
-Keep the existing runtime behavior. The experiments and explicit reversions
-are in the branch history. The tests cover data and half-close after a
+Keep the existing runtime behavior. The experiments and explicit
+reversions are in the branch history. The tests cover data and half-close after a
 missed pipe, a cancelled partial upload grant during a path transition,
 and exact grouped UDP retry behavior with a short final segment. The
 protocol, TLS checks and BBR Standard remain unchanged.

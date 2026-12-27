@@ -1888,3 +1888,68 @@ fn server_udp_defaults_and_overrides_survive_admission_reload_and_restart() -> i
     }
     Ok(())
 }
+
+/// A refused expansion must not strand the caller that initiated it. No
+/// further application connection arrives to drive a fresh attempt.
+#[tokio::test]
+async fn pool_retries_a_refused_sibling_after_backoff_without_another_caller() {
+    use hopium_hysteria2::ServerLimits;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    timeout(Duration::from_secs(12), async {
+        let count = Arc::new(AtomicUsize::new(0));
+        let attempts = count.clone();
+        let fixture = Fixture::with_server(|c| {
+            Server::bind_with_limits("127.0.0.1:0".parse().unwrap(), c, move || {
+                let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+                ServerLimits {
+                    peers: if attempt == 1 { 1 } else { 4 },
+                    udp_burst: false,
+                }
+            })
+            .unwrap()
+        });
+        let config = Config::builder()
+            .optimisation(Optimisation::Server)
+            .inbound("app", Inbound::socks(([127, 0, 0, 1], 0)))
+            .outbound(
+                "hy",
+                Outbound::Hysteria2(outbound(
+                    fixture.server.local_addr().unwrap(),
+                    &fixture.cert,
+                    &fixture.password,
+                )),
+            )
+            .build()
+            .unwrap();
+        let engine = Engine::start(config).await.unwrap();
+        let mut held = Vec::new();
+        for index in 0..65 {
+            let mut socket = TcpStream::connect(engine.listeners()[0].1).await.unwrap();
+            let start = tokio::time::Instant::now();
+            socket
+                .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, 31, 144])
+                .await
+                .unwrap();
+            let req = timeout(Duration::from_secs(8), fixture.request())
+                .await
+                .expect("waiting caller made no progress after retry delay");
+            let peer = req.accept().await.unwrap();
+            let mut reply = [0; 12];
+            socket.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply[..4], &[5, 0, 5, 0]);
+            if index == 64 {
+                assert!(start.elapsed() >= Duration::from_secs(5));
+                assert_eq!(count.load(Ordering::Relaxed), 3);
+            }
+            held.push((socket, peer));
+        }
+        drop(held);
+        engine.shutdown().await;
+    })
+    .await
+    .unwrap()
+}

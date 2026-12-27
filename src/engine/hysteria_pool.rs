@@ -262,17 +262,16 @@ impl Pool {
             }
             // Keep the uncontended path allocation-free, including the first
             // request. An expansion is only polled if all QUIC opens block.
-            let (extra, can_grow) = if let Some(parallel) = primary.parallel.get() {
+            let (extra, can_grow, retry_at) = if let Some(parallel) = primary.parallel.get() {
                 let mut set = parallel.lock().unwrap();
                 let clients = set.ordered(&primary.client);
                 if !clients.is_empty() && primary.client.active_tcp_streams() != 0 {
                     set.keep_until = Some(Instant::now() + SPARE_IDLE);
                 }
-                let can_grow = clients.len() < MAX_SESSIONS
-                    && !set.retry_at.is_some_and(|at| at > Instant::now());
-                (clients, can_grow)
+                let can_grow = clients.len() < MAX_SESSIONS;
+                (clients, can_grow, set.retry_at)
             } else {
-                (Vec::new(), true)
+                (Vec::new(), true, None)
             };
             let clients = if extra.is_empty() {
                 std::slice::from_ref(&primary.client)
@@ -283,15 +282,25 @@ impl Pool {
                 biased;
                 _ = self.stop.cancelled() => return Err(invalid("Hysteria2 pool stopped")),
                 result = Client::reserve_tcp_on_any(clients) => return result,
-                _ = self.expand(primary, egress, clients.len()), if can_grow => {}
+                _ = self.expand(primary, egress, clients.len(), retry_at), if can_grow => {}
             }
         }
     }
 
-    async fn expand(&self, primary: &Entry, egress: Egress, previous: usize) {
+    async fn expand(
+        &self,
+        primary: &Entry,
+        egress: Egress,
+        previous: usize,
+        retry_at: Option<Instant>,
+    ) {
         // The existing open futures remain armed and win immediately on
         // MAX_STREAMS. Do not start a new QUIC handshake for a short gap.
-        tokio::time::sleep(CREDIT_GRACE).await;
+        // A caller already blocked when an expansion failed must get another
+        // chance after backoff, even if nobody else calls open_tcp. The credit
+        // and cancellation branches stay armed during this wait.
+        let earliest = Instant::now() + CREDIT_GRACE;
+        tokio::time::sleep_until(retry_at.map_or(earliest, |at| at.max(earliest))).await;
         let parallel = primary.parallel.get_or_init(Arc::default);
         let flight = {
             let mut set = parallel.lock().unwrap();

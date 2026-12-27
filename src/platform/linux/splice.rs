@@ -1082,6 +1082,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_late_raw_reader_preserves_the_tail_and_reverse_half_after_pipe_refusal()
+    -> io::Result<()> {
+        use std::{cell::Cell, time::Duration};
+
+        const PREFIX: usize = 64 * 1024;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut client, (mut source, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        let (mut destination, (mut origin, _)) = tokio::try_join!(
+            TcpStream::connect(listener.local_addr()?),
+            listener.accept()
+        )?;
+        SockRef::from(&destination).set_send_buffer_size(8192)?;
+        let payload: Vec<u8> = (0..(16 * PREFIX + 73)).map(|i| (i % 251) as u8).collect();
+        let permits = Semaphore::new(1);
+        let early = permits.try_acquire().unwrap();
+        let attempted = Cell::new(0);
+        let delivered = Cell::new(0);
+        let path = OnceLock::new();
+        let (resume, next) = tokio::sync::oneshot::channel();
+        timeout(Duration::from_secs(5), async {
+            let relay = vision_to_tcp(
+                16 * 1024,
+                VisionReadGate {
+                    stream: &mut source,
+                    socket: &path,
+                    probe: Some(|socket| RawRead::Socket(socket)),
+                },
+                &path,
+                &destination,
+                128 * 1024,
+                || {
+                    attempted.set(attempted.get() + 1);
+                    assert!(delivered.get() >= 16 * 1024);
+                    let slot = permits.try_acquire().ok()?;
+                    Some((slot, Pipe::new().ok()?))
+                },
+                |_| panic!("unexpected framed data"),
+                |n| delivered.set(delivered.get() + n),
+            );
+            let send = async {
+                client.write_all(&payload[..PREFIX]).await?;
+                next.await.unwrap();
+                for chunk in payload[PREFIX..].chunks(17071) {
+                    client.write_all(chunk).await?;
+                }
+                client.shutdown().await
+            };
+            let receive = async {
+                let mut out = vec![0; PREFIX];
+                origin.read_exact(&mut out).await?;
+                assert_eq!(attempted.get(), 1);
+                // The original owner is gone while the later relay stays live.
+                drop(early);
+                resume.send(()).unwrap();
+                origin.read_to_end(&mut out).await?;
+                assert_eq!(out, payload);
+                origin.write_all(b"ack").await
+            };
+            tokio::try_join!(send, relay, receive)?;
+            let mut reply = [0; 3];
+            destination.read_exact(&mut reply).await?;
+            assert_eq!(&reply, b"ack");
+            Ok::<_, io::Error>(())
+        })
+        .await??;
+        assert_eq!(delivered.get(), payload.len());
+        assert_eq!(permits.available_permits(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn raw_handoff_releases_the_permit_on_pipe_failure_or_cancellation() -> io::Result<()> {
         use std::{cell::Cell, time::Duration};
         for (capacity, fail, cancel) in [(0, false, false), (1, true, false), (1, false, true)] {

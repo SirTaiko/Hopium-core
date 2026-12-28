@@ -306,19 +306,38 @@ impl<'a> Destinations<'a> {
         }
     }
 
-    #[cfg(any(feature = "vless-inbound", feature = "hysteria2-inbound"))]
+    #[cfg(feature = "hysteria2-inbound")]
     pub fn route(&mut self, dst: &Target, data: Bytes) {
         self.route_with(dst, data.len(), || data);
     }
 
+    /// The frame is already admitted. Let its destination run before
+    /// consuming another burst of decoded data from the same TCP stream.
+    #[cfg(feature = "vless-inbound")]
+    pub async fn route_xudp(&mut self, dst: &Target, data: Bytes) {
+        if self.route_with(dst, data.len(), || data) {
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// The SOCKS reader lends us its buffer. Only copy an admitted datagram.
-    pub fn route_with(&mut self, dst: &Target, len: usize, data: impl FnOnce() -> Bytes) {
+    /// The single producer can request a turn on a successful enqueue at
+    /// half or full occupancy. Never wait for a particular destination.
+    /// A stalled destination cannot cause a yield for each discarded packet.
+    pub fn route_with(&mut self, dst: &Target, len: usize, data: impl FnOnce() -> Bytes) -> bool {
         let drops = &self.shared.udp_queue_drops.destination;
         if let Some(active) = self.flows.get(dst).filter(|sender| !sender.is_closed()) {
             if let Some(slot) = UdpQueueDrops::reserve_flow(drops, active, len, self.normal_limit) {
+                let give_turn = if (BURST_PAYLOAD + 1..=UDP_SMALL_PAYLOAD).contains(&len) {
+                    let used = active.max_capacity() - active.capacity();
+                    used == self.normal_limit / 2 || used == self.normal_limit
+                } else {
+                    false
+                };
                 slot.send(data());
+                return give_turn;
             }
-            return;
+            return false;
         }
         // Reap at admission, keeping the hot path independent of table size.
         while self.workers.try_join_next().is_some() {}
@@ -326,7 +345,7 @@ impl<'a> Destinations<'a> {
             self.flows.retain(|_, sender| !sender.is_closed());
             if self.flows.len() >= 32 {
                 drops.fetch_add(1, Ordering::Relaxed);
-                return;
+                return false;
             }
         }
         let (send, recv) = mpsc::channel(UDP_BURST_QUEUE);
@@ -350,6 +369,7 @@ impl<'a> Destinations<'a> {
                 _ = forward(&flow, &dst, packets, responses, None) => {}
             }
         });
+        false
     }
 }
 
@@ -969,6 +989,100 @@ mod tests {
         drop(receiver);
         UdpQueueDrops::enqueue(&drops, &sender, (), 3000);
         assert_eq!(drops.load(Ordering::Relaxed), 3);
+    }
+
+    #[cfg(feature = "vless-inbound")]
+    #[tokio::test]
+    async fn a_ready_destination_gets_its_burst_before_another_frame_is_decoded() {
+        let engine = crate::Engine::start(crate::Config::builder().build().unwrap())
+            .await
+            .unwrap();
+        let dst = Target::new("192.0.2.1", 53).unwrap();
+        let (reply, _out) = mpsc::channel(4);
+        let mut router = Destinations::new(&engine.shared, "test", None, Replies::Xudp(0, reply));
+        let (flow, mut reader) = mpsc::channel(UDP_BURST_QUEUE);
+        router.flows.insert(dst.clone(), flow);
+        // Model already decoded frames and a destination task on the same
+        // executor. Nothing is waiting for network I/O in this burst.
+        let total = 2 * UDP_FLOW_QUEUE;
+        let send = async move {
+            for i in 0..total {
+                router
+                    .route_xudp(&dst, Bytes::from(vec![i as u8; 1200]))
+                    .await;
+            }
+            drop(router);
+        };
+        let collect = async move {
+            let mut seen = Vec::new();
+            while let Some(p) = reader.recv().await {
+                assert_eq!(p.len(), 1200);
+                seen.push(p[0] as usize);
+            }
+            seen
+        };
+        let (_, seen) = timeout(Duration::from_secs(2), async {
+            tokio::join!(send, collect)
+        })
+        .await
+        .unwrap();
+        let dropped = engine
+            .shared
+            .udp_queue_drops
+            .destination
+            .load(Ordering::Relaxed);
+        engine.shutdown().await;
+        assert_eq!(dropped, 0, "lost messages despite a ready destination");
+        assert_eq!(seen, (0..total).collect::<Vec<_>>());
+    }
+
+    #[cfg(feature = "vless-inbound")]
+    #[tokio::test]
+    async fn a_stalled_destination_cannot_block_a_different_address() {
+        let engine = crate::Engine::start(crate::Config::builder().build().unwrap())
+            .await
+            .unwrap();
+        let busy = Target::new("192.0.2.1", 53).unwrap();
+        let other = Target::new("192.0.2.2", 53).unwrap();
+        let (reply, _out) = mpsc::channel(4);
+        let mut router = Destinations::new(&engine.shared, "test", None, Replies::Xudp(0, reply));
+        let (flow, mut reader) = mpsc::channel(UDP_BURST_QUEUE);
+        let (sink, mut secondary) = mpsc::channel(UDP_BURST_QUEUE);
+        for i in 0..UDP_FLOW_QUEUE {
+            flow.try_send(Bytes::from(vec![i as u8; 1200])).unwrap();
+        }
+        router.flows.insert(busy.clone(), flow);
+        router.flows.insert(other.clone(), sink);
+        let packet = Bytes::from(vec![7; 1200]);
+        for _ in 0..2 {
+            assert!(futures_util::poll!(pin!(router.route_xudp(&busy, packet.clone()))).is_ready());
+        }
+        assert!(futures_util::poll!(pin!(router.route_xudp(&other, packet.clone()))).is_ready());
+        assert_eq!(secondary.try_recv().unwrap(), packet);
+        assert_eq!(
+            engine
+                .shared
+                .udp_queue_drops
+                .destination
+                .load(Ordering::Relaxed),
+            2
+        );
+        // Cancelling the fair turn cannot discard or send the admitted item twice.
+        for _ in 0..UDP_FLOW_QUEUE / 2 + 1 {
+            reader.try_recv().unwrap();
+        }
+        {
+            let mut give = pin!(router.route_xudp(&busy, Bytes::from(vec![0xff; 1200])));
+            assert!(futures_util::poll!(&mut give).is_pending());
+        }
+        assert_eq!(reader.len(), UDP_FLOW_QUEUE / 2);
+        for _ in 1..UDP_FLOW_QUEUE / 2 {
+            reader.try_recv().unwrap();
+        }
+        assert_eq!(reader.try_recv().unwrap(), Bytes::from(vec![0xff; 1200]));
+        assert!(reader.try_recv().is_err());
+        drop(router);
+        engine.shutdown().await;
     }
 
     #[tokio::test]

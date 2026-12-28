@@ -93,13 +93,13 @@ pub(crate) async fn serve(
     let (back, result) = mpsc::channel(4);
     let mut destinations =
         Destinations::new(shared, &inbound.tag, peer, Replies::Xudp(session_id, back));
-    destinations.route(&dst, initial.into());
+    destinations.route_xudp(&dst, initial.into()).await;
     let idle = crate::datagram::AssociationIdle::new();
     let up = async {
         while let Some((_, target, data)) = read_frame(&mut r, Some((session_id, &dst))).await? {
             idle.record_packet();
             dst = target;
-            destinations.route(&dst, data.into());
+            destinations.route_xudp(&dst, data.into()).await;
         }
         Ok(())
     };

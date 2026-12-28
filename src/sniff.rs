@@ -375,6 +375,21 @@ impl UdpPackets {
             rx: UdpInput::Tun(rx),
         }
     }
+    // Only the TUN input can supply extra frames to a ready XUDP write.
+    // Keep an oversized record at the head of the sniff replay queue.
+    #[cfg(feature = "tun")]
+    pub(crate) fn ready_tun(&mut self, limit: usize) -> Option<Captured> {
+        let UdpInput::Tun(rx) = &mut self.rx else {
+            return None;
+        };
+        let item = self.prefix.pop_front().or_else(|| rx.try_recv().ok())?;
+        if item.payload().len() > limit {
+            self.prefix.push_front(item);
+            return None;
+        }
+        Some(item)
+    }
+
     pub async fn recv_record(&mut self) -> Option<Captured> {
         if let Some(packet) = self.prefix.pop_front() {
             Some(packet)

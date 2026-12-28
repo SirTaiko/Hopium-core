@@ -812,6 +812,16 @@ pub(crate) async fn forward(
                 while let Some(d) = recv.recv().await {
                     idle.record_packet();
                     if xudp {
+                        #[cfg(feature = "tun")]
+                        if !first && ptb.is_some() {
+                            let (_, bytes) = encoder
+                                .write_tun(&mut w, &dst.host, dst.port, &d, &mut recv)
+                                .await?;
+                            flow.sent(bytes);
+
+                            continue;
+                        }
+
                         encoder
                             .write(&mut w, 0, &dst.host, dst.port, first, &d)
                             .await?;

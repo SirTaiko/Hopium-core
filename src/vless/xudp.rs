@@ -90,9 +90,22 @@ impl Encoder {
         first: bool,
         payload: &[u8],
     ) -> io::Result<&[u8]> {
+        self.frame.clear();
+        self.append(id, host, port, first, payload)?;
+        Ok(&self.frame)
+    }
+
+    fn append(
+        &mut self,
+        id: u16,
+        host: &str,
+        port: u16,
+        first: bool,
+        payload: &[u8],
+    ) -> io::Result<()> {
         let n = u16::try_from(payload.len()).map_err(|_| invalid("XUDP datagram too large"))?;
         let frame = &mut self.frame;
-        frame.clear();
+        let start = frame.len();
         frame.reserve(2 + MAX_META + 2 + payload.len());
         frame.extend_from_slice(&[0, 0]);
         frame.extend_from_slice(&id.to_be_bytes());
@@ -102,11 +115,40 @@ impl Encoder {
             // No cross-connection migration of this UDP association.
             frame.extend_from_slice(&[0; 8]);
         }
-        let meta = (frame.len() - 2) as u16;
-        frame[..2].copy_from_slice(&meta.to_be_bytes());
+        let meta = (frame.len() - start - 2) as u16;
+        frame[start..start + 2].copy_from_slice(&meta.to_be_bytes());
         frame.extend_from_slice(&n.to_be_bytes());
         frame.extend_from_slice(payload);
-        Ok(frame)
+        Ok(())
+    }
+
+    // Only KEEP frames on one already selected destination can be joined.
+    // Send at once if there is no next datagram. The first NEW stays alone.
+    #[cfg(feature = "tun")]
+    pub(crate) async fn write_tun(
+        &mut self,
+        stream: &mut (impl AsyncWrite + Unpin),
+        host: &str,
+        port: u16,
+        payload: &[u8],
+        packets: &mut crate::sniff::UdpPackets,
+    ) -> io::Result<(usize, usize)> {
+        self.encode(0, host, port, false, payload)?;
+        let mut count = 1;
+        let mut bytes = payload.len();
+        if bytes <= 2048 {
+            while count < 4 {
+                let Some(next) = packets.ready_tun(2048) else {
+                    break;
+                };
+                self.append(0, host, port, false, next.payload())?;
+                count += 1;
+                bytes += next.payload().len();
+            }
+        }
+        stream.write_all(&self.frame).await?;
+        stream.flush().await?;
+        Ok((count, bytes))
     }
 
     pub(crate) async fn write(
@@ -263,4 +305,65 @@ mod tests {
                 .is_err()
         );
     }
+}
+
+#[cfg(all(test, feature = "tun"))]
+#[tokio::test]
+async fn immediate_continuation_preserves_whole_xudp_frames() -> io::Result<()> {
+    use crate::sniff::{Captured, UdpPackets};
+    use bytes::Bytes;
+    use tokio::{
+        sync::mpsc,
+        time::{Duration, timeout},
+    };
+    let (sender, rx) = mpsc::channel(16);
+    let mut packets = UdpPackets::tun(rx);
+    for &(id, size) in &[(2, 160), (3, 0), (4, 1910), (5, 23), (6, 65507), (7, 8)] {
+        let mut frame = vec![200; 28];
+        frame.resize(28 + size, id);
+        sender
+            .try_send(Captured {
+                packet: Bytes::from(frame),
+                offset: 28,
+                can_fragment: false,
+            })
+            .unwrap_or_else(|_| panic!("send failed"));
+    }
+    let (mut stream, mut peer) = tokio::io::duplex(11);
+    let transfer = async {
+        let mut enc = Encoder::default();
+        let write = async {
+            let (n, sz) = enc
+                .write_tun(&mut stream, "test.example", 5300, &[1; 1200], &mut packets)
+                .await?;
+            assert_eq!((n, sz), (4, 3270));
+            let next = packets.recv().await.unwrap();
+            assert_eq!(next.as_ref(), &[5; 23]);
+            let (n, sz) = enc
+                .write_tun(&mut stream, "test.example", 5300, &next, &mut packets)
+                .await?;
+            assert_eq!((n, sz), (1, 23));
+            assert_eq!(packets.recv().await.unwrap().as_ref(), vec![6; 65507]);
+            assert_eq!(packets.recv().await.unwrap().as_ref(), &[7; 8]);
+            // Open and empty. There must be no wait for a future message.
+            let (n, sz) = enc
+                .write_tun(&mut stream, "test.example", 5300, &[8; 160], &mut packets)
+                .await?;
+            assert_eq!((n, sz), (1, 160));
+            stream.shutdown().await
+        };
+        let read = async {
+            for (id, len) in [(1, 1200), (2, 160), (3, 0), (4, 1910), (5, 23), (8, 160)] {
+                let (addr, msg) = crate::vless::reality::read_xudp_from(&mut peer).await?;
+                assert_eq!(addr, Some(("test.example".to_owned(), 5300)));
+                assert_eq!(msg, vec![id; len]);
+            }
+            Ok::<_, io::Error>(())
+        };
+        tokio::try_join!(write, read)?;
+        Ok::<_, io::Error>(())
+    };
+    timeout(Duration::from_secs(3), transfer).await??;
+    assert!(!sender.is_closed());
+    Ok(())
 }

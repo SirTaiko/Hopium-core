@@ -671,6 +671,71 @@ fn spawn_tcp(
         }
     });
 }
+// Run newly ready upload work before the next device packet. Sustained
+// large replies and bursts of small device packets need independent polls
+// even when the device is busy. Hand off the same pinned future, just once.
+async fn start_udp_flow<F: std::future::Future<Output = ()>>(
+    worker: F,
+    split: Arc<std::sync::atomic::AtomicBool>,
+) -> Option<std::pin::Pin<Box<F>>> {
+    let mut work = Box::pin(worker);
+    let transfer = std::future::poll_fn(|cx| {
+        use std::task::Poll;
+        if work.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(false);
+        }
+        if split.load(Ordering::Relaxed) {
+            return Poll::Ready(true);
+        }
+        Poll::Pending
+    })
+    .await;
+    transfer.then_some(work)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn reassigned_udp_flow_is_never_restarted_and_can_be_cancelled() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    let starts = Arc::new(AtomicUsize::new(0));
+    let observed = starts.clone();
+    let (release, wait) = tokio::sync::oneshot::channel::<u8>();
+    let (done, result) = tokio::sync::oneshot::channel();
+    let ready = Arc::new(AtomicBool::new(false));
+    let signal = ready.clone();
+    let worker = async move {
+        observed.fetch_add(1, Ordering::Relaxed);
+        signal.store(true, Ordering::Relaxed);
+        let token = wait.await.unwrap();
+        done.send(token).unwrap();
+    };
+    let moved = start_udp_flow(worker, ready).await.unwrap();
+    let mut jobs = JoinSet::new();
+    jobs.spawn(moved);
+    tokio::task::yield_now().await;
+    release.send(123).unwrap();
+    assert_eq!(result.await.unwrap(), 123);
+    jobs.join_next().await.unwrap().unwrap();
+    assert_eq!(starts.load(Ordering::Relaxed), 1);
+
+    // A worker returning in the same poll must not be polled again.
+    assert!(
+        start_udp_flow(async {}, Arc::new(AtomicBool::new(true)))
+            .await
+            .is_none()
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let blocked = async move {
+        let _ = rx.await;
+    };
+    let moved = start_udp_flow(blocked, Arc::new(AtomicBool::new(true)))
+        .await
+        .unwrap();
+    jobs.spawn(moved);
+    jobs.shutdown().await;
+    assert!(tx.is_closed());
+}
+
 async fn udp_flows(
     mut rx: mpsc::Receiver<(SocketAddr, SocketAddr, crate::sniff::Captured)>,
     back: mpsc::Sender<(Bytes, SocketAddr, SocketAddr)>,
@@ -682,11 +747,26 @@ async fn udp_flows(
         tx: mpsc::Sender<crate::sniff::Captured>,
         normal_limit: usize,
         stalled: bool,
+        // A series of small packets can consume the whole device poll
+        // budget. After one normal flow budget enable parallel processing.
+        small_left: usize,
+        split: Arc<std::sync::atomic::AtomicBool>,
     }
     let mut flows: HashMap<(SocketAddr, SocketAddr), Sink> = HashMap::new();
+    use futures_util::{StreamExt, stream::FuturesUnordered};
     let mut jobs = JoinSet::new();
+    let mut starters = FuturesUnordered::new();
     loop {
         let packet = tokio::select! {
+            biased;
+            Some(next) = starters.next(), if !starters.is_empty()=>{
+                if let Some(worker)=next{
+                    jobs.spawn(worker);
+                }else{
+                    flows.retain(|_,s|!s.tx.is_closed());
+                }
+                continue;
+            }
             _ = jobs.join_next(), if !jobs.is_empty() => {
                 flows.retain(|_, s| !s.tx.is_closed());
                 continue;
@@ -699,6 +779,12 @@ async fn udp_flows(
         let key = (source, dest);
         if let Some(sink) = flows.get_mut(&key).filter(|s| !s.tx.is_closed()) {
             let len = data.packet.len() - data.offset;
+            if sink.small_left > 0 && len <= crate::datagram::BURST_PAYLOAD {
+                sink.small_left -= 1;
+                if sink.small_left == 0 {
+                    sink.split.store(true, Ordering::Relaxed);
+                }
+            }
             UdpQueueDrops::yield_on_burst(&sink.tx, len, sink.normal_limit, &mut sink.stalled)
                 .await;
             UdpQueueDrops::enqueue_flow(
@@ -722,6 +808,8 @@ async fn udp_flows(
             Optimisation::Client => UDP_FLOW_QUEUE,
             Optimisation::Server => 32,
         };
+        let split = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let small = usize::from(data.packet.len() - data.offset <= crate::datagram::BURST_PAYLOAD);
         let (tx, packets) = mpsc::channel(UDP_BURST_QUEUE);
         let _ = tx.try_send(data);
         flows.insert(
@@ -730,13 +818,17 @@ async fn udp_flows(
                 tx,
                 normal_limit,
                 stalled: false,
+                small_left: UDP_FLOW_QUEUE - small,
+                split: split.clone(),
             },
         );
         let back = back.clone();
         let ptb = ptb.clone();
         let ctx = owner.clone();
         let tag = tag.to_owned();
-        jobs.spawn(async move {
+
+        let needs_worker = split.clone();
+        let task = async move {
             let mut packets = crate::sniff::UdpPackets::tun(packets);
             let peer = crate::process::Peer {
                 source,
@@ -764,7 +856,16 @@ async fn udp_flows(
             };
             let respond = async {
                 let mut stalled = false;
+                // Only unreliable delivery needs an independent worker for
+                // ordinary-sized bursts. A stream can stop at frame boundaries.
+                let mut initial = if stream { 0 } else { UDP_FLOW_QUEUE };
                 while let Some(data) = replies.recv().await {
+                    if initial > 0 && data.len() > crate::datagram::BURST_PAYLOAD {
+                        initial -= 1;
+                        if initial == 0 {
+                            needs_worker.store(true, Ordering::Relaxed);
+                        }
+                    }
                     if stream {
                         UdpQueueDrops::yield_on_burst(&back, data.len(), 32, &mut stalled).await;
                     }
@@ -781,6 +882,246 @@ async fn udp_flows(
                 _ = flow.cancel.cancelled() => {}
                 _ = crate::datagram::drain_replies(relay, respond) => {}
             }
-        });
+        };
+        starters.push(start_udp_flow(task, split));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn udp_ready_flow_progresses_when_tun_is_repolled_between_packets() {
+    use crate::{Config, Engine};
+    use std::pin::pin;
+    use tokio::{
+        net::UdpSocket,
+        time::{Duration, timeout},
+    };
+    let engine = Engine::start(
+        Config::builder()
+            .outbound("test-direct", crate::options::Outbound::direct())
+            .build()
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let app = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let source = "192.0.2.3:12345".parse::<SocketAddr>().unwrap();
+    let dest = app.local_addr().unwrap();
+    let (input, rx) = mpsc::channel(UDP_BURST_QUEUE);
+    let (output, mut replies) = mpsc::channel(UDP_BURST_QUEUE);
+    let (ptb, _icmp) = mpsc::channel(32);
+    let run = async {
+        let push = |n: u8| {
+            let data = crate::sniff::Captured {
+                packet: Bytes::from(vec![n; 1200]),
+                offset: 0,
+                can_fragment: false,
+            };
+            assert!(input.try_send((source, dest, data)).is_ok());
+        };
+        let mut job = pin!(udp_flows(rx, output, ptb, &engine.shared, "test"));
+        let mut buf = [0u8; 2048];
+        push(0);
+        let remote = tokio::select! {
+            result=&mut job=>panic!("dispatcher stopped {result:?}"),
+            result=app.recv_from(&mut buf)=>{let(n,remote)=result.unwrap();assert_eq!(n,1200);remote}
+        };
+        // The surrounding select can be woken again by TUN or TCP work.
+        // Re-polling it need not have run an independently spawned worker.
+        for n in 1..=UDP_FLOW_QUEUE * 2 {
+            push(n as u8);
+        }
+        for _ in 0..UDP_FLOW_QUEUE * 2 {
+            assert!(futures_util::poll!(&mut job).is_pending());
+            if input.capacity() == UDP_BURST_QUEUE {
+                break;
+            }
+        }
+        let lost = engine
+            .shared
+            .udp_queue_drops
+            .to_flow
+            .load(Ordering::Relaxed);
+        assert_eq!(lost, 0, "ready datagram worker was skipped");
+        for n in 1..=UDP_FLOW_QUEUE * 2 {
+            tokio::select! {
+                result=&mut job=>panic!("dispatcher stopped {result:?}"),
+                result=app.recv_from(&mut buf)=>{
+                    let (len,peer)=result.unwrap();
+                    assert_eq!(remote,peer);assert_eq!(len,1200);
+                    assert!(buf[..len].iter().all(|&b|b==n as u8));
+                }
+            }
+        }
+        app.send_to(b"reply", remote).await.unwrap();
+        tokio::select! {
+            result=&mut job=>panic!("dispatcher stopped {result:?}"),
+            result=replies.recv()=>{let(data,from,to)=result.unwrap();assert_eq!((from,to),(dest,source));assert_eq!(data.as_ref(),b"reply");}
+        }
+        drop(input);
+        job.await.unwrap();
+    };
+    timeout(Duration::from_secs(5), run).await.unwrap();
+    engine.shutdown().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn tun_udp_keeps_addresses_separate_and_releases_workers_on_cancel() {
+    use crate::{Config, Engine};
+    use std::pin::pin;
+    use tokio::{
+        net::UdpSocket,
+        time::{Duration, timeout},
+    };
+    let engine = Engine::start(
+        Config::builder()
+            .outbound("test-direct", crate::options::Outbound::direct())
+            .build()
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let b = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client: SocketAddr = "192.0.2.3:12345".parse().unwrap();
+    let left = a.local_addr().unwrap();
+    let right = b.local_addr().unwrap();
+    let (input, rx) = mpsc::channel(UDP_BURST_QUEUE);
+    let (output, mut replies) = mpsc::channel(UDP_BURST_QUEUE);
+    let (ptb, _icmp) = mpsc::channel(32);
+    let run = async {
+        let mut job = pin!(udp_flows(rx, output, ptb, &engine.shared, "test"));
+        let send = |dest: SocketAddr, n: u8| {
+            let packet = crate::sniff::Captured {
+                packet: Bytes::from(vec![n; 1200]),
+                offset: 0,
+                can_fragment: false,
+            };
+            assert!(input.try_send((client, dest, packet)).is_ok());
+        };
+        let mut buf = [0u8; 1232];
+        send(left, 42);
+        let one = tokio::select! {
+            result=&mut job=>panic!("dispatcher stopped {result:?}"),
+            result=a.recv_from(&mut buf)=>{let(n,p)=result.unwrap();assert_eq!((n,buf[0]),(1200,42));p}
+        };
+        // One destination stays silent until the second has replied.
+        send(right, 43);
+        let two = tokio::select! {
+            result=&mut job=>panic!("dispatcher stopped {result:?}"),
+            result=b.recv_from(&mut buf)=>{let(n,p)=result.unwrap();assert_eq!((n,buf[0]),(1200,43));p}
+        };
+        assert_ne!(one, two);
+        for (peer, tcpip, from, seq) in [(&b, two, right, 43u8), (&a, one, left, 42u8)] {
+            peer.send_to(&[seq; 160], tcpip).await.unwrap();
+            tokio::select! {
+                result=&mut job=>panic!("dispatcher stopped {result:?}"),
+                value=replies.recv()=>{
+                    let(data,sender,to)=value.unwrap();
+                    assert_eq!((sender,to),(from,client));
+                    assert_eq!(data.as_ref(),&[seq;160]);
+                }
+            }
+        }
+        // Both workers are waiting for more packets at cancellation.
+        (one, two)
+    };
+    let (first, second) = timeout(Duration::from_secs(5), run).await.unwrap();
+    assert!(input.is_closed());
+    let _a = UdpSocket::bind(first).await.unwrap();
+    let _b = UdpSocket::bind(second).await.unwrap();
+    engine.shutdown().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn tun_reply_burst_crosses_the_handoff_on_the_same_socket() {
+    exercise_handoff(false).await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn tun_small_outbound_burst_crosses_the_handoff_on_the_same_socket() {
+    exercise_handoff(true).await;
+}
+
+#[cfg(test)]
+async fn exercise_handoff(outbound: bool) {
+    use crate::{Config, Engine};
+    use std::pin::pin;
+    use tokio::{
+        net::UdpSocket,
+        time::{Duration, timeout},
+    };
+    let engine = Engine::start(
+        Config::builder()
+            .outbound("test-direct", crate::options::Outbound::direct())
+            .build()
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let app = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let source = "192.0.2.3:12345".parse::<SocketAddr>().unwrap();
+    let dest = app.local_addr().unwrap();
+    let (input, rx) = mpsc::channel(UDP_BURST_QUEUE);
+    let (output, mut replies) = mpsc::channel(UDP_BURST_QUEUE);
+    let (ptb, _icmp) = mpsc::channel(32);
+    let run = async {
+        let mut job = pin!(udp_flows(rx, output, ptb, &engine.shared, "test"));
+        let mut buf = [0u8; 1232];
+        let packet = || crate::sniff::Captured {
+            packet: Bytes::from_static(b"packet"),
+            offset: 0,
+            can_fragment: false,
+        };
+        assert!(input.try_send((source, dest, packet())).is_ok());
+        let addr = tokio::select! {
+            result=&mut job=>panic!("dispatcher stopped {result:?}"),
+            result=app.recv_from(&mut buf)=>result.unwrap().1
+        };
+        if outbound {
+            for seq in 0..2 * UDP_FLOW_QUEUE {
+                let frame = crate::sniff::Captured {
+                    packet: Bytes::from(vec![seq as u8; 160]),
+                    offset: 0,
+                    can_fragment: false,
+                };
+                assert!(input.try_send((source, dest, frame)).is_ok());
+                tokio::select! {
+                    result=&mut job=>panic!("dispatcher stopped {result:?}"),
+                    result=app.recv_from(&mut buf)=>{
+                        let(n,peer)=result.unwrap();
+                        assert_eq!(peer,addr);
+                        assert_eq!(&buf[..n],&[seq as u8;160]);
+                    }
+                }
+            }
+        } else {
+            for seq in 0..2 * UDP_FLOW_QUEUE {
+                let frame = [seq as u8; 1200];
+                app.send_to(&frame, addr).await.unwrap();
+                tokio::select! {
+                    result=&mut job=>panic!("dispatcher stopped {result:?}"),
+                    value=replies.recv()=>{
+                        let(data,sender,to)=value.unwrap();
+                        assert_eq!((sender,to),(dest,source));
+                        assert_eq!(data.as_ref(),frame);
+                    }
+                }
+            }
+        }
+        assert!(input.try_send((source, dest, packet())).is_ok());
+        tokio::select! {
+            result=&mut job=>panic!("dispatcher stopped {result:?}"),
+            result=app.recv_from(&mut buf)=>{
+                let (n,peer)=result.unwrap();
+                assert_eq!(peer,addr);
+                assert_eq!(&buf[..n],b"packet");
+            }
+        }
+    };
+    timeout(Duration::from_secs(5), run).await.unwrap();
+    engine.shutdown().await;
 }

@@ -299,6 +299,41 @@ impl Control {
     }
 }
 
+// Linux UAPI if_tun.h. Older kernels and restricted descriptors keep
+// the previous creation flags. Never apply this to an adopted interface.
+#[cfg(target_os = "linux")]
+const IFF_BACKPRESSURE: u32 = 0x0080;
+
+#[cfg(target_os = "linux")]
+fn linux_tun_features(fd: &impl std::os::fd::AsRawFd) -> u32 {
+    let mut features = 0u32;
+    // TUNGETFEATURES writes one unsigned int on a /dev/net/tun descriptor.
+    if unsafe { libc::ioctl(fd.as_raw_fd(), libc::TUNGETFEATURES, &mut features) } < 0 {
+        features = 0;
+    }
+    features
+}
+
+#[cfg(target_os = "linux")]
+fn new_linux_tun_flags(features: u32) -> libc::c_short {
+    let flags = libc::IFF_TUN | libc::IFF_NO_PI | libc::IFF_TUN_EXCL;
+    (flags | ((features & IFF_BACKPRESSURE) as i32)) as _
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_tun_requests_only_supported_backpressure_and_exclusive_l3() {
+    let required = libc::IFF_TUN | libc::IFF_NO_PI | libc::IFF_TUN_EXCL;
+    for (available, add) in [(0, 0), (0x7173, 0), (0x71f3, 0x80), (u32::MAX, 0x80)] {
+        let flags = i32::from(new_linux_tun_flags(available)) & 0xffff;
+        assert_eq!(flags, required | add);
+        assert_eq!(
+            flags & (libc::IFF_TAP | libc::IFF_VNET_HDR | libc::IFF_MULTI_QUEUE),
+            0
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn create_device(name: &str, _: Optimisation) -> io::Result<AsyncDevice> {
     use std::{
@@ -318,7 +353,10 @@ fn create_device(name: &str, _: Optimisation) -> io::Result<AsyncDevice> {
     for (out, &b) in req.ifr_name.iter_mut().zip(name.as_bytes()) {
         *out = b as libc::c_char;
     }
-    req.ifr_ifru.ifru_flags = (libc::IFF_TUN | libc::IFF_NO_PI | libc::IFF_TUN_EXCL) as _;
+    // Stop the driver queue when the read ring fills so the existing
+    // qdisc can schedule the next frame once the reader catches up.
+    let features = linux_tun_features(&fd);
+    req.ifr_ifru.ifru_flags = new_linux_tun_flags(features);
     // The ioctl receives a valid writable ifreq and /dev/net/tun fd.
     if unsafe { libc::ioctl(fd.as_raw_fd(), libc::TUNSETIFF, &mut req) } < 0 {
         return Err(io::Error::last_os_error());

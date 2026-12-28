@@ -23,9 +23,17 @@ const HEADER: [u8; VIRTIO_NET_HDR_LEN] = [0; VIRTIO_NET_HDR_LEN];
 pub(super) fn open(name: &str) -> io::Result<Option<AsyncDevice>> {
     // Let Linux allocate an unused name first. Asking tun-rs for the final
     // name could attach to an interface owned by another process.
+    // The builder opens its own descriptor. Query the driver first
+    // and close the probe before opening the actual device.
+    let features = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/net/tun")
+        .map_or(0, |fd| super::linux_tun_features(&fd));
     let device = match DeviceBuilder::new()
         .enable(false)
         .offload(true)
+        .backpressure(features & super::IFF_BACKPRESSURE != 0)
         .build_async()
     {
         Ok(device) => device,

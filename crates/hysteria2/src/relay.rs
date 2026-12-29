@@ -109,6 +109,11 @@ impl Stream {
     ) -> io::Result<()> {
         // This relay owns both halves and polls them in the same task.
         self.recv.clear_writer();
+        // The two halves run in the same task. One completed reverse
+        // write can qualify the next small TCP read, never a stream of
+        // one-way writes. The flag carries no credit or data.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let replied = AtomicBool::new(false);
         let upload = async {
             // The Linux client shares its retransmission budget across
             // multiple outbounds. Avoid a separate FIFO wait per 32 KiB.
@@ -173,6 +178,10 @@ impl Stream {
                     let size = block.capacity();
                     (block.freeze(), size)
                 };
+                let in_reply = replied.load(Ordering::Relaxed);
+                if in_reply {
+                    replied.store(false, Ordering::Relaxed);
+                }
                 while !pending.is_empty() {
                     #[cfg(feature = "server")]
                     let share = bulk
@@ -183,12 +192,16 @@ impl Stream {
                     #[cfg(not(feature = "server"))]
                     let share = false;
                     let written = write_turn(share, |cx| {
+                        let reply = in_reply
+                            && pending.len() == n
+                            && n <= crate::credit::Writer::REPLY_LIMIT;
                         let result = crate::credit::poll_chunk(
                             cx,
                             &mut self.send,
                             &mut self.credit,
                             &mut pending,
                             allocation,
+                            reply,
                         );
                         Self::writer_waiting(
                             self._client.as_deref(),
@@ -243,6 +256,7 @@ impl Stream {
                 let batch = &mut chunks[..n];
                 received(batch.iter().map(|b| b.len()).sum());
                 write_batch(&mut output, batch).await?;
+                replied.store(true, Ordering::Relaxed);
                 batch.fill(Bytes::new());
             }
             output.shutdown().await

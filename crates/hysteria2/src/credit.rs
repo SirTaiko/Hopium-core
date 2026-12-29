@@ -249,6 +249,30 @@ impl Writer {
         })))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) const REPLY_LIMIT: usize = 1024;
+
+    #[cfg(target_os = "linux")]
+    fn reply_loan(&self, len: usize) -> Option<elasticity::ParkedLoan> {
+        // Keep startup credit and FIFO ownership unchanged. A return
+        // message can only use spare parked permits, never an older
+        // writer's place or the listener's opening reserve.
+        let opening_end = if self.reserve.is_some() { 0 } else { 56 * 1024 };
+        if len == 0
+            || len > Self::REPLY_LIMIT
+            || self.queued.is_some()
+            || self.first > opening_end
+            || self.permits.available_permits() >= len
+        {
+            return None;
+        }
+        let group = self.group.as_ref()?;
+        if !group.engaged() {
+            return None;
+        }
+        group.reply(len)
+    }
+
     // A wait for shared credit has no pending Quinn write. Listen for
     // STOP_SENDING or connection loss while unrelated streams hold the pool.
     // Allocate the notification only on actual contention.
@@ -257,8 +281,14 @@ impl Writer {
         cx: &mut Context<'_>,
         send: &SendStream,
         len: usize,
+        _in_reply: bool,
         make: impl FnOnce(usize) -> Bytes,
     ) -> Poll<io::Result<Bytes>> {
+        #[cfg(target_os = "linux")]
+        if _in_reply && let Some(mut loan) = self.reply_loan(len) {
+            loan.bytes = make(len);
+            return Poll::Ready(Ok(Bytes::from_owner(loan)));
+        }
         let result = self.retain(cx, len, make);
         if result.is_ready() {
             self.waiting = None;
@@ -299,9 +329,12 @@ impl Writer {
         send: &mut SendStream,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let bytes = ready!(
-            self.retain_for_send(cx, send, buf.len(), |n| Bytes::copy_from_slice(&buf[..n]))
-        )?;
+        let bytes =
+            ready!(
+                self.retain_for_send(cx, send, buf.len(), false, |n| Bytes::copy_from_slice(
+                    &buf[..n]
+                ))
+            )?;
         let n = ready!(send.poll_write_chunks(cx, &mut [bytes]))?.bytes;
         self.first = self.first.saturating_sub(n);
         Poll::Ready(Ok(n))
@@ -314,18 +347,21 @@ pub(crate) fn poll_chunk(
     credit: &mut Option<Writer>,
     chunk: &mut Bytes,
     allocation: usize,
+    in_reply: bool,
 ) -> Poll<io::Result<usize>> {
     let n = if let Some(writer) = credit {
-        let bytes = ready!(writer.retain_for_send(cx, send, chunk.len(), |n| {
-            // A visible suffix can keep a much larger allocation alive
-            // after earlier ranges have been acknowledged. Compare the
-            // grant with the original storage, even after partial writes.
-            if allocation.max(chunk.len()) > n * 2 {
-                Bytes::copy_from_slice(&chunk[..n])
-            } else {
-                chunk.slice(..n)
-            }
-        }))?;
+        let bytes = ready!(
+            writer.retain_for_send(cx, send, chunk.len(), in_reply, |n| {
+                // A visible suffix can keep a much larger allocation alive
+                // after earlier ranges have been acknowledged. Compare the
+                // grant with the original storage, even after partial writes.
+                if allocation.max(chunk.len()) > n * 2 {
+                    Bytes::copy_from_slice(&chunk[..n])
+                } else {
+                    chunk.slice(..n)
+                }
+            })
+        )?;
         // A pending/failed write drops the reservation and leaves the caller's
         // bytes alone. A partial write retains the backing block until ACK.
         let n = ready!(send.poll_write_chunks(cx, &mut [bytes]))?.bytes;
@@ -831,6 +867,157 @@ mod tests {
 
     #[cfg(all(feature = "server", target_os = "linux"))]
     #[tokio::test]
+    async fn a_small_one_way_read_still_has_to_join_the_ordinary_queue() -> io::Result<()> {
+        const MIB: usize = 1024 * 1024;
+        let (_, config, server) = loopback(32 * MIB, crate::STREAM_RECEIVE_WINDOW)?;
+        let client = config.connect().await?;
+        let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
+        let crate::Request::Tcp(req) = server.accept().await? else {
+            panic!("expected TCP");
+        };
+        let mut stream = req.accept().await?;
+        poll_fn(|cx| local.recv.poll_confirm(cx)).await?;
+        let pool = Pool::listener(64 * MIB);
+        let _live: Vec<_> = (0..32)
+            .map(|_| pool.writer().begin_bulk().unwrap())
+            .collect();
+        let mut writer = pool.writer();
+        writer.first = 0;
+        stream.credit = Some(writer);
+        let mut held = pool
+            .0
+            .clone()
+            .try_acquire_many_owned((8 * MIB) as u32)
+            .unwrap();
+        // The entire read is short, but no reverse data has reached the TCP side.
+        let mut input = b"five!" as &[u8];
+        {
+            let mut work = std::pin::pin!(stream.relay_tcp(
+                &mut input,
+                tokio::io::sink(),
+                |_| panic!("one-way reply bypassed the queue"),
+                |_| panic!("unexpected reverse data")
+            ));
+            assert!(futures_util::poll!(&mut work).is_pending());
+        }
+        assert!(input.is_empty());
+        assert!(stream.credit.as_ref().unwrap().waiting_for_credit());
+        let mut later = std::pin::pin!(pool.0.clone().acquire_owned());
+        assert!(futures_util::poll!(&mut later).is_pending());
+        drop(held.split(1).unwrap());
+        assert!(futures_util::poll!(&mut later).is_pending());
+        drop(stream);
+        drop(
+            tokio::time::timeout(std::time::Duration::from_secs(1), later)
+                .await?
+                .unwrap(),
+        );
+        drop(held);
+        assert_eq!(pool.0.available_permits(), 8 * MIB);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    async fn established_exchange(server_writes: bool) -> io::Result<()> {
+        use std::time::Duration;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+        };
+        const MIB: usize = 1024 * 1024;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (_, config, server) = loopback(32 * MIB, crate::STREAM_RECEIVE_WINDOW)?;
+            let client = config.connect().await?;
+            let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let crate::Request::Tcp(req) = server.accept().await? else {
+                panic!("expected TCP")
+            };
+            let remote = req.accept().await?;
+            poll_fn(|cx| local.recv.poll_confirm(cx)).await?;
+            let (mut stream, mut peer, pool) = if server_writes {
+                (remote, local, Pool::listener(64 * MIB))
+            } else {
+                (local, remote, UploadGroup::default().0)
+            };
+            stream.credit = Some(pool.writer());
+            let total = pool.0.available_permits();
+            let writers: Vec<_> = (0..32)
+                .map(|_| pool.writer().begin_bulk().unwrap())
+                .collect();
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let (mut app, (mut tcp, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let (input, output) = tcp.split();
+            let relay = stream.relay_tcp(input, output, |_| {}, |_| {});
+            let observe = async {
+                // Use up both the client and listener startup allowances.
+                let data = vec![7; 96 * 1024];
+                let mut got = vec![0; data.len()];
+                app.write_all(&data).await?;
+                peer.read_exact(&mut got).await?;
+                assert_eq!(got, data);
+                let held = pool
+                    .0
+                    .clone()
+                    .acquire_many_owned((8 * MIB) as u32)
+                    .await
+                    .unwrap();
+                let mut oldest = std::pin::pin!(pool.0.clone().acquire_owned());
+                assert!(futures_util::poll!(&mut oldest).is_pending());
+                // Both turns must work on this same established TCP stream.
+                for reply in [b"one", b"two"] {
+                    peer.write_all(b"query").await?;
+                    let mut request = [0; 5];
+                    app.read_exact(&mut request).await?;
+                    assert_eq!(&request, b"query");
+                    app.write_all(reply).await?;
+                    let mut buf = [0; 3];
+                    tokio::time::timeout(Duration::from_secs(1), peer.read_exact(&mut buf))
+                        .await
+                        .expect("established small reply stuck behind unrelated bulk grants")?;
+                    assert_eq!(&buf, reply);
+                    assert!(futures_util::poll!(&mut oldest).is_pending());
+                }
+                app.shutdown().await?;
+                assert_eq!(peer.read(&mut [0]).await?, 0);
+                peer.shutdown().await?;
+                assert_eq!(app.read(&mut [0]).await?, 0);
+                drop(held);
+                drop(oldest.await.unwrap());
+                Ok::<_, io::Error>(())
+            };
+            tokio::try_join!(relay, observe)?;
+            drop(writers);
+            // The final ACK may arrive after FIN.
+            drop(
+                pool.0
+                    .clone()
+                    .acquire_many_owned(total as u32)
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(pool.0.available_permits(), total);
+            Ok::<_, io::Error>(())
+        })
+        .await?
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
+    async fn established_listener_reply_can_use_parked_credit() -> io::Result<()> {
+        established_exchange(true).await
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
+    async fn established_client_reply_can_use_parked_credit() -> io::Result<()> {
+        established_exchange(false).await
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
     async fn relay_observes_tcp_fin_after_bulk_without_waiting_for_more_credit() -> io::Result<()> {
         use crate::Request;
         use std::time::Duration;
@@ -1186,7 +1373,7 @@ mod elasticity {
         distant: usize,
         busy: bool,
         held: Option<OwnedSemaphorePermit>,
-        // Outstanding prefixes count against the same target as parked
+        // Outstanding loans count against the same target as parked
         // permits, even while the group is temporarily inactive.
         lent: usize,
     }
@@ -1201,21 +1388,21 @@ mod elasticity {
         }
     }
 
-    // Only the startup loan needs a different return path. The hot bulk
+    // Only loans need a separate return path. The hot bulk
     // owner does not carry a new discriminator or check it on every ACK.
-    pub(super) struct Prefix {
+    pub(super) struct ParkedLoan {
         group: Arc<Group>,
         pub(super) bytes: Bytes,
         pub(super) permit: OwnedSemaphorePermit,
     }
 
-    impl AsRef<[u8]> for Prefix {
+    impl AsRef<[u8]> for ParkedLoan {
         fn as_ref(&self) -> &[u8] {
             &self.bytes
         }
     }
 
-    impl Drop for Prefix {
+    impl Drop for ParkedLoan {
         fn drop(&mut self) {
             let n = self.permit.num_permits();
             let mut s = self.group.state.lock().unwrap();
@@ -1353,18 +1540,28 @@ mod elasticity {
             None
         }
 
-        pub(super) fn start(self: &Arc<Self>, len: usize) -> Option<Prefix> {
-            let mut s = self.state.lock().unwrap();
+        pub(super) fn start(self: &Arc<Self>, len: usize) -> Option<ParkedLoan> {
             if self.listener_park.is_some() {
                 return None;
             }
+            self.lend(len, 1024 * 1024)
+        }
+
+        // Include all live prefix loans in this lower limit. Preserve
+        // most of the client's 1 MiB for fresh streams even under load.
+        pub(super) fn reply(self: &Arc<Self>, len: usize) -> Option<ParkedLoan> {
+            self.lend(len, 256 * 1024)
+        }
+
+        fn lend(self: &Arc<Self>, len: usize, limit: usize) -> Option<ParkedLoan> {
+            let mut s = self.state.lock().unwrap();
             let held = s.held.as_mut()?;
-            if len == 0 || held.num_permits() < (PARK - 1024 * 1024) + len {
+            if len == 0 || held.num_permits() < self.parked_bytes().saturating_sub(limit) + len {
                 return None;
             }
             let permit = held.split(len)?;
             s.lent += len;
-            Some(Prefix {
+            Some(ParkedLoan {
                 group: self.clone(),
                 bytes: Bytes::new(),
                 permit,
@@ -1794,6 +1991,83 @@ mod elasticity {
             drop((next, prefix, occupied, writers, guards));
             assert_eq!(shared.available_permits(), 48 * MIB);
             assert_eq!(pool.1.as_ref().unwrap().bytes.available_permits(), 16 * MIB);
+        }
+
+        #[cfg(feature = "server")]
+        #[tokio::test]
+        async fn replies_do_not_pass_an_existing_grant_or_take_opening_credit() {
+            for listener in [false, true] {
+                let pool = if listener {
+                    Pool::listener(64 * MIB)
+                } else {
+                    UploadGroup::default().0
+                };
+                let shared = &pool.0;
+                let total = shared.available_permits();
+                let group = pool.2.as_ref().unwrap();
+                let live: Vec<_> = (0..ENTER).map(|_| group.join(shared)).collect();
+                let mut writer = pool.writer();
+                writer.first = 0;
+                assert!(writer.reply_loan(512).is_none());
+                let mut holding = shared
+                    .clone()
+                    .try_acquire_many_owned((8 * MIB) as u32)
+                    .unwrap();
+                assert!(writer.reply_loan(0).is_none());
+                assert!(writer.reply_loan(1025).is_none());
+                writer.first = if listener { 1 } else { 56 * 1024 + 1 };
+                assert!(writer.reply_loan(512).is_none());
+                writer.first = 0;
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(
+                    writer
+                        .retain(&mut cx, 1024, |_| unreachable!())
+                        .is_pending()
+                );
+                assert!(writer.reply_loan(1).is_none());
+                drop(holding.split(1024).unwrap());
+                assert!(writer.reply_loan(1).is_none());
+                let Poll::Ready(Ok(data)) =
+                    writer.retain(&mut cx, 1024, |n| Bytes::from(vec![1; n]))
+                else {
+                    panic!("oldest grant lost")
+                };
+                assert_eq!(data.len(), 1024);
+                let mut loans: Vec<_> =
+                    (0..256).map(|_| writer.reply_loan(1024).unwrap()).collect();
+                assert!(writer.reply_loan(1).is_none());
+                if listener {
+                    let reserve = pool.1.as_ref().unwrap();
+                    assert_eq!(reserve.bytes.available_permits(), reserve.capacity);
+                    let mut fresh = pool.writer();
+                    let Poll::Ready(Ok(start)) =
+                        fresh.retain(&mut cx, 8192, |n| Bytes::from(vec![3; n]))
+                    else {
+                        panic!("new response queued")
+                    };
+                    assert_eq!(
+                        reserve.bytes.available_permits(),
+                        reserve.capacity - start.len()
+                    );
+                } else {
+                    let opening = group.start(8192).expect("start space remains");
+                    assert!(writer.reply_loan(1).is_none());
+                    drop(opening);
+                }
+                let mut kept = loans.pop().unwrap();
+                kept.bytes = Bytes::from(vec![2; 1024]);
+                let last = Bytes::from_owner(kept).slice(1023..);
+                assert!(writer.reply_loan(1).is_none());
+                // Lose and regain activity with loans still held.
+                drop(live);
+                assert_eq!(shared.available_permits(), total - 8 * MIB - 256 * 1024);
+                let live: Vec<_> = (0..ENTER).map(|_| group.join(shared)).collect();
+                assert!(writer.reply_loan(1).is_none());
+                drop(last);
+                assert!(writer.reply_loan(1024).is_some());
+                drop((data, holding, loans, live));
+                assert_eq!(shared.available_permits(), total);
+            }
         }
 
         #[cfg(feature = "server")]

@@ -197,7 +197,14 @@ impl Stream {
         if chunk.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let poll = credit::poll_chunk(cx, &mut self.send, &mut self.credit, chunk, allocation);
+        let poll = credit::poll_chunk(
+            cx,
+            &mut self.send,
+            &mut self.credit,
+            chunk,
+            allocation,
+            false,
+        );
         self.track_write(cx, poll.is_pending());
         let written = std::task::ready!(poll)?;
         #[cfg(windows)]

@@ -151,6 +151,8 @@ impl Optimisation {
 /// to construct a revision. A clone can start another independent engine.
 #[derive(Clone)]
 pub struct Config {
+    #[cfg(target_os = "linux")]
+    pub(crate) vision_runtime: Option<tokio::runtime::Handle>,
     pub(crate) optimisation: Optimisation,
     pub(crate) dns: Option<Arc<crate::dns::DnsConfig>>,
     pub(crate) inbounds: Vec<Inbound>,
@@ -170,6 +172,21 @@ impl Config {
     /// Start with the client runtime profile, no listeners and an implicit direct outbound.
     pub fn builder() -> ConfigBuilder {
         ConfigBuilder::default()
+    }
+
+    /// Select a caller-owned runtime for bulk Vision TCP work on Linux.
+    ///
+    /// The caller still drives admission and setup. A relay which has
+    /// already transferred 256 KiB moves on its next suspension. Both
+    /// runtimes must support I/O and timers and stay live until all
+    /// connections using this revision finish or the engine shuts down.
+    /// Stopping the second runtime cancels its relays without reconnecting.
+    /// No worker pool is created by the engine. Passing `None` (the
+    /// default) or the current runtime leaves the relay in place.
+    #[cfg(target_os = "linux")]
+    pub fn with_vision_relay_runtime(mut self, runtime: Option<tokio::runtime::Handle>) -> Self {
+        self.vision_runtime = runtime;
+        self
     }
 
     /// Allow up to four authenticated TCP sessions on this Hysteria2 route
@@ -302,6 +319,8 @@ impl Config {
                 default: input.routing.default,
             },
             indices: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            vision_runtime: None,
             hy_clients: HashMap::new(),
             #[cfg(feature = "hysteria2-inbound")]
             hy_servers: HashMap::new(),

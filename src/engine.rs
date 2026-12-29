@@ -34,6 +34,8 @@ pub(crate) type Stream = Box<dyn IoStream>;
 mod hysteria_pool;
 #[cfg(target_os = "linux")]
 mod local;
+#[cfg(target_os = "linux")]
+mod vision_executor;
 use hysteria_pool::Pool;
 
 pub(crate) struct Snapshot {
@@ -1188,7 +1190,16 @@ impl Flow {
         }
     }
 
-    pub async fn relay(&self, mut incoming: impl IoStream, mut outgoing: Stream) -> io::Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) async fn relay(&self, incoming: impl IoStream, outgoing: Stream) -> io::Result<()> {
+        self.relay_inline(incoming, outgoing).await
+    }
+
+    async fn relay_inline(
+        &self,
+        mut incoming: impl IoStream,
+        mut outgoing: Stream,
+    ) -> io::Result<()> {
         tokio::select! {
             _=self.cancel.cancelled()=>Ok(()),
             r=async {

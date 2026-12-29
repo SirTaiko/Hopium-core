@@ -194,6 +194,18 @@ fn outbound_pool_shares_the_upload_budget_without_changing_client_limits() {
             .build()
             .unwrap()
     };
+    assert_eq!(
+        Snapshot::share_upload_budget(&single(0)),
+        cfg!(feature = "hysteria2-client-pool")
+    );
+    let server = Config::builder()
+        .optimisation(Optimisation::Server)
+        .outbound("a", client(0))
+        .build()
+        .unwrap()
+        .with_hysteria2_tcp_pool("a", true)
+        .unwrap();
+    assert!(!Snapshot::share_upload_budget(&server));
     let strict = single(0).with_hysteria2_tcp_pool("a", false).unwrap();
     let opted = strict.clone().with_hysteria2_tcp_pool("a", true).unwrap();
     assert!(!Snapshot::share_upload_budget(&strict));

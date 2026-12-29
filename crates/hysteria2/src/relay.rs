@@ -200,7 +200,7 @@ impl Stream {
                     let size = block.capacity();
                     (block.freeze(), size)
                 };
-                let mut covered = false;
+                let mut lane_credit = None;
                 let reply_len = if replied.load(Ordering::Relaxed) {
                     replied.store(false, Ordering::Relaxed);
                     if n <= crate::credit::Writer::REPLY_LIMIT {
@@ -230,7 +230,7 @@ impl Stream {
                             allocation,
                             reply,
                             |data| match &activity {
-                                Some(active) if !covered => active.claim(data),
+                                Some(active) => active.claim(data, lane_credit.take()),
                                 _ => Some(data),
                             },
                         );
@@ -251,8 +251,7 @@ impl Stream {
                         // permit must precede the next shared request so
                         // other lanes can use the returned global grant.
                         let active = activity.as_ref().expect("active lane declined this grant");
-                        pending = active.share(&self.send, pending).await?;
-                        covered = true;
+                        lane_credit = active.reserve_lane(&self.send, pending.len()).await?;
                         continue;
                     };
                     if written == 0 {

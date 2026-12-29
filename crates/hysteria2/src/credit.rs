@@ -1276,6 +1276,121 @@ mod tests {
 
     #[cfg(all(feature = "server", target_os = "linux"))]
     #[tokio::test]
+    async fn compacted_suffix_keeps_its_lane_permit_after_waiting() -> io::Result<()> {
+        use tokio::io::AsyncReadExt;
+        const MIB: usize = 1024 * 1024;
+        const ALLOCATION: usize = 64 * 1024;
+        const TAIL: usize = 7;
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            let (_, config, server) = loopback(32 * MIB, crate::STREAM_RECEIVE_WINDOW)?;
+            let client = config.connect().await?;
+            let mut out = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let crate::Request::Tcp(req) = server.accept().await? else {
+                panic!("expected TCP")
+            };
+            let mut reader = req.accept().await?;
+            poll_fn(|cx| out.recv.poll_confirm(cx)).await?;
+            let pool = UploadGroup::default().0;
+            let a = UploadLane::with_capacity(ALLOCATION);
+            let b = UploadLane::with_capacity(ALLOCATION);
+            let active: Vec<_> = (0..32)
+                .map(|i| {
+                    pool.writer()
+                        .begin_path(true, Some(if i < 16 { a.clone() } else { b.clone() }))
+                        .unwrap()
+                })
+                .collect();
+            let mut w = pool.writer();
+            w.first = 0;
+            w.bulk = true;
+            let mut budget = Some(w);
+            let charge = || active[1].claim(Bytes::from(vec![2; ALLOCATION]), None);
+            let held = charge().unwrap();
+            let mut part = Bytes::from(vec![0x4a; ALLOCATION]).slice(ALLOCATION - TAIL..);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(matches!(
+                poll_offer(
+                    &mut cx,
+                    &mut out.send,
+                    &mut budget,
+                    &mut part,
+                    ALLOCATION,
+                    false,
+                    |d| active[0].claim(d, None)
+                ),
+                Poll::Ready(Ok(None))
+            ));
+            assert_eq!(pool.0.available_permits(), 8 * MIB);
+            drop(held);
+            // The retry must charge the compact copy actually handed to
+            // Quinn. The original TCP allocation is dropped immediately.
+            let mut ticket = active[0].reserve_lane(&out.send, part.len()).await?;
+            assert!(ticket.is_some());
+            // If ordinary credit is not ready yet, the lane remains
+            // reserved. Cancelling here must return just that reservation.
+            let occupied = pool
+                .0
+                .clone()
+                .try_acquire_many_owned((8 * MIB) as u32)
+                .unwrap();
+            assert!(
+                poll_offer(
+                    &mut cx,
+                    &mut out.send,
+                    &mut budget,
+                    &mut part,
+                    ALLOCATION,
+                    false,
+                    |d| active[0].claim(d, ticket.take())
+                )
+                .is_pending()
+            );
+            assert!(ticket.is_some());
+            assert!(charge().is_none());
+            drop(ticket.take());
+            assert!(charge().is_some());
+            ticket = active[0].reserve_lane(&out.send, part.len()).await?;
+            drop(occupied);
+            assert!(matches!(
+                poll_offer(
+                    &mut cx,
+                    &mut out.send,
+                    &mut budget,
+                    &mut part,
+                    ALLOCATION,
+                    false,
+                    |d| active[0].claim(d, ticket.take())
+                ),
+                Poll::Ready(Ok(Some(TAIL)))
+            ));
+            assert!(ticket.is_none());
+            drop(part);
+            // No yield to the QUIC driver between the write and this test.
+            assert_eq!(pool.0.available_permits(), 8 * MIB - TAIL);
+            assert!(
+                charge().is_none(),
+                "compacted QUIC suffix lost lane credit before ACK"
+            );
+            let mut received = [0; TAIL];
+            reader.read_exact(&mut received).await?;
+            assert_eq!(received, [0x4a; TAIL]);
+            drop(
+                pool.0
+                    .clone()
+                    .acquire_many_owned((8 * MIB) as u32)
+                    .await
+                    .unwrap(),
+            );
+            assert!(charge().is_some());
+            drop(active);
+            assert_eq!(pool.0.available_permits(), 32 * MIB);
+            Ok::<_, io::Error>(())
+        })
+        .await?
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
     async fn upload_wait_does_not_monopolize_a_global_grant() -> io::Result<()> {
         use std::{task::Waker, time::Duration};
         use tokio::io::AsyncReadExt;
@@ -1318,12 +1433,14 @@ mod tests {
                         out: &mut SendStream,
                         b: &mut Option<Writer>,
                         v: &mut Bytes| {
-                poll_offer(cx, out, b, v, BODY, false, |d| guards[0].claim(d))
+                poll_offer(cx, out, b, v, BODY, false, |d| guards[0].claim(d, None))
             };
             let mut cx = Context::from_waker(Waker::noop());
             assert!(call(&mut cx, &mut stream.send, &mut budget, &mut input).is_pending());
             // With the ordinary permit missing the whole peer allowance must be free.
-            let charged = guards[0].claim(Bytes::from(vec![1; 2 * BODY])).unwrap();
+            let charged = guards[0]
+                .claim(Bytes::from(vec![1; 2 * BODY]), None)
+                .unwrap();
             let last = charged.slice(..1);
             drop(charged);
             drop(held);
@@ -1334,14 +1451,18 @@ mod tests {
             assert_eq!(input.len(), BODY);
             assert_eq!(pool.0.available_permits(), 8 * MIB);
             {
-                let mut wait = std::pin::pin!(guards[0].share(&stream.send, input.clone()));
+                let mut wait = std::pin::pin!(guards[0].reserve_lane(&stream.send, input.len()));
                 assert!(futures_util::poll!(&mut wait).is_pending());
                 let next = pool
                     .0
                     .clone()
                     .try_acquire_many_owned((8 * MIB) as u32)
                     .unwrap();
-                assert!(guards[16].claim(Bytes::from(vec![3; 2 * BODY])).is_some());
+                assert!(
+                    guards[16]
+                        .claim(Bytes::from(vec![3; 2 * BODY]), None)
+                        .is_some()
+                );
                 drop(next);
             }
             drop(last);
@@ -1393,11 +1514,8 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let data = guards[0]
-            .share(&writer.send, Bytes::from(vec![0x11; 4 * MIB]))
-            .await?;
-        let mut task =
-            std::pin::pin!(guards[1].share(&writer.send, Bytes::from_static(&[0x72; 128])));
+        let data = guards[0].reserve_lane(&writer.send, 4 * MIB).await?;
+        let mut task = std::pin::pin!(guards[1].reserve_lane(&writer.send, 128));
         assert!(futures_util::poll!(&mut task).is_pending());
         assert_eq!(pool.0.available_permits(), 8 * MIB);
         reader.recv.confirmed().stop(7u32.into()).unwrap();
@@ -1876,18 +1994,33 @@ mod elasticity {
 
         // Test the actual grant. If it would block, dropping these bytes
         // immediately returns the common permit. Other lanes can run.
-        pub(crate) fn claim(&self, bytes: Bytes) -> Option<Bytes> {
-            let Some(lane) = &self.lane else {
-                return Some(bytes);
+        pub(crate) fn claim(
+            &self,
+            bytes: Bytes,
+            reserved: Option<OwnedSemaphorePermit>,
+        ) -> Option<Bytes> {
+            // Even after waiting, charge the owner sent to Quinn. A
+            // compact suffix need not reference the input allocation.
+            let permit = if let Some(mut permit) = reserved {
+                if bytes.len() == permit.num_permits() {
+                    permit
+                } else {
+                    // Return any excess, or retry a larger offer without
+                    // holding an undersized reservation.
+                    permit.split(bytes.len())?
+                }
+            } else {
+                let Some(lane) = &self.lane else {
+                    return Some(bytes);
+                };
+                if bytes.is_empty() || bytes.len() > lane.size || !self.contended(lane) {
+                    return Some(bytes);
+                }
+                lane.allowance
+                    .clone()
+                    .try_acquire_many_owned(bytes.len() as u32)
+                    .ok()?
             };
-            if bytes.is_empty() || bytes.len() > lane.size || !self.contended(lane) {
-                return Some(bytes);
-            }
-            let permit = lane
-                .allowance
-                .clone()
-                .try_acquire_many_owned(bytes.len() as u32)
-                .ok()?;
             Some(Bytes::from_owner(HeldForLane {
                 bytes,
                 _permit: permit,
@@ -1915,33 +2048,30 @@ mod elasticity {
         // Only a writer turned away by its own lane waits here. No
         // global credit is held during the wait. STOP_SENDING or a lost
         // connection must still interrupt this write.
-        pub(crate) async fn share(&self, send: &SendStream, bytes: Bytes) -> io::Result<Bytes> {
+        pub(crate) async fn reserve_lane(
+            &self,
+            send: &SendStream,
+            len: usize,
+        ) -> io::Result<Option<OwnedSemaphorePermit>> {
             let Some(lane) = &self.lane else {
-                return Ok(bytes);
+                return Ok(None);
             };
-            if bytes.is_empty() || bytes.len() > lane.size || !self.contended(lane) {
-                return Ok(bytes);
+            if len == 0 || len > lane.size || !self.contended(lane) {
+                return Ok(None);
             }
-            let n = bytes.len() as u32;
-            let ticket = match lane.allowance.clone().try_acquire_many_owned(n) {
-                Ok(grant) => grant,
-                Err(_) => tokio::select! {
-                    biased;
-                    e = send.stopped() => return Err(match e {
-                        Ok(Some(code)) => quinn::WriteError::Stopped(code),
-                        Ok(None) => quinn::WriteError::ClosedStream,
-                        Err(e) => e.into(),
-                    }.into()),
-                    next = self.wait_share(lane, n) => match next {
-                        Some(x) => x,
-                        None => return Ok(bytes),
-                    }
-                },
-            };
-            Ok(Bytes::from_owner(HeldForLane {
-                bytes,
-                _permit: ticket,
-            }))
+            let n = len as u32;
+            if let Ok(grant) = lane.allowance.clone().try_acquire_many_owned(n) {
+                return Ok(Some(grant));
+            }
+            tokio::select! {
+                biased;
+                e = send.stopped() => Err(match e {
+                    Ok(Some(code)) => quinn::WriteError::Stopped(code),
+                    Ok(None) => quinn::WriteError::ClosedStream,
+                    Err(e) => e.into(),
+                }.into()),
+                next = self.wait_share(lane,n) => Ok(next),
+            }
         }
     }
 
@@ -2154,6 +2284,36 @@ mod elasticity {
     mod tests {
         use super::*;
         const MIB: usize = 1024 * 1024;
+
+        #[tokio::test]
+        async fn reserved_lane_tracks_the_actual_grant_across_resize_and_cancel() {
+            let pool = UploadGroup::default().0;
+            let tx = &pool.0;
+            let group = pool.2.as_ref().unwrap();
+            let a = UploadLane::with_capacity(512);
+            let b = UploadLane::with_capacity(512);
+            let active: Vec<_> = (0..ENTER)
+                .map(|i| group.register(tx, true, Some(if i < 2 { a.clone() } else { b.clone() })))
+                .collect();
+            let claim = |n| Bytes::from(vec![0x16; n]);
+            let ticket = active[0].wait_share(&a, 128).await;
+            assert_eq!(a.allowance.available_permits(), 384);
+            assert!(active[0].claim(claim(256), ticket).is_none());
+            assert_eq!(a.allowance.available_permits(), 512);
+            let ticket = active[0].wait_share(&a, 256).await;
+            let retained = active[0].claim(claim(128), ticket).unwrap();
+            assert_eq!(a.allowance.available_permits(), 384);
+            let slice = retained.slice(..1);
+            drop(retained);
+            assert!(active[1].claim(claim(385), None).is_none());
+            assert_eq!(a.allowance.available_permits(), 384);
+            drop(slice);
+            assert_eq!(a.allowance.available_permits(), 512);
+            let ticket = active[0].wait_share(&a, 512).await;
+            assert_eq!(a.allowance.available_permits(), 0);
+            drop(ticket);
+            assert_eq!(a.allowance.available_permits(), 512);
+        }
 
         #[tokio::test]
         async fn pooled_upload_requires_two_multiplexed_connections() {

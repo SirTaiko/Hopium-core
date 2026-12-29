@@ -40,9 +40,11 @@ impl Datagrams<'_> {
             return Err(SendDatagramError::TooLarge);
         }
         if drop {
-            self.conn
-                .datagrams
-                .make_space_for(data.len(), send_buffer_size);
+            self.conn.datagrams.make_space_for(
+                data.len(),
+                send_buffer_size,
+                &mut self.conn.stats.datagram_tx_evicted,
+            );
         } else if !self
             .conn
             .datagrams
@@ -60,9 +62,9 @@ impl Datagrams<'_> {
         let Some(max_datagram_size) = self.max_size() else {
             return;
         };
-        if !self.conn.datagrams.drop_oversized(max_datagram_size)
-            || !self.conn.datagrams.send_blocked
-        {
+        let dropped = self.conn.datagrams.drop_oversized(max_datagram_size);
+        self.conn.stats.datagram_tx_oversized += dropped;
+        if dropped == 0 || !self.conn.datagrams.send_blocked {
             return;
         }
 
@@ -125,6 +127,7 @@ impl DatagramState {
         &mut self,
         datagram: Datagram,
         window: &Option<usize>,
+        evicted: &mut u64,
     ) -> Result<bool, TransportError> {
         let window = match window {
             None => {
@@ -145,17 +148,19 @@ impl DatagramState {
         while self.incoming.memory_used() + size_with_overhead > window {
             debug!("dropping stale datagram");
             self.recv();
+            *evicted += 1;
         }
 
         self.incoming.push_back(datagram);
         Ok(was_empty)
     }
 
-    fn make_space_for(&mut self, datagram_len: usize, send_buffer_size: usize) {
+    fn make_space_for(&mut self, datagram_len: usize, send_buffer_size: usize, evicted: &mut u64) {
         while !self.has_send_buffer_space(datagram_len, send_buffer_size) {
             let Some(prev) = self.outgoing.pop_front() else {
                 break;
             };
+            *evicted += 1;
             trace!(len = prev.data.len(), "dropping outgoing datagram");
         }
     }
@@ -175,12 +180,12 @@ impl DatagramState {
 
     /// Discard outgoing datagrams with a payload larger than `max_payload` bytes
     ///
-    /// Returns whether any datagrams were dropped.
+    /// Returns the number of datagrams removed from the outgoing queue.
     ///
     /// Used to ensure that reductions in MTU don't get us stuck in a state where we have a datagram
     /// queued but can't send it.
-    pub(super) fn drop_oversized(&mut self, max_payload: usize) -> bool {
-        let mut dropped_any = false;
+    pub(super) fn drop_oversized(&mut self, max_payload: usize) -> u64 {
+        let mut dropped = 0;
         self.outgoing.queue.retain(|datagram| {
             let result = datagram.data.len() <= max_payload;
             if !result {
@@ -190,11 +195,11 @@ impl DatagramState {
                     max_payload
                 );
                 self.outgoing.payload_bytes -= datagram.data.len();
-                dropped_any = true;
+                dropped += 1;
             }
             result
         });
-        dropped_any
+        dropped
     }
 
     /// Attempt to write a datagram frame into `buf`, consuming it from `self.outgoing`
@@ -275,7 +280,9 @@ mod tests {
         state.outgoing.push_back(Datagram {
             data: Bytes::from_static(&[0; 2]),
         });
-        state.make_space_for(4, 10 + 2 * size_of::<Datagram>());
+        let mut evicted = 0;
+        state.make_space_for(4, 10 + 2 * size_of::<Datagram>(), &mut evicted);
+        assert_eq!(evicted, 1);
 
         assert_eq!(state.outgoing.queue.len(), 1);
         assert_eq!(state.outgoing.queue[0].data.len(), 2);
@@ -290,7 +297,9 @@ mod tests {
         });
         state.outgoing.payload_bytes = usize::MAX - 1;
 
-        state.make_space_for(2, usize::MAX);
+        let mut evicted = 0;
+        state.make_space_for(2, usize::MAX, &mut evicted);
+        assert_eq!(evicted, 1);
 
         assert!(state.outgoing.is_empty());
         assert_eq!(state.outgoing.payload_bytes, usize::MAX - 2);
@@ -305,7 +314,9 @@ mod tests {
         let window = 2 * size_of::<Datagram>();
 
         assert!(!state.has_send_buffer_space(0, window));
-        state.make_space_for(0, window);
+        let mut evicted = 0;
+        state.make_space_for(0, window, &mut evicted);
+        assert_eq!(evicted, 1);
         assert_eq!(state.outgoing.queue.len(), 1);
         assert!(state.has_send_buffer_space(0, window));
         state.outgoing.push_back(Datagram { data: Bytes::new() });
@@ -327,7 +338,8 @@ mod tests {
             data: Bytes::from_static(&[0; 11]),
         });
 
-        assert!(state.drop_oversized(10));
+        assert_eq!(state.drop_oversized(10), 1);
+        assert_eq!(state.drop_oversized(10), 0);
 
         assert_eq!(state.outgoing.queue.len(), 1);
         assert_eq!(state.outgoing.queue[0].data.len(), 10);

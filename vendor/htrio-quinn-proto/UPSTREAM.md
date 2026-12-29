@@ -80,3 +80,6 @@ Run the protocol tests from this directory with
 allowed multiple UDP segments after applying the transport policy and the
 socket limit. It is independent of temporary pacing limits. HY2 uses this
 observation when negotiating stream turns during authentication.
+- Count incoming and outgoing DATAGRAM frames evicted by buffer pressure,
+  separately from queued frames that no longer fit a changed path. Preserve
+  wire handling, admission, queue sizes and writer notifications.

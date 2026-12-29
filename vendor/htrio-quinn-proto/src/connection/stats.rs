@@ -174,6 +174,12 @@ pub struct ConnectionStats {
     pub frame_tx: FrameStats,
     /// Statistics about frames received on a connection
     pub frame_rx: FrameStats,
+    /// Older outgoing DATAGRAM frames evicted to admit a new one
+    pub datagram_tx_evicted: u64,
+    /// Older incoming DATAGRAM frames evicted to admit a new one
+    pub datagram_rx_evicted: u64,
+    /// Queued DATAGRAM frames discarded when the path payload limit decreased
+    pub datagram_tx_oversized: u64,
     /// Statistics related to the current transmission path
     pub path: PathStats,
 }

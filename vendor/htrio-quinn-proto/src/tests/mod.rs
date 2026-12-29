@@ -2505,6 +2505,10 @@ fn datagram_recv_buffer_overflow() {
     pair.drive();
     assert_eq!(pair.server_datagrams(server_ch).recv().unwrap(), DATA1);
     assert_matches!(pair.server_datagrams(server_ch).recv(), None);
+    let stats = pair.server_conn_mut(server_ch).stats();
+    assert_eq!(stats.datagram_rx_evicted, 1);
+    assert_eq!(stats.datagram_tx_evicted, 0);
+    assert_eq!(stats.datagram_tx_oversized, 0);
 }
 
 #[test]
@@ -2546,6 +2550,14 @@ fn datagram_send_buffer_overflow() {
         );
     }
     assert_matches!(pair.server_datagrams(server_ch).recv(), None);
+    let stats = pair.client_conn_mut(client_ch).stats();
+    assert_eq!(stats.datagram_tx_evicted, 8);
+    assert_eq!(stats.datagram_rx_evicted, 0);
+    assert_eq!(stats.datagram_tx_oversized, 0);
+    assert_eq!(
+        pair.client_conn_mut(client_ch).stats().datagram_tx_evicted,
+        8
+    );
 }
 
 #[test]
@@ -4328,9 +4340,10 @@ fn path_changes_unblock_oversized_datagrams() {
         assert!(old_max > 1200);
         let empty_space = pair.server_datagrams(server_ch).send_buffer_space();
         let data = Bytes::from(vec![42; old_max]);
+        let mut queued = 0;
         loop {
             match pair.server_datagrams(server_ch).send(data.clone(), false) {
-                Ok(()) => {}
+                Ok(()) => queued += 1,
                 Err(SendDatagramError::Blocked(_)) => break,
                 Err(error) => panic!("unexpected send error: {error}"),
             }
@@ -4366,6 +4379,11 @@ fn path_changes_unblock_oversized_datagrams() {
         }
 
         assert!(pair.server_datagrams(server_ch).max_size().unwrap() < old_max);
+        let stats = pair.server_conn_mut(server_ch).stats();
+        assert!(queued > 0);
+        assert_eq!(stats.datagram_tx_oversized, queued);
+        assert_eq!(stats.datagram_tx_evicted, 0);
+        assert_eq!(stats.datagram_rx_evicted, 0);
         assert_eq!(
             pair.server_datagrams(server_ch).send_buffer_space(),
             empty_space

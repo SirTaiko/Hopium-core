@@ -190,6 +190,27 @@ pub(crate) struct Router {
     next: AtomicU32,
 }
 
+// One router per QUIC connection. Reporting here avoids attributing the
+// same transport loss to each UDP association sharing the connection.
+impl Drop for Router {
+    fn drop(&mut self) {
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let stats = self.conn.stats();
+            if stats.datagram_tx_evicted != 0
+                || stats.datagram_rx_evicted != 0
+                || stats.datagram_tx_oversized != 0
+            {
+                tracing::debug!(
+                    tx_evicted = stats.datagram_tx_evicted,
+                    rx_evicted = stats.datagram_rx_evicted,
+                    tx_oversized = stats.datagram_tx_oversized,
+                    "Hysteria2 QUIC datagram drops"
+                );
+            }
+        }
+    }
+}
+
 impl Router {
     pub(crate) fn new(conn: quinn::Connection, udp_burst: bool) -> Arc<Self> {
         Arc::new(Self {

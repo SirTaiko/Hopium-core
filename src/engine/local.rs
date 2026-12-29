@@ -1,6 +1,8 @@
 // Keep local queues small until multiple live producers have crossed
 // the payload threshold. No extra FD and no detached tuning task.
-use super::{Meter, TcpStream, enable_local_hy2_batches, tune_hy2_local_producer};
+#[cfg(feature = "hysteria2-inbound")]
+use super::Meter;
+use super::{TcpStream, enable_local_hy2_batches, tune_hy2_local_producer};
 use crate::sniff::Replay;
 use std::{
     io::{self, IoSlice},

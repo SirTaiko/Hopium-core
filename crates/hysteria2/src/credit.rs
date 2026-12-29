@@ -272,15 +272,30 @@ impl Writer {
     pub(crate) const REPLY_LIMIT: usize = 1024;
 
     #[cfg(target_os = "linux")]
+    fn opening_left(&self) -> usize {
+        if self.reserve.is_some() {
+            self.first
+        } else {
+            self.first.saturating_sub(56 * 1024)
+        }
+    }
+
+    // One TCP read can straddle the last few bytes of opening credit.
+    // Qualify only the exact suffix, once, and never its later fragments.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reply_suffix(&self, len: usize) -> usize {
+        len.saturating_sub(self.opening_left())
+    }
+
+    #[cfg(target_os = "linux")]
     fn reply_loan(&self, len: usize) -> Option<elasticity::ParkedLoan> {
         // Keep startup credit and FIFO ownership unchanged. A return
         // message can only use spare parked permits, never an older
         // writer's place or the listener's opening reserve.
-        let opening_end = if self.reserve.is_some() { 0 } else { 56 * 1024 };
         if len == 0
             || len > Self::REPLY_LIMIT
             || self.queued.is_some()
-            || self.first > opening_end
+            || self.opening_left() != 0
             || self.permits.available_permits() >= len
         {
             return None;
@@ -952,6 +967,95 @@ mod tests {
         drop(held);
         assert_eq!(pool.0.available_permits(), 8 * MIB);
         Ok(())
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    async fn crosses_startup_boundary(server_writes: bool) -> io::Result<()> {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const MIB: usize = 1024 * 1024;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (_, config, server) = loopback(32 * MIB, crate::STREAM_RECEIVE_WINDOW)?;
+            let client = config.connect().await?;
+            let mut local = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let crate::Request::Tcp(req) = server.accept().await? else {
+                panic!("expected TCP")
+            };
+            let remote = req.accept().await?;
+            poll_fn(|cx| local.recv.poll_confirm(cx)).await?;
+            let (mut stream, mut peer, pool) = if server_writes {
+                (remote, local, Pool::listener(64 * MIB))
+            } else {
+                (local, remote, UploadGroup::default().0)
+            };
+            let mut writer = pool.writer();
+            // The first byte is still covered by the opening allowance.
+            // Neither half can obtain any ordinary FIFO credit here.
+            writer.first = if server_writes { 1 } else { 56 * 1024 + 1 };
+            stream.credit = Some(writer);
+            let total = pool.0.available_permits();
+            let guards: Vec<_> = (0..32)
+                .map(|_| pool.writer().begin_bulk().unwrap())
+                .collect();
+            let held = pool
+                .0
+                .clone()
+                .try_acquire_many_owned((8 * MIB) as u32)
+                .unwrap();
+            let mut oldest = std::pin::pin!(pool.0.clone().acquire_owned());
+            assert!(futures_util::poll!(&mut oldest).is_pending());
+            // The in-memory socket makes the read boundary deterministic.
+            let (mut app, pipe) = tokio::io::duplex(128);
+            let (read, write) = tokio::io::split(pipe);
+            let relay = stream.relay_tcp(read, write, |_| {}, |_| {});
+            let observe = async {
+                peer.write_all(b"query").await?;
+                let mut query = [0; 5];
+                app.read_exact(&mut query).await?;
+                assert_eq!(&query, b"query");
+                app.write_all(b"complete").await?;
+                let mut first = [0];
+                peer.read_exact(&mut first).await?;
+                assert_eq!(&first, b"c");
+                let mut rest = [0; 7];
+                tokio::time::timeout(Duration::from_secs(1), peer.read_exact(&mut rest))
+                    .await
+                    .expect("reply suffix stranded at startup boundary")?;
+                assert_eq!(&rest, b"omplete");
+                assert!(futures_util::poll!(&mut oldest).is_pending());
+                app.shutdown().await?;
+                assert_eq!(peer.read(&mut [0]).await?, 0);
+                peer.shutdown().await?;
+                assert_eq!(app.read(&mut [0]).await?, 0);
+                drop(held);
+                drop(oldest.await.unwrap());
+                Ok::<_, io::Error>(())
+            };
+            tokio::try_join!(relay, observe)?;
+            drop(guards);
+            drop(
+                pool.0
+                    .clone()
+                    .acquire_many_owned(total as u32)
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(pool.0.available_permits(), total);
+            Ok::<_, io::Error>(())
+        })
+        .await?
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
+    async fn reply_crosses_listener_startup_boundary() -> io::Result<()> {
+        crosses_startup_boundary(true).await
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
+    async fn reply_crosses_client_startup_boundary() -> io::Result<()> {
+        crosses_startup_boundary(false).await
     }
 
     #[cfg(all(feature = "server", target_os = "linux"))]

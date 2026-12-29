@@ -201,10 +201,16 @@ impl Stream {
                     (block.freeze(), size)
                 };
                 let mut covered = false;
-                let in_reply = replied.load(Ordering::Relaxed);
-                if in_reply {
+                let reply_len = if replied.load(Ordering::Relaxed) {
                     replied.store(false, Ordering::Relaxed);
-                }
+                    if n <= crate::credit::Writer::REPLY_LIMIT {
+                        self.credit.as_ref().map_or(0, |w| w.reply_suffix(n))
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
                 while !pending.is_empty() {
                     #[cfg(feature = "server")]
                     let share = bulk
@@ -215,9 +221,7 @@ impl Stream {
                     #[cfg(not(feature = "server"))]
                     let share = false;
                     let written = write_turn(share, |cx| {
-                        let reply = in_reply
-                            && pending.len() == n
-                            && n <= crate::credit::Writer::REPLY_LIMIT;
+                        let reply = pending.len() == reply_len;
                         let result = crate::credit::poll_offer(
                             cx,
                             &mut self.send,

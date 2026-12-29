@@ -363,6 +363,8 @@ impl ClientConfig {
         });
         Ok(Client {
             lifetime: Arc::new(Lifetime {
+                #[cfg(target_os = "linux")]
+                lane: Default::default(),
                 streams: AtomicUsize::new(0),
                 #[cfg(windows)]
                 long_upload: crate::windows_timer::eligible(conn.min_rtt(), congestion),
@@ -383,6 +385,10 @@ impl ClientConfig {
 }
 
 pub(crate) struct Lifetime {
+    // A single ledger for all eligible TCP producers of this connection.
+    // The ledger owns no connection handles or background tasks.
+    #[cfg(target_os = "linux")]
+    pub(super) lane: std::sync::OnceLock<Arc<crate::credit::UploadLane>>,
     streams: AtomicUsize,
     #[cfg(windows)]
     pub(super) long_upload: bool,

@@ -225,3 +225,51 @@ fn outbound_pool_shares_the_upload_budget_without_changing_client_limits() {
         .unwrap();
     assert!(Snapshot::share_upload_budget(&many));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pooled_reads_require_a_local_client_group_without_a_bandwidth_limit() {
+    use crate::options::{Hysteria2Client, Inbound, Outbound};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    let proxy = |ip| Inbound::socks(SocketAddr::new(ip, 0));
+    let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let loop6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let wildcard = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+    let other = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let build = |addresses: &[IpAddr], profile, policy, up, down, many| {
+        let client = || {
+            let mut c = Hysteria2Client::new(SocketAddr::new(local, 443), "fixture");
+            c.tls.server_name = "localhost".into();
+            c.transport.up_mbps = up;
+            c.transport.down_mbps = down;
+            Outbound::Hysteria2(c)
+        };
+        let mut builder = Config::builder().optimisation(profile);
+        for (index, ip) in addresses.iter().enumerate() {
+            builder = builder.inbound(format!("app{index}"), proxy(*ip));
+        }
+        builder = builder.outbound("hy", client());
+        if many {
+            builder = builder.outbound("second", client());
+        }
+        let cfg = builder
+            .build()
+            .unwrap()
+            .with_hysteria2_tcp_pool("hy", policy)
+            .unwrap();
+        Snapshot::use_pooled_loopback(&cfg)
+    };
+    let client = Optimisation::Client;
+    assert!(build(&[local], client, true, 0, 0, false));
+    assert!(build(&[local, loop6], client, true, 0, 0, false));
+    assert!(!build(&[], client, true, 0, 0, false));
+    assert!(!build(&[other], client, true, 0, 0, false));
+    assert!(!build(&[local, wildcard], client, true, 0, 0, false));
+    assert!(!build(&[local, other], client, true, 0, 0, false));
+    assert!(!build(&[local], client, false, 0, 0, false));
+    assert!(!build(&[local], client, true, 100, 0, false));
+    assert!(!build(&[local], client, true, 0, 100, false));
+    assert!(!build(&[local], client, true, 0, 0, true));
+    assert!(!build(&[local], Optimisation::Server, true, 0, 0, false));
+}

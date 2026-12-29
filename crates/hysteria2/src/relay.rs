@@ -91,10 +91,31 @@ impl Stream {
         &mut self,
         local: bool,
     ) -> impl Fn() -> bool + Send + Sync + Unpin + use<> {
-        let hint = self.credit.as_mut().filter(|_| local).map(|writer| {
-            writer.local_limit = 512 * 1024;
-            writer.bulk_hint()
-        });
+        self.tcp_source_batches(local, false)
+    }
+
+    /// Enrol a local producer. A pooled route uses a smaller ceiling
+    /// and the same hint for its deferred receive-buffer policy.
+    #[doc(hidden)]
+    pub fn tcp_source_batches(
+        &mut self,
+        local: bool,
+        pooled: bool,
+    ) -> impl Fn() -> bool + Send + Sync + Unpin + use<> {
+        let single = pooled && !local && self._client.is_some();
+
+        let hint = self
+            .credit
+            .as_mut()
+            .filter(|_| local || single)
+            .map(|writer| {
+                writer.local_limit = if local {
+                    512 * 1024
+                } else {
+                    crate::credit::POOLED_READ
+                };
+                writer.bulk_hint()
+            });
         move || hint.as_ref().is_some_and(|active| active())
     }
 
@@ -114,6 +135,7 @@ impl Stream {
         // one-way writes. The flag carries no credit or data.
         use std::sync::atomic::{AtomicBool, Ordering};
         let replied = AtomicBool::new(false);
+        let meter = self.credit.as_ref().and_then(|w| w.reply_meter());
         let upload = async {
             // The Linux client shares its retransmission budget across
             // multiple outbounds. Avoid a separate FIFO wait per 32 KiB.
@@ -178,6 +200,7 @@ impl Stream {
                     let size = block.capacity();
                     (block.freeze(), size)
                 };
+                let mut covered = false;
                 let in_reply = replied.load(Ordering::Relaxed);
                 if in_reply {
                     replied.store(false, Ordering::Relaxed);
@@ -195,13 +218,17 @@ impl Stream {
                         let reply = in_reply
                             && pending.len() == n
                             && n <= crate::credit::Writer::REPLY_LIMIT;
-                        let result = crate::credit::poll_chunk(
+                        let result = crate::credit::poll_offer(
                             cx,
                             &mut self.send,
                             &mut self.credit,
                             &mut pending,
                             allocation,
                             reply,
+                            |data| match &activity {
+                                Some(active) if !covered => active.claim(data),
+                                _ => Some(data),
+                            },
                         );
                         Self::writer_waiting(
                             self._client.as_deref(),
@@ -215,18 +242,46 @@ impl Stream {
                     {
                         bulk = self._client.is_none();
                     }
+                    let Some(written) = written else {
+                        // This lane already has too much pending. Its own
+                        // permit must precede the next shared request so
+                        // other lanes can use the returned global grant.
+                        let active = activity.as_ref().expect("active lane declined this grant");
+                        pending = active.share(&self.send, pending).await?;
+                        covered = true;
+                        continue;
+                    };
                     if written == 0 {
                         return Err(io::ErrorKind::WriteZero.into());
                     }
                     if initial != 0 {
                         initial = initial.saturating_sub(written);
+                        if initial == 0
+                            && activity.is_none()
+                            && self.credit.as_ref().is_some_and(|w| !w.may_join())
+                        {
+                            // Stay on ordinary reads. Recheck by bytes served,
+                            // without queuing a permit or a timer for a reply.
+                            initial = crate::credit::Active::WARMUP;
+                        }
                         if initial == 0 {
                             let times = self.send.path_delays();
                             let near = crate::credit::Active::near(times);
                             if let Some(active) = &mut activity {
                                 active.update(near);
                             } else {
-                                activity = self.credit.as_mut().and_then(|w| w.begin_path(near));
+                                let lane = if maximum == crate::credit::POOLED_READ {
+                                    self._client.as_ref().map(|client| {
+                                        client
+                                            .lane
+                                            .get_or_init(crate::credit::UploadLane::new)
+                                            .clone()
+                                    })
+                                } else {
+                                    None
+                                };
+                                activity =
+                                    self.credit.as_mut().and_then(|w| w.begin_path(near, lane));
                             }
                             if activity.is_some() {
                                 initial = crate::credit::Active::RECHECK;
@@ -242,6 +297,7 @@ impl Stream {
             }
         };
         let download = async {
+            let mut observer = meter;
             std::future::poll_fn(|cx| self.recv.poll_confirm(cx)).await?;
             let recv = self.recv.confirmed();
             // Ordered chunks can span multiple QUIC packets. Don't take more
@@ -254,9 +310,13 @@ impl Stream {
             };
             while let Some(n) = recv.read_chunks(&mut chunks[..limit]).await? {
                 let batch = &mut chunks[..n];
-                received(batch.iter().map(|b| b.len()).sum());
+                let bytes = batch.iter().map(|b| b.len()).sum();
+                received(bytes);
                 write_batch(&mut output, batch).await?;
                 replied.store(true, Ordering::Relaxed);
+                if let Some(obs) = observer.as_mut() {
+                    obs.delivered(bytes);
+                }
                 batch.fill(Bytes::new());
             }
             output.shutdown().await

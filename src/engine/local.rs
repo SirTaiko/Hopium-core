@@ -25,18 +25,86 @@ impl Socket for &mut Meter {
     }
 }
 
+// A shared client route must not lock every accepted TCP socket to
+// a small receive buffer. Leave autotuning alone for short producers
+// and sample infrequently only while the whole group is busy.
+const POOLED_WARMUP: usize = 256 * 1024;
+const POOLED_RECHECK: usize = 1024 * 1024;
+const POOLED_RCVBUF: usize = 512 * 1024;
+
+enum Tuning {
+    Local { active: bool },
+    Pooled { left: usize },
+    Finished,
+}
+
+impl Tuning {
+    fn before_read<'a>(&mut self, busy: bool, socket: impl FnOnce() -> Option<&'a TcpStream>) {
+        match self {
+            Self::Local { active } if *active != busy => {
+                if let Some(tcp) = socket() {
+                    if busy {
+                        let _ = enable_local_hy2_batches(tcp);
+                    } else {
+                        tune_hy2_local_producer(tcp);
+                    }
+                }
+                *active = busy;
+            }
+            Self::Pooled { left: 0 } if busy => {
+                let Some(tcp) = socket() else {
+                    *self = Self::Finished;
+                    return;
+                };
+                let socket = socket2::SockRef::from(tcp);
+                // Linux reports twice the requested SO_RCVBUF. Setting
+                // the option disables growth for the life of this socket.
+                match socket.recv_buffer_size() {
+                    Ok(size) if size <= 2 * POOLED_RCVBUF => {
+                        *self = Self::Pooled {
+                            left: POOLED_RECHECK,
+                        };
+                    }
+                    Ok(_) => {
+                        let _ = socket.set_recv_buffer_size(POOLED_RCVBUF);
+                        *self = Self::Finished;
+                    }
+                    Err(_) => *self = Self::Finished,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn consumed(&mut self, n: usize) {
+        if let Self::Pooled { left } = self {
+            *left = left.saturating_sub(n);
+        }
+    }
+}
+
 pub(super) struct Producer<T, F> {
     inner: T,
     busy: F,
-    applied: bool,
+    tuning: Tuning,
 }
 
 impl<T, F> Producer<T, F> {
+    pub(super) fn pooled(inner: T, busy: F) -> Self {
+        Self {
+            inner,
+            busy,
+            tuning: Tuning::Pooled {
+                left: POOLED_WARMUP,
+            },
+        }
+    }
+
     pub(super) fn new(inner: T, busy: F) -> Self {
         Self {
             inner,
             busy,
-            applied: false,
+            tuning: Tuning::Local { active: false },
         }
     }
 }
@@ -48,18 +116,12 @@ impl<T: Socket + AsyncRead + Unpin, F: Fn() -> bool + Unpin> AsyncRead for Produ
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let wanted = (this.busy)();
-        if wanted != this.applied {
-            if let Some(tcp) = this.inner.socket() {
-                if wanted {
-                    let _ = enable_local_hy2_batches(tcp);
-                } else {
-                    tune_hy2_local_producer(tcp);
-                }
-            }
-            this.applied = wanted;
-        }
-        Pin::new(&mut this.inner).poll_read(cx, buf)
+        this.tuning
+            .before_read((this.busy)(), || this.inner.socket());
+        let start = buf.filled().len();
+        let result = Pin::new(&mut this.inner).poll_read(cx, buf);
+        this.tuning.consumed(buf.filled().len() - start);
+        result
     }
 }
 
@@ -121,5 +183,70 @@ async fn local_queue_follows_activity_without_replaying_or_losing_bytes() -> io:
     }
     client.shutdown().await?;
     assert_eq!(input.read(&mut [0]).await?, 0);
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pooled_reader_limits_only_an_oversized_busy_loopback_after_warmup() -> io::Result<()> {
+    use std::cell::Cell;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let (mut client, (mut tcp, _)) = tokio::try_join!(
+        TcpStream::connect(listener.local_addr()?),
+        listener.accept()
+    )?;
+    socket2::SockRef::from(&tcp).set_recv_buffer_size(8192)?;
+    let active = Cell::new(true);
+    let prefix = bytes::BytesMut::from(vec![0x31; POOLED_WARMUP + POOLED_RECHECK + 3].as_slice());
+    let (r, _) = tcp.split();
+    let mut input = Producer::pooled(Replay::new(r, prefix), || active.get());
+    let small = socket2::SockRef::from(input.inner.read_socket()).recv_buffer_size()?;
+    let mut warm = vec![0; POOLED_WARMUP];
+    input.read_exact(&mut warm).await?;
+    assert!(warm.iter().all(|n| *n == 0x31));
+    assert_eq!(
+        socket2::SockRef::from(input.inner.read_socket()).recv_buffer_size()?,
+        small
+    );
+    assert!(matches!(input.tuning, Tuning::Pooled { left: 0 }));
+    // Do not grow a small socket. A fresh check must require actual data.
+    assert_eq!(input.read_u8().await?, 0x31);
+    assert_eq!(
+        socket2::SockRef::from(input.inner.read_socket()).recv_buffer_size()?,
+        small
+    );
+    assert!(matches!(input.tuning,Tuning::Pooled{left} if left==POOLED_RECHECK-1));
+    socket2::SockRef::from(input.inner.read_socket()).set_recv_buffer_size(4 * POOLED_RCVBUF)?;
+    let before = socket2::SockRef::from(input.inner.read_socket()).recv_buffer_size()?;
+    let mut follow = vec![0; POOLED_RECHECK - 1];
+    input.read_exact(&mut follow).await?;
+    assert!(follow.iter().all(|n| *n == 0x31));
+    active.set(false);
+    assert_eq!(input.read_u8().await?, 0x31);
+    assert_eq!(
+        socket2::SockRef::from(input.inner.read_socket()).recv_buffer_size()?,
+        before
+    );
+    active.set(true);
+    assert_eq!(input.read_u8().await?, 0x31);
+    let after = socket2::SockRef::from(input.inner.read_socket()).recv_buffer_size()?;
+    if before > 2 * POOLED_RCVBUF {
+        assert!(after <= 2 * POOLED_RCVBUF);
+        assert!(matches!(input.tuning, Tuning::Finished));
+    } else {
+        assert_eq!(after, before);
+    }
+    active.set(false);
+    assert_eq!(input.read_u8().await?, 0x31);
+    client.write_all(&[0x5c]).await?;
+    client.shutdown().await?;
+    assert_eq!(input.read_u8().await?, 0x5c);
+    assert_eq!(input.read(&mut [0]).await?, 0);
+    assert_eq!(
+        socket2::SockRef::from(input.inner.read_socket()).recv_buffer_size()?,
+        after
+    );
     Ok(())
 }

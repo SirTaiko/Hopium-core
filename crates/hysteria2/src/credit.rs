@@ -161,16 +161,35 @@ impl AsRef<[u8]> for Retained {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) const POOLED_READ: usize = 256 * 1024;
+
 impl Writer {
     #[cfg(target_os = "linux")]
-    pub(crate) fn begin_path(&mut self, near: bool) -> Option<Active> {
+    pub(crate) fn reply_meter(&self) -> Option<elasticity::ReplyMeter> {
+        if self.local_limit != POOLED_READ {
+            return None;
+        }
+        self.group.clone().map(elasticity::ReplyMeter::new)
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn may_join(&self) -> bool {
+        self.local_limit != POOLED_READ || self.group.as_ref().is_none_or(|g| g.replies_ready())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn begin_path(
+        &mut self,
+        near: bool,
+        lane: Option<Arc<UploadLane>>,
+    ) -> Option<Active> {
         let group = self.group.as_ref()?;
         self.bulk = true;
-        Some(group.join_path(&self.permits.clone_inner(), near))
+        Some(group.register(&self.permits.clone_inner(), near, lane))
     }
     #[cfg(all(target_os = "linux", test))]
     pub(crate) fn begin_bulk(&mut self) -> Option<Active> {
-        self.begin_path(true)
+        self.begin_path(true, None)
     }
 
     #[cfg(target_os = "linux")]
@@ -347,8 +366,22 @@ pub(crate) fn poll_chunk(
     credit: &mut Option<Writer>,
     chunk: &mut Bytes,
     allocation: usize,
-    in_reply: bool,
 ) -> Poll<io::Result<usize>> {
+    poll_offer(cx, send, credit, chunk, allocation, false, Some)
+        .map(|r| r.map(|n| n.expect("unconditional offer")))
+}
+
+// None means an upstream budget declined the newly issued grant.
+// The original input remains untouched and no common credit is retained.
+pub(crate) fn poll_offer(
+    cx: &mut Context<'_>,
+    send: &mut SendStream,
+    credit: &mut Option<Writer>,
+    chunk: &mut Bytes,
+    allocation: usize,
+    in_reply: bool,
+    claim: impl FnOnce(Bytes) -> Option<Bytes>,
+) -> Poll<io::Result<Option<usize>>> {
     let n = if let Some(writer) = credit {
         let bytes = ready!(
             writer.retain_for_send(cx, send, chunk.len(), in_reply, |n| {
@@ -362,6 +395,10 @@ pub(crate) fn poll_chunk(
                 }
             })
         )?;
+        let Some(bytes) = claim(bytes) else {
+            // The common permit has already been returned by the refused owner.
+            return Poll::Ready(Ok(None));
+        };
         // A pending/failed write drops the reservation and leaves the caller's
         // bytes alone. A partial write retains the backing block until ACK.
         let n = ready!(send.poll_write_chunks(cx, &mut [bytes]))?.bytes;
@@ -371,7 +408,7 @@ pub(crate) fn poll_chunk(
     } else {
         ready!(send.poll_write_chunks(cx, std::slice::from_mut(chunk)))?.bytes
     };
-    Poll::Ready(Ok(n))
+    Poll::Ready(Ok(Some(n)))
 }
 
 #[cfg(test)]
@@ -1089,6 +1126,188 @@ mod tests {
 
     #[cfg(all(feature = "server", target_os = "linux"))]
     #[tokio::test]
+    async fn pooled_upload_joins_its_own_group_and_keeps_the_server_limit() -> io::Result<()> {
+        let (_, config, server) = loopback(512, crate::STREAM_RECEIVE_WINDOW)?;
+        let shared = UploadGroup::default();
+        let other = UploadGroup::default();
+        let client = config.with_upload_group(shared.clone()).connect().await?;
+        let mut stream = client.open_tcp_fast("127.0.0.1:8080").await?;
+        let crate::Request::Tcp(req) = server.accept().await? else {
+            panic!("expected TCP");
+        };
+        let mut peer = req.accept().await?;
+        let ignored = peer.tcp_source_batches(false, true);
+        assert!(!ignored());
+        assert_eq!(peer.credit.as_ref().unwrap().local_limit, 128 * 1024);
+        let tune_socket = stream.tcp_source_batches(false, true);
+        let writer = stream.credit.as_mut().unwrap();
+        assert_eq!(writer.local_limit, 256 * 1024);
+        let a = UploadLane::new();
+        let b = UploadLane::new();
+        let active = writer.begin_path(true, Some(a.clone())).unwrap();
+        let _unrelated: Vec<_> = (0..32)
+            .map(|_| other.0.writer().begin_path(true, None).unwrap())
+            .collect();
+        let mut live: Vec<_> = (1..31)
+            .map(|i| {
+                shared
+                    .0
+                    .writer()
+                    .begin_path(true, Some(if i < 16 { a.clone() } else { b.clone() }))
+                    .unwrap()
+            })
+            .collect();
+        assert!(!active.wide());
+        live.push(shared.0.writer().begin_path(true, Some(b)).unwrap());
+        assert!(active.wide());
+        assert!(tune_socket());
+        assert_eq!(shared.0.0.available_permits(), 8 * 1024 * 1024);
+        live.last_mut().unwrap().update(false);
+        assert!(!active.wide());
+        assert!(!tune_socket());
+        assert_eq!(shared.0.0.available_permits(), 32 * 1024 * 1024);
+        drop((stream, peer));
+        Ok(())
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
+    async fn upload_wait_does_not_monopolize_a_global_grant() -> io::Result<()> {
+        use std::{task::Waker, time::Duration};
+        use tokio::io::AsyncReadExt;
+        const MIB: usize = 1024 * 1024;
+        const BODY: usize = 64 * 1024;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (_, config, server) = loopback(32 * MIB, crate::STREAM_RECEIVE_WINDOW)?;
+            let client = config.connect().await?;
+            let mut reader = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let crate::Request::Tcp(req) = server.accept().await? else {
+                panic!("tcp")
+            };
+            let stream = req.accept().await?;
+            poll_fn(|cx| reader.recv.poll_confirm(cx)).await?;
+            let (mut stream, mut reader) = (reader, stream);
+            let pool = UploadGroup::default().0;
+            let same = UploadLane::with_capacity(2 * BODY);
+            let other = UploadLane::with_capacity(2 * BODY);
+            let guards: Vec<_> = (0..32)
+                .map(|i| {
+                    let mut w = pool.writer();
+                    w.begin_path(
+                        true,
+                        Some(if i < 16 { same.clone() } else { other.clone() }),
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let held = pool
+                .0
+                .clone()
+                .try_acquire_many_owned((8 * MIB) as u32)
+                .unwrap();
+            let mut credit = pool.writer();
+            credit.first = 0;
+            credit.bulk = true;
+            let mut budget = Some(credit);
+            let mut input = Bytes::from(vec![0x5c; BODY]);
+            let call = |cx: &mut Context<'_>,
+                        out: &mut SendStream,
+                        b: &mut Option<Writer>,
+                        v: &mut Bytes| {
+                poll_offer(cx, out, b, v, BODY, false, |d| guards[0].claim(d))
+            };
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(call(&mut cx, &mut stream.send, &mut budget, &mut input).is_pending());
+            // With the ordinary permit missing the whole peer allowance must be free.
+            let charged = guards[0].claim(Bytes::from(vec![1; 2 * BODY])).unwrap();
+            let last = charged.slice(..1);
+            drop(charged);
+            drop(held);
+            assert!(matches!(
+                call(&mut cx, &mut stream.send, &mut budget, &mut input),
+                Poll::Ready(Ok(None))
+            ));
+            assert_eq!(input.len(), BODY);
+            assert_eq!(pool.0.available_permits(), 8 * MIB);
+            {
+                let mut wait = std::pin::pin!(guards[0].share(&stream.send, input.clone()));
+                assert!(futures_util::poll!(&mut wait).is_pending());
+                let next = pool
+                    .0
+                    .clone()
+                    .try_acquire_many_owned((8 * MIB) as u32)
+                    .unwrap();
+                assert!(guards[16].claim(Bytes::from(vec![3; 2 * BODY])).is_some());
+                drop(next);
+            }
+            drop(last);
+            let n = poll_fn(|cx| call(cx, &mut stream.send, &mut budget, &mut input))
+                .await?
+                .unwrap();
+            assert_eq!(n, BODY);
+            let mut got = vec![0; BODY];
+            reader.read_exact(&mut got).await?;
+            assert!(got.iter().all(|n| *n == 0x5c));
+            let grant = pool
+                .0
+                .clone()
+                .acquire_many_owned((8 * MIB) as u32)
+                .await
+                .unwrap();
+            drop(grant);
+            drop(guards);
+            assert_eq!(pool.0.available_permits(), 32 * MIB);
+            Ok::<_, io::Error>(())
+        })
+        .await?
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_blocked_upload_lane_observes_stop_without_a_global_permit() -> io::Result<()> {
+        use std::time::Duration;
+        const MIB: usize = 1024 * 1024;
+        let (_, config, server) = loopback(512, crate::STREAM_RECEIVE_WINDOW)?;
+        let client = config.connect().await?;
+        let mut reader = client.open_tcp_fast("127.0.0.1:8080").await?;
+        let crate::Request::Tcp(req) = server.accept().await? else {
+            panic!("tcp")
+        };
+        let writer = req.accept().await?;
+        poll_fn(|cx| reader.recv.poll_confirm(cx)).await?;
+        let (mut reader, writer) = (writer, reader);
+        let pool = UploadGroup::default().0;
+        let same = UploadLane::with_capacity(4 * MIB);
+        let other = UploadLane::with_capacity(4 * MIB);
+        let guards: Vec<_> = (0..32)
+            .map(|i| {
+                let mut w = pool.writer();
+                w.begin_path(
+                    true,
+                    Some(if i < 16 { same.clone() } else { other.clone() }),
+                )
+                .unwrap()
+            })
+            .collect();
+        let data = guards[0]
+            .share(&writer.send, Bytes::from(vec![0x11; 4 * MIB]))
+            .await?;
+        let mut task =
+            std::pin::pin!(guards[1].share(&writer.send, Bytes::from_static(&[0x72; 128])));
+        assert!(futures_util::poll!(&mut task).is_pending());
+        assert_eq!(pool.0.available_permits(), 8 * MIB);
+        reader.recv.confirmed().stop(7u32.into()).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(2), task)
+            .await?
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        drop(data);
+        assert_eq!(pool.0.available_permits(), 8 * MIB);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
     async fn relay_eof_releases_queued_credit_before_reverse_fin() -> io::Result<()> {
         use crate::Request;
         use std::time::Duration;
@@ -1370,6 +1589,11 @@ mod elasticity {
     #[derive(Default)]
     struct State {
         writers: usize,
+        // A pool may spill just one upload onto a second connection.
+        // Count multiplexed connections together with the writers, before
+        // making any decision to shrink the ordinary FIFO.
+        pooled_writers: usize,
+        multiplexed: usize,
         distant: usize,
         busy: bool,
         held: Option<OwnedSemaphorePermit>,
@@ -1422,10 +1646,200 @@ mod elasticity {
         wide: AtomicBool,
         state: Mutex<State>,
         collecting: AtomicBool,
+        replies: std::sync::atomic::AtomicUsize,
+        resume: tokio::sync::Notify,
+    }
+
+    // For a sole pooled route, don't enter the wide regime during an
+    // upload-only burst. Count live reverse halves only after real bytes
+    // have reached TCP. There is no timer, task or connection reference.
+    pub(crate) struct ReplyMeter {
+        group: Arc<Group>,
+        needed: usize,
+    }
+
+    impl ReplyMeter {
+        pub(super) fn new(group: Arc<Group>) -> Self {
+            Self {
+                group,
+                needed: Active::WARMUP,
+            }
+        }
+
+        pub(crate) fn delivered(&mut self, n: usize) {
+            if self.needed != 0 {
+                self.needed = self.needed.saturating_sub(n);
+                if self.needed == 0 {
+                    self.group.replies.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        }
+    }
+
+    impl Drop for ReplyMeter {
+        fn drop(&mut self) {
+            if self.needed == 0 {
+                self.group.replies.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    impl Group {
+        // This is an entry condition. Already busy producers leave by
+        // the usual idle, low-water and path-delay rules.
+        pub(super) fn replies_ready(&self) -> bool {
+            self.engaged() || self.replies.load(Ordering::Acquire) >= ENTER
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn only_delivered_responses_count_and_cancellation_removes_them() {
+        let pool = UploadGroup::default().0;
+        let group = pool.2.as_ref().unwrap();
+        let mut writer = pool.writer();
+        assert!(writer.reply_meter().is_none());
+        assert!(writer.may_join());
+        writer.local_limit = super::POOLED_READ;
+        let mut replies: Vec<_> = (0..ENTER).map(|_| writer.reply_meter().unwrap()).collect();
+        for r in &mut replies {
+            r.delivered(Active::WARMUP - 1);
+        }
+        assert!(!writer.may_join());
+        for (i, r) in replies.iter_mut().enumerate() {
+            r.delivered(2);
+            r.delivered(17);
+            assert_eq!(group.replies.load(Ordering::Acquire), i + 1);
+            assert_eq!(writer.may_join(), i + 1 == ENTER);
+        }
+        let writers: Vec<_> = (0..ENTER).map(|_| group.join(&pool.0)).collect();
+        drop(replies);
+        assert!(writer.may_join());
+        assert_eq!(group.replies.load(Ordering::Acquire), 0);
+        drop(writers);
+        assert!(!writer.may_join());
+        assert_eq!(pool.0.available_permits(), 32 * 1024 * 1024);
     }
 
     // One guard per active upload half. Never store a connection here.
-    pub(crate) struct Active(Arc<Group>, Arc<Semaphore>, bool);
+    pub(crate) struct Active {
+        group: Arc<Group>,
+        pool: Arc<Semaphore>,
+        near: bool,
+        lane: Option<Arc<UploadLane>>,
+    }
+
+    // The limit counts live bulk blocks on a single QUIC connection,
+    // not every writer queued for the shared retransmission budget.
+    // Never hold a reference back to the connection from a queued block.
+    pub(crate) struct UploadLane {
+        writers: std::sync::atomic::AtomicUsize,
+        allowance: Arc<Semaphore>,
+        size: usize,
+    }
+
+    impl UploadLane {
+        pub(crate) fn new() -> Arc<Self> {
+            // In the busy group, leave at least 2 MiB of the ordinary
+            // 8 MiB beyond the reach of one multiplexed uploader.
+            Self::with_capacity(6 * 1024 * 1024)
+        }
+
+        pub(super) fn with_capacity(size: usize) -> Arc<Self> {
+            Arc::new(Self {
+                writers: Default::default(),
+                allowance: Arc::new(Semaphore::new(size)),
+                size,
+            })
+        }
+    }
+
+    struct HeldForLane {
+        bytes: Bytes,
+        _permit: OwnedSemaphorePermit,
+    }
+
+    impl AsRef<[u8]> for HeldForLane {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes
+        }
+    }
+
+    impl Active {
+        fn contended(&self, lane: &UploadLane) -> bool {
+            self.wide() && lane.writers.load(Ordering::Acquire) > 1
+        }
+
+        // Test the actual grant. If it would block, dropping these bytes
+        // immediately returns the common permit. Other lanes can run.
+        pub(crate) fn claim(&self, bytes: Bytes) -> Option<Bytes> {
+            let Some(lane) = &self.lane else {
+                return Some(bytes);
+            };
+            if bytes.is_empty() || bytes.len() > lane.size || !self.contended(lane) {
+                return Some(bytes);
+            }
+            let permit = lane
+                .allowance
+                .clone()
+                .try_acquire_many_owned(bytes.len() as u32)
+                .ok()?;
+            Some(Bytes::from_owner(HeldForLane {
+                bytes,
+                _permit: permit,
+            }))
+        }
+
+        // Keep our local queue position across notifications. Register
+        // before checking activity so the last competing lane can wake us.
+        async fn wait_share(&self, lane: &UploadLane, n: u32) -> Option<OwnedSemaphorePermit> {
+            let request = lane.allowance.clone().acquire_many_owned(n);
+            tokio::pin!(request);
+            loop {
+                let left = self.group.resume.notified();
+                if !self.contended(lane) {
+                    return None;
+                }
+                tokio::select! {
+                    biased;
+                    _ = left => continue,
+                    permit = &mut request => return Some(permit.expect("permanent lane budget")),
+                }
+            }
+        }
+
+        // Only a writer turned away by its own lane waits here. No
+        // global credit is held during the wait. STOP_SENDING or a lost
+        // connection must still interrupt this write.
+        pub(crate) async fn share(&self, send: &SendStream, bytes: Bytes) -> io::Result<Bytes> {
+            let Some(lane) = &self.lane else {
+                return Ok(bytes);
+            };
+            if bytes.is_empty() || bytes.len() > lane.size || !self.contended(lane) {
+                return Ok(bytes);
+            }
+            let n = bytes.len() as u32;
+            let ticket = match lane.allowance.clone().try_acquire_many_owned(n) {
+                Ok(grant) => grant,
+                Err(_) => tokio::select! {
+                    biased;
+                    e = send.stopped() => return Err(match e {
+                        Ok(Some(code)) => quinn::WriteError::Stopped(code),
+                        Ok(None) => quinn::WriteError::ClosedStream,
+                        Err(e) => e.into(),
+                    }.into()),
+                    next = self.wait_share(lane, n) => match next {
+                        Some(x) => x,
+                        None => return Ok(bytes),
+                    }
+                },
+            };
+            Ok(Bytes::from_owner(HeldForLane {
+                bytes,
+                _permit: ticket,
+            }))
+        }
+    }
 
     impl Active {
         // A 10 Gbit/s source can use the entire 8 MiB reduced allowance in
@@ -1439,23 +1853,21 @@ mod elasticity {
         }
         pub(crate) const RECHECK: usize = 1024 * 1024;
         pub(crate) fn update(&mut self, near: bool) {
-            if near == self.2 {
+            if near == self.near {
                 return;
             }
-            let mut s = self.0.state.lock().unwrap();
+            let mut s = self.group.state.lock().unwrap();
             if near {
                 s.distant -= 1;
             } else {
                 s.distant += 1;
             }
-            self.2 = near;
-            let released = self.0.adjust(&mut s, &self.1);
-            drop(s);
-            drop(released);
+            self.near = near;
+            self.group.adjust(s, &self.pool);
         }
 
         pub(crate) fn wide(&self) -> bool {
-            self.0.wide.load(Ordering::Acquire)
+            self.group.wide.load(Ordering::Acquire)
         }
 
         // Keep polling the same read. A writer that stopped sending must not
@@ -1506,27 +1918,50 @@ mod elasticity {
             self.join_path(pool, true)
         }
 
+        #[cfg(test)]
         pub(super) fn join_path(self: &Arc<Self>, pool: &Arc<Semaphore>, near: bool) -> Active {
+            self.register(pool, near, None)
+        }
+        pub(super) fn register(
+            self: &Arc<Self>,
+            pool: &Arc<Semaphore>,
+            near: bool,
+            lane: Option<Arc<UploadLane>>,
+        ) -> Active {
             let mut s = self.state.lock().unwrap();
             s.writers += 1;
+            if let Some(path) = &lane {
+                s.pooled_writers += 1;
+                if path.writers.fetch_add(1, Ordering::AcqRel) == 1 {
+                    s.multiplexed += 1;
+                }
+            }
             if !near {
                 s.distant += 1;
             }
-            let released = self.adjust(&mut s, pool);
-            drop(s);
-            drop(released);
-            Active(self.clone(), pool.clone(), near)
+            self.adjust(s, pool);
+            Active {
+                group: self.clone(),
+                pool: pool.clone(),
+                near,
+                lane,
+            }
         }
         // Never drop parked permits under the mutex: their release can
         // schedule an already waiting future, including on another runtime.
-        fn adjust(&self, s: &mut State, pool: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
-            if s.busy && (s.writers <= LEAVE || s.distant != 0) {
+        fn adjust(&self, mut s: std::sync::MutexGuard<'_, State>, pool: &Arc<Semaphore>) {
+            let competing = s.pooled_writers == 0 || s.multiplexed >= 2;
+            if s.busy && (s.writers <= LEAVE || s.distant != 0 || !competing) {
                 s.busy = false;
                 self.wide.store(false, Ordering::Release);
                 self.collecting.store(false, Ordering::Release);
-                return s.held.take();
+                let parked = s.held.take();
+                drop(s);
+                drop(parked);
+                self.resume.notify_waiters();
+                return;
             }
-            if s.writers >= ENTER && !s.busy && s.distant == 0 {
+            if s.writers >= ENTER && !s.busy && s.distant == 0 && competing {
                 s.busy = true;
                 self.wide.store(true, Ordering::Release);
                 let target = self.parked_bytes() - s.lent;
@@ -1537,7 +1972,6 @@ mod elasticity {
                 let held = s.held.as_ref().map_or(0, |p| p.num_permits());
                 self.collecting.store(held < target, Ordering::Release);
             }
-            None
         }
 
         pub(super) fn start(self: &Arc<Self>, len: usize) -> Option<ParkedLoan> {
@@ -1590,14 +2024,25 @@ mod elasticity {
 
     impl Drop for Active {
         fn drop(&mut self) {
-            let mut s = self.0.state.lock().unwrap();
+            let mut s = self.group.state.lock().unwrap();
+            let mut lone = false;
+            if let Some(lane) = &self.lane {
+                s.pooled_writers -= 1;
+                if lane.writers.fetch_sub(1, Ordering::AcqRel) == 2 {
+                    s.multiplexed -= 1;
+                    lone = true;
+                }
+            }
             s.writers -= 1;
-            if !self.2 {
+            if !self.near {
                 s.distant -= 1;
             }
-            let released = self.0.adjust(&mut s, &self.1);
-            drop(s);
-            drop(released);
+            self.group.adjust(s, &self.pool);
+            // A remaining writer no longer shares this connection,
+            // even if two other connections keep the group active.
+            if lone {
+                self.group.resume.notify_waiters();
+            }
         }
     }
 
@@ -1605,6 +2050,144 @@ mod elasticity {
     mod tests {
         use super::*;
         const MIB: usize = 1024 * 1024;
+
+        #[tokio::test]
+        async fn pooled_upload_requires_two_multiplexed_connections() {
+            let pool = UploadGroup::default().0;
+            let tx = &pool.0;
+            let a = UploadLane::new();
+            let b = UploadLane::new();
+            let c = UploadLane::new();
+            let attach = |lane: &Arc<UploadLane>| {
+                let mut w = pool.writer();
+                w.local_limit = super::POOLED_READ;
+                w.begin_path(true, Some(lane.clone())).unwrap()
+            };
+            let mut first: Vec<_> = (0..ENTER - 1).map(|_| attach(&a)).collect();
+            let extra = attach(&b);
+            assert!(
+                !first[0].wide(),
+                "one overflow upload is not a second multiplexed producer"
+            );
+            let lone = attach(&c);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            let busy = attach(&b);
+            assert!(first[0].wide());
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            let held = a
+                .allowance
+                .clone()
+                .try_acquire_many_owned(a.size as u32)
+                .unwrap();
+            {
+                let mut old = std::pin::pin!(first[0].wait_share(&a, 128));
+                assert!(futures_util::poll!(&mut old).is_pending());
+                drop(busy);
+                assert!(old.await.is_none());
+            }
+            drop(held);
+            assert!(!first[0].wide());
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            let fresh = attach(&c);
+            assert!(first[0].wide());
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            drop((fresh, lone, extra));
+            assert!(!first[0].wide());
+            first.push(attach(&a));
+            assert!(!first[0].wide());
+            drop(first);
+            assert_eq!(a.writers.load(Ordering::Acquire), 0);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[tokio::test]
+        async fn a_waiting_lane_releases_on_loss_of_competition_or_path_change() {
+            let pool = UploadGroup::default().0;
+            let a = UploadLane::with_capacity(4 * MIB);
+            let b = UploadLane::with_capacity(4 * MIB);
+            let group = pool.2.as_ref().unwrap();
+            let tx = &pool.0;
+            let _active: Vec<_> = (0..ENTER - 4).map(|_| group.join(tx)).collect();
+            let first = group.register(tx, true, Some(a.clone()));
+            assert!(!first.contended(&a));
+            let second = group.register(tx, true, Some(a.clone()));
+            assert!(!first.contended(&a));
+            let mut other = group.register(tx, true, Some(b.clone()));
+            assert!(!first.contended(&a));
+            let _busy = group.register(tx, true, Some(b.clone()));
+            assert!(first.contended(&a));
+            let mut held = a
+                .allowance
+                .clone()
+                .try_acquire_many_owned((4 * MIB) as u32)
+                .unwrap();
+            let mut waiting = std::pin::pin!(first.wait_share(&a, 128));
+            assert!(futures_util::poll!(&mut waiting).is_pending());
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            assert_eq!(b.allowance.available_permits(), 4 * MIB);
+            drop(held.split(64));
+            assert!(futures_util::poll!(&mut waiting).is_pending());
+            other.update(false);
+            assert!(waiting.await.is_none());
+            assert_eq!(tx.available_permits(), 32 * MIB);
+            assert_eq!(a.allowance.available_permits(), 64);
+            other.update(true);
+            {
+                let mut cancel = std::pin::pin!(first.wait_share(&a, 128));
+                assert!(futures_util::poll!(&mut cancel).is_pending());
+            }
+            assert_eq!(a.allowance.available_permits(), 64);
+            {
+                let mut wait = std::pin::pin!(first.wait_share(&a, 128));
+                assert!(futures_util::poll!(&mut wait).is_pending());
+                drop(other);
+                assert!(wait.await.is_none());
+            }
+            let _p = group.register(tx, true, Some(b.clone()));
+            {
+                let mut wait = std::pin::pin!(first.wait_share(&a, 128));
+                assert!(futures_util::poll!(&mut wait).is_pending());
+                drop(second);
+                assert!(wait.await.is_none());
+            }
+            drop(held);
+            assert_eq!(a.allowance.available_permits(), 4 * MIB);
+        }
+
+        #[tokio::test]
+        async fn lane_admission_preserves_fifo_and_follows_the_last_acknowledged_slice() {
+            let pool = UploadGroup::default().0;
+            let a = UploadLane::with_capacity(4 * MIB);
+            let b = UploadLane::with_capacity(4 * MIB);
+            let group = pool.2.as_ref().unwrap();
+            let tx = &pool.0;
+            let active: Vec<_> = (0..ENTER)
+                .map(|i| group.register(tx, true, Some(if i < 2 { a.clone() } else { b.clone() })))
+                .collect();
+            let rest = a
+                .allowance
+                .clone()
+                .try_acquire_many_owned((4 * MIB - 128) as u32)
+                .unwrap();
+            let part = a.allowance.clone().try_acquire_many_owned(128).unwrap();
+            let block = Bytes::from_owner(HeldForLane {
+                bytes: Bytes::from_static(&[0x5a; 128]),
+                _permit: part,
+            });
+            let tail = block.slice(127..);
+            drop(block);
+            let mut large = std::pin::pin!(active[0].wait_share(&a, 128));
+            let mut small = std::pin::pin!(active[1].wait_share(&a, 64));
+            assert!(futures_util::poll!(&mut large).is_pending());
+            assert!(futures_util::poll!(&mut small).is_pending());
+            drop(tail);
+            assert!(futures_util::poll!(&mut small).is_pending());
+            drop(large.await.unwrap());
+            drop(small.await.unwrap());
+            assert_eq!(a.allowance.available_permits(), 128);
+            drop(rest);
+            assert_eq!(a.allowance.available_permits(), 4 * MIB);
+        }
 
         #[test]
         fn near_boundary_and_hysteresis_survive_one_distant_writer() {
@@ -2214,4 +2797,4 @@ mod elasticity {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use elasticity::Active;
+pub(crate) use elasticity::{Active, UploadLane};

@@ -44,6 +44,8 @@ pub(crate) struct Snapshot {
     pub egress: crate::platform::Egress,
     pub cfg: Config,
     clients: HashMap<String, Pool>,
+    #[cfg(target_os = "linux")]
+    pooled_loopback: bool,
     pub groups: HashMap<String, crate::urltest::Group>,
     pub resolver: Option<crate::dns::Resolver>,
 }
@@ -59,6 +61,20 @@ impl Snapshot {
                     .outbounds
                     .iter()
                     .any(|out| out.allow_hy_tcp_pool(cfg.optimisation)))
+    }
+
+    // A single shared FIFO must not give different read sizes to
+    // loopback and network producers on a mixed application listener.
+    // Keep this decision scoped to the current configuration revision.
+    #[cfg(target_os = "linux")]
+    fn use_pooled_loopback(cfg: &Config) -> bool {
+        cfg.hy_clients.len() == 1
+            && Self::share_upload_budget(cfg)
+            && !cfg.inbounds.is_empty()
+            && cfg.inbounds.iter().all(|i| {
+                matches!(i.kind, crate::config::InboundKind::Proxy(_))
+                    && i.addr().ip().to_canonical().is_loopback()
+            })
     }
 
     async fn prepare_sets(
@@ -85,6 +101,8 @@ impl Snapshot {
         // session state between them, even when both start concurrently.
         #[cfg(any(target_os = "linux", windows))]
         let upload_group = Self::share_upload_budget(&cfg).then(hy::UploadGroup::default);
+        #[cfg(target_os = "linux")]
+        let pooled_loopback = Self::use_pooled_loopback(&cfg);
         let clients = std::mem::take(&mut cfg.hy_clients)
             .into_iter()
             .map(|(tag, prepared)| {
@@ -136,6 +154,8 @@ impl Snapshot {
                 .transpose()?,
             cfg,
             clients,
+            #[cfg(target_os = "linux")]
+            pooled_loopback,
         })
     }
     /// Traffic, DNS detours and rule-set downloads must follow the same
@@ -1133,9 +1153,15 @@ impl Flow {
                         tune_hy2_local_producer(tcp);
                         is_local_batch_source(tcp)
                     });
-                let busy = quic.local_tcp_batches(allowed);
+                let pooled = self.snapshot.pooled_loopback
+                    && local.plain_socket().is_some_and(is_local_batch_source);
+                let busy = quic.tcp_source_batches(allowed, pooled);
                 let (input, output) = local.split_for_relay();
-                let input = local::Producer::new(input, busy);
+                let input = if pooled {
+                    local::Producer::pooled(input, busy)
+                } else {
+                    local::Producer::new(input, busy)
+                };
                 Some(
                     quic.relay_tcp(input, output, |n| self.sent(n), |n| self.received(n))
                         .await,

@@ -141,6 +141,8 @@ const UDP_SMALL_PAYLOAD: usize = 2048;
 pub(crate) struct UdpQueueDrops {
     pub input: AtomicU64,
     pub to_flow: AtomicU64,
+    /// Packets for a new TUN pair while all existing pairs are live.
+    pub tun_flow_limit: AtomicU64,
     pub to_client: AtomicU64,
     pub output: AtomicU64,
     destination: AtomicU64,
@@ -236,6 +238,7 @@ impl UdpQueueDrops {
         tracing::debug!(
             input = self.input.load(Ordering::Relaxed),
             to_flow = self.to_flow.load(Ordering::Relaxed),
+            tun_flow_limit = self.tun_flow_limit.load(Ordering::Relaxed),
             to_client = self.to_client.load(Ordering::Relaxed),
             output = self.output.load(Ordering::Relaxed),
             "TUN UDP queue drops"

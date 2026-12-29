@@ -836,6 +836,10 @@ async fn udp_flows(
         }
         flows.retain(|_, s| !s.tx.is_closed());
         if flows.len() >= 256 {
+            owner
+                .udp_queue_drops
+                .tun_flow_limit
+                .fetch_add(1, Ordering::Relaxed);
             continue;
         }
         let Ok(dst) = Target::from_socket(dest) else {
@@ -1000,6 +1004,101 @@ async fn udp_ready_flow_progresses_when_tun_is_repolled_between_packets() {
         job.await.unwrap();
     };
     timeout(Duration::from_secs(5), run).await.unwrap();
+    engine.shutdown().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn tun_udp_pair_limit_counts_only_rejected_packets_and_reuses_space() {
+    use crate::{Config, Engine, options::Outbound};
+    use tokio::{
+        net::UdpSocket,
+        time::{Duration, timeout},
+    };
+
+    let engine = Engine::start(
+        Config::builder()
+            .outbound("direct", Outbound::direct())
+            .build()
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let dst = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let target = dst.local_addr().unwrap();
+    let (input, rx) = mpsc::channel(4);
+    let (output, _replies) = mpsc::channel(4);
+    let (ptb, _icmp) = mpsc::channel(4);
+    let owner = engine.shared.clone();
+    let mut dispatcher =
+        tokio::spawn(async move { udp_flows(rx, output, ptb, &owner, "test").await });
+    let send = |id: u16| {
+        let captured = crate::sniff::Captured {
+            packet: Bytes::copy_from_slice(&id.to_be_bytes()),
+            offset: 0,
+            can_fragment: false,
+        };
+        input
+            .try_send((SocketAddr::from(([192, 0, 2, 1], id)), target, captured))
+            .unwrap();
+    };
+    let receive = |id: u16| {
+        let dst = &dst;
+        async move {
+            let mut buf = [0; 8];
+            let (n, peer) = dst.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], &id.to_be_bytes());
+            peer
+        }
+    };
+    let drops = &engine.shared.udp_queue_drops;
+    let check = async {
+        send(1);
+        receive(1).await;
+        let oldest = engine.connections()[0].id;
+        let mut peers = Vec::new();
+        for id in 2..=256 {
+            send(id);
+            peers.push(receive(id).await);
+            assert_eq!(engine.status().connections, usize::from(id));
+        }
+        assert_eq!(drops.tun_flow_limit.load(Ordering::Relaxed), 0);
+        // A packet on an established pair is an ordered barrier for the
+        // preceding rejected packet and must reuse the same UDP socket.
+        send(257);
+        send(256);
+        assert_eq!(receive(256).await, peers[254]);
+        assert_eq!(engine.status().connections, 256);
+        assert_eq!(drops.tun_flow_limit.load(Ordering::Relaxed), 1);
+        assert!(engine.close(oldest));
+        while engine.status().connections == 256 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(engine.status().connections, 255);
+        send(257);
+        receive(257).await;
+        for (i, peer) in peers.into_iter().enumerate() {
+            let id = i as u16 + 2;
+            send(id);
+            assert_eq!(receive(id).await, peer);
+        }
+        assert_eq!(engine.status().connections, 256);
+        assert_eq!(drops.tun_flow_limit.load(Ordering::Relaxed), 1);
+        for counter in [
+            &drops.input,
+            &drops.to_flow,
+            &drops.to_client,
+            &drops.output,
+        ] {
+            assert_eq!(counter.load(Ordering::Relaxed), 0);
+        }
+    };
+    tokio::select! {
+        res=&mut dispatcher=>panic!("dispatcher stopped {res:?}"),
+        res=timeout(Duration::from_secs(10), check)=>res.unwrap(),
+    }
+    drop(input);
+    dispatcher.await.unwrap().unwrap();
     engine.shutdown().await;
 }
 

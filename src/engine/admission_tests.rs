@@ -258,7 +258,17 @@ fn pooled_reads_require_a_local_client_group_without_a_bandwidth_limit() {
             .unwrap()
             .with_hysteria2_tcp_pool("hy", policy)
             .unwrap();
-        Snapshot::use_pooled_loopback(&cfg)
+        let eligible =
+            Snapshot::use_pooled_loopback(&cfg.clone().with_hysteria2_pooled_loopback(true));
+        assert_eq!(
+            Snapshot::use_pooled_loopback(&cfg),
+            cfg!(feature = "hysteria2-pooled-loopback") && eligible
+        );
+        let disabled = cfg
+            .with_hysteria2_pooled_loopback(true)
+            .with_hysteria2_pooled_loopback(false);
+        assert!(!Snapshot::use_pooled_loopback(&disabled));
+        eligible
     };
     let client = Optimisation::Client;
     assert!(build(&[local], client, true, 0, 0, false));

@@ -162,6 +162,8 @@ pub struct Config {
     pub(crate) hy_clients: HashMap<String, Arc<hopium_hysteria2::ClientConfig>>,
     #[cfg(feature = "hysteria2-inbound")]
     pub(crate) hy_servers: HashMap<String, Arc<hopium_hysteria2::ServerConfig>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) pooled_loopback: bool,
 }
 
 impl Config {
@@ -189,6 +191,22 @@ impl Config {
             .ok_or_else(|| error("$/outbounds", "unknown Hysteria2 outbound"))?;
         out.hy_tcp_pool = Some(enabled);
         Ok(self)
+    }
+
+    /// Opt this revision into larger local TCP reads on one busy HY2 route.
+    ///
+    /// The client profile must independently permit parallel sessions on
+    /// one unpaced route. All listeners must be loopback proxy listeners.
+    /// The group activates only with concurrent bulk data in both directions
+    /// and competing multiplexed sessions. For busy local producers this
+    /// can cap the TCP receive buffer until the connection closes.
+    ///
+    /// The default follows the `hysteria2-pooled-loopback` Cargo feature.
+    /// Passing `false` overrides that default without changing session limits.
+    #[cfg(target_os = "linux")]
+    pub fn with_hysteria2_pooled_loopback(mut self, enabled: bool) -> Self {
+        self.pooled_loopback = enabled;
+        self
     }
 
     /// Opt a validated Hysteria2 listener into parallel UDP reads on Linux.
@@ -287,6 +305,8 @@ impl Config {
             hy_clients: HashMap::new(),
             #[cfg(feature = "hysteria2-inbound")]
             hy_servers: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            pooled_loopback: cfg!(feature = "hysteria2-pooled-loopback"),
         };
         cfg.validate(base, input.reserved_tcp, input.routing.rules)?;
         Ok(cfg)

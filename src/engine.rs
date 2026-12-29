@@ -68,7 +68,8 @@ impl Snapshot {
     // Keep this decision scoped to the current configuration revision.
     #[cfg(target_os = "linux")]
     fn use_pooled_loopback(cfg: &Config) -> bool {
-        cfg.hy_clients.len() == 1
+        cfg.pooled_loopback
+            && cfg.hy_clients.len() == 1
             && Self::share_upload_budget(cfg)
             && !cfg.inbounds.is_empty()
             && cfg.inbounds.iter().all(|i| {

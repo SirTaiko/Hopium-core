@@ -590,7 +590,7 @@ impl Prepared {
                     #[cfg(not(any(windows, target_os = "linux")))]
                     let incoming = stack.input(&buf[..n], link, now, &mut reply);
 
-                    let mut give_turn = false;
+                    let mut dispatch_at = None;
                     match incoming {
                         Some(Incoming::Tcp {
                             stream,
@@ -610,8 +610,12 @@ impl Prepared {
                                 // Only copy an admitted driver frame. A reassembled
                                 // datagram already owns its bytes and header space.
                                 let queued = udp_input.max_capacity() - udp_input.capacity();
-                                give_turn = len > crate::datagram::BURST_PAYLOAD
-                                    && queued.is_multiple_of(UDP_FLOW_QUEUE);
+                                if (len > crate::datagram::BURST_PAYLOAD
+                                    && queued.is_multiple_of(UDP_FLOW_QUEUE))
+                                    || (cfg!(target_os = "linux") && queued == UDP_BURST_QUEUE)
+                                {
+                                    dispatch_at = Some(queued);
+                                }
                                 permit.send((
                                     data.source,
                                     data.destination,
@@ -627,8 +631,8 @@ impl Prepared {
                     if !reply.is_empty() {
                         self.control.send_output(&reply).await?;
                     }
-                    if give_turn {
-                        tokio::task::yield_now().await;
+                    if let Some(queued) = dispatch_at {
+                        dispatch_input(&udp_input, queued).await?;
                     }
                 }
                 self.control.flush(&mut stack, &mut reply).await?;
@@ -655,6 +659,65 @@ impl Prepared {
         };
         tokio::select! {r=upload=>r,r=download=>r,r=self.control.run_redirect(owner,tag)=>r,r=udp_flows(udp_rx,udp_output,ptb_output,owner,tag)=>r}
     }
+}
+
+// The reader and dispatcher are branches of the same select. Just yielding
+// can poll the reader again before the dispatcher, even with no room left.
+// At full capacity wait for one dequeue from the shared input. This never
+// waits on a destination queue. Release the grant before reading a device
+// frame so idle input holds no capacity.
+async fn dispatch_input<T>(input: &mpsc::Sender<T>, queued: usize) -> io::Result<()> {
+    if cfg!(target_os = "linux") && queued == input.max_capacity() {
+        drop(
+            input
+                .reserve()
+                .await
+                .map_err(|_| io::ErrorKind::BrokenPipe)?,
+        );
+    } else {
+        tokio::task::yield_now().await;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn full_input_releases_the_reader_after_one_dispatch_and_cancels_cleanly() {
+    use futures_util::poll;
+    let (tx, mut rx) = mpsc::channel(UDP_BURST_QUEUE);
+    for seq in 0..UDP_BURST_QUEUE {
+        tx.try_send(seq).unwrap();
+    }
+    let turn = dispatch_input(&tx, UDP_BURST_QUEUE);
+    tokio::pin!(turn);
+    assert!(poll!(turn.as_mut()).is_pending());
+    assert_eq!(rx.recv().await, Some(0));
+    turn.await.unwrap();
+    tx.try_send(UDP_BURST_QUEUE).unwrap();
+    {
+        let cancelled = dispatch_input(&tx, UDP_BURST_QUEUE);
+        tokio::pin!(cancelled);
+        assert!(poll!(cancelled.as_mut()).is_pending());
+    }
+    for seq in 1..=UDP_BURST_QUEUE {
+        assert_eq!(rx.recv().await, Some(seq));
+    }
+    assert_eq!(tx.capacity(), UDP_BURST_QUEUE);
+    for seq in 0..UDP_BURST_QUEUE {
+        tx.try_send(seq).unwrap();
+    }
+    let closing = dispatch_input(&tx, UDP_BURST_QUEUE);
+    tokio::pin!(closing);
+    assert!(poll!(closing.as_mut()).is_pending());
+    drop(rx);
+    assert_eq!(closing.await.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(
+        dispatch_input(&tx, UDP_BURST_QUEUE)
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::BrokenPipe
+    );
 }
 
 fn spawn_tcp(

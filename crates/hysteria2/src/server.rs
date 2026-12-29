@@ -556,13 +556,22 @@ async fn serve_peer(
 type AuthConnection = h3::server::Connection<h3_quinn::Connection, Bytes>;
 type AuthRequest = h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>;
 
+fn auth_builder() -> h3::server::Builder {
+    let mut builder = h3::server::builder();
+    builder.max_field_section_size(16_384);
+    // The peer may release its HTTP/3 reader as soon as it sees
+    // status 233. Avoid another optional write between HEADERS
+    // and FIN, which can fail even after the response arrived.
+    builder.send_grease(false);
+    builder
+}
+
 async fn authorize(
     conn: &Connection,
     config: &ServerConfig,
     rate: &crate::congestion::Rate,
 ) -> io::Result<(AuthConnection, AuthRequest)> {
-    let mut h3 = h3::server::builder()
-        .max_field_section_size(16_384)
+    let mut h3 = auth_builder()
         .build(h3_quinn::Connection::new(conn.clone()))
         .await
         .map_err(io::Error::other)?;
@@ -667,6 +676,175 @@ async fn tcp_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn early_headers(
+        conn: &Connection,
+        force_optional_frame: bool,
+    ) -> io::Result<(AuthConnection, AuthRequest)> {
+        let mut builder = auth_builder();
+        if force_optional_frame {
+            builder.send_grease(true);
+        }
+        let mut h3: AuthConnection = builder
+            .build(h3_quinn::Connection::new(conn.clone()))
+            .await
+            .map_err(io::Error::other)?;
+        let resolver = h3
+            .accept()
+            .await
+            .map_err(io::Error::other)?
+            .expect("one auth stream");
+        let (req, mut reply) = resolver.resolve_request().await.map_err(io::Error::other)?;
+        assert_eq!(req.uri().path(), "/auth");
+        let response = http::Response::builder()
+            .status(233)
+            .header("hysteria-udp", "true")
+            .header("hysteria-cc-rx", "auto")
+            .body(())
+            .unwrap();
+        reply
+            .send_response(response)
+            .await
+            .map_err(io::Error::other)?;
+        Ok((h3, reply))
+    }
+
+    #[tokio::test]
+    async fn auth_response_can_finish_after_peer_releases_headers() -> io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+            let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(cert.cert.der().clone()).unwrap();
+            let cfg = quinn::ServerConfig::with_single_cert(
+                vec![cert.cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())
+                    .into(),
+            )
+            .unwrap();
+            let server = Endpoint::server(cfg, addr)?;
+            let mut client = Endpoint::client(addr)?;
+            client.set_default_client_config(
+                quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap(),
+            );
+            let (local, remote) = tokio::join!(
+                client.connect(server.local_addr()?, "localhost").unwrap(),
+                async { server.accept().await.unwrap().await }
+            );
+            let (local, remote) = (local.unwrap(), remote.unwrap());
+            let (_driver, mut sender) = h3::client::builder()
+                .send_grease(false)
+                .build::<_, _, Bytes>(h3_quinn::Connection::new(local.clone()))
+                .await
+                .map_err(io::Error::other)?;
+            let mut req = sender
+                .send_request(
+                    http::Request::post("https://hysteria/auth")
+                        .body(())
+                        .unwrap(),
+                )
+                .await
+                .map_err(io::Error::other)?;
+            req.finish().await.map_err(io::Error::other)?;
+            let (_h3, mut reply) = early_headers(&remote, false).await?;
+            assert_eq!(
+                req.recv_response()
+                    .await
+                    .map_err(io::Error::other)?
+                    .status()
+                    .as_u16(),
+                233
+            );
+            drop(req);
+            // Exchange bytes on the next stream so the peer's STOP is
+            // processed before finish. Do not rely on a scheduler sleep.
+            let (mut send, mut recv) = local.open_bi().await.map_err(io::Error::other)?;
+            send.write_all(b"a").await.map_err(io::Error::other)?;
+            let (mut tx, mut rx) = remote.accept_bi().await.map_err(io::Error::other)?;
+            let mut one = [0];
+            rx.read_exact(&mut one).await.map_err(io::Error::other)?;
+            assert_eq!(one, [b'a']);
+            tx.write_all(b"b").await.map_err(io::Error::other)?;
+            recv.read_exact(&mut one).await.map_err(io::Error::other)?;
+            assert_eq!(one, [b'b']);
+            reply
+                .finish()
+                .await
+                .expect("auth reply attempted a late frame after headers");
+            send.write_all(b"c").await.map_err(io::Error::other)?;
+            rx.read_exact(&mut one).await.map_err(io::Error::other)?;
+            assert_eq!(one, [b'c']);
+            Ok::<_, io::Error>(())
+        })
+        .await?
+    }
+
+    #[tokio::test]
+    async fn auth_client_allows_peer_to_finish_after_tcp_starts() -> io::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+            let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+            let value = fastrand::u64(..).to_string();
+            let cfg = ServerConfig::new(
+                &cert.cert.pem(),
+                &cert.signing_key.serialize_pem(),
+                vec![value.clone()],
+            )?;
+            let server = Endpoint::server(cfg.crypto, addr)?;
+            let client = crate::ClientConfig::new(
+                "127.0.0.1".into(),
+                server.local_addr()?.port(),
+                "localhost".into(),
+                value,
+                Some(cert.cert.pem()),
+            )?;
+            let connecting = tokio::spawn(async move { client.connect().await });
+            let remote = server
+                .accept()
+                .await
+                .unwrap()
+                .await
+                .map_err(io::Error::other)?;
+            let (_h3, mut reply) = early_headers(&remote, true).await?;
+            // A successful response must already be sufficient to start TCP.
+            let client = connecting.await.unwrap()?;
+            let mut stream = client.open_tcp_fast("127.0.0.1:8001").await?;
+            stream.write_all(b"x").await?;
+            let (mut tx, mut rx) = remote.accept_bi().await.map_err(io::Error::other)?;
+            assert_eq!(wire::number(&mut rx).await?, 0x401);
+            let mut destination = [0; 14];
+            assert_eq!(wire::number(&mut rx).await?, destination.len() as u64);
+            rx.read_exact(&mut destination)
+                .await
+                .map_err(io::Error::other)?;
+            assert_eq!(&destination, b"127.0.0.1:8001");
+            let padding = wire::number(&mut rx).await? as usize;
+            rx.read_exact(&mut vec![0; padding])
+                .await
+                .map_err(io::Error::other)?;
+            let mut one = [0];
+            rx.read_exact(&mut one).await.map_err(io::Error::other)?;
+            assert_eq!(one, [b'x']);
+            tx.write_all(&[0, 0, 0, b'y'])
+                .await
+                .map_err(io::Error::other)?;
+            assert_eq!(stream.read_u8().await?, b'y');
+            reply
+                .finish()
+                .await
+                .expect("client stopped the pending auth response before FIN");
+            stream.write_all(b"z").await?;
+            stream.shutdown().await?;
+            rx.read_exact(&mut one).await.map_err(io::Error::other)?;
+            assert_eq!(one, [b'z']);
+            assert_eq!(rx.read(&mut one).await.map_err(io::Error::other)?, None);
+            tx.finish().map_err(io::Error::other)?;
+            assert_eq!(stream.read(&mut one).await?, 0);
+            Ok::<_, io::Error>(())
+        })
+        .await?
+    }
 
     #[tokio::test(start_paused = true)]
     async fn handshake_timeout_and_cancellation_release_admission_slots() {

@@ -303,6 +303,7 @@ impl ClientConfig {
         transport.keep_alive_interval(Some(std::time::Duration::from_secs(2)));
         transport.max_idle_timeout(Some(quinn::VarInt::from_u32(8_000).into()));
         quic_config.transport_config(Arc::new(transport));
+        let auth_expires = tokio::time::Instant::now() + crate::DEADLINE;
         let connecting = endpoint
             .connect_with(quic_config, peer, &self.server_name)
             .map_err(io::Error::other)?;
@@ -314,7 +315,7 @@ impl ClientConfig {
                 }
                 io::Error::other(error)
             })?;
-        let (mut driver, sender, udp, rate, turns) = stage("client.auth", async {
+        let (mut driver, sender, mut auth, udp, rate, turns) = stage("client.auth", async {
             let (driver, mut sender) = auth_builder()
                 .build::<_, _, Bytes>(h3_quinn::Connection::new(conn.clone()))
                 .await
@@ -335,7 +336,7 @@ impl ClientConfig {
             }
             let (udp, rate) = wire::response_limits(resp.headers(), self.transmit_bytes_per_second);
             let turns = wire::supports_stream_turns(resp.headers());
-            Ok::<_, io::Error>((driver, sender, udp, rate, turns))
+            Ok::<_, io::Error>((driver, sender, request, udp, rate, turns))
         })
         .await?;
         rate_switch.set(rate);
@@ -354,12 +355,27 @@ impl ClientConfig {
         let monitor = upload.clone();
         let h3 = tokio::spawn(async move {
             let _sender = sender;
-            #[cfg(any(target_os = "linux", windows))]
-            if let Some(window) = monitor {
-                crate::send_window::drive(driver.wait_idle(), window.monitor()).await;
-                return;
+            let run = async {
+                #[cfg(any(target_os = "linux", windows))]
+                if let Some(window) = monitor {
+                    crate::send_window::drive(driver.wait_idle(), window.monitor()).await;
+                    return;
+                }
+                driver.wait_idle().await;
+            };
+            // Dropping the reader after HEADERS can send STOP_SENDING(0)
+            // while a peer still writes its final reserved HTTP/3 frame.
+            // Observe the end of the bodyless response in the existing H3
+            // task. Neither TCP nor UDP waits for it. Never drain an
+            // unexpected response body or prolong the connection task.
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                _=&mut run=>return,
+                _=tokio::time::timeout_at(auth_expires,auth.recv_data())=>{}
             }
-            driver.wait_idle().await;
+            drop(auth);
+            run.await;
         });
         Ok(Client {
             lifetime: Arc::new(Lifetime {

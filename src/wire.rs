@@ -34,14 +34,19 @@ pub(crate) struct Target {
 }
 impl Target {
     pub fn new(host: impl AsRef<str> + Into<String>, port: u16) -> io::Result<Self> {
-        if port == 0 || !valid_host(host.as_ref()) {
-            return Err(invalid("invalid destination"));
-        }
+        Self::validate(host.as_ref(), port)?;
         Ok(Self {
             host: host.into(),
             port,
         })
     }
+    fn validate(host: &str, port: u16) -> io::Result<()> {
+        if port == 0 || !valid_host(host) {
+            return Err(invalid("invalid destination"));
+        }
+        Ok(())
+    }
+
     pub fn from_socket(addr: SocketAddr) -> io::Result<Self> {
         if addr.port() == 0 {
             return Err(invalid("invalid destination"));
@@ -73,6 +78,15 @@ impl Target {
     }
 
     fn with_default_port(auth: &Authority, default: Option<u16>) -> io::Result<Self> {
+        let make = Self::checked_authority(auth, default)?;
+        Ok(make())
+    }
+
+    /// Check the entire address now. A payload-only reply need never own the host.
+    pub(crate) fn checked_authority(
+        auth: &Authority,
+        default: Option<u16>,
+    ) -> io::Result<impl FnOnce() -> Self + '_> {
         if auth.as_str().contains('@') {
             return Err(invalid("userinfo in destination"));
         }
@@ -89,7 +103,12 @@ impl Target {
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| invalid("invalid destination port"))?
         };
-        Self::new(host.trim_matches(['[', ']']), port)
+        let host = host.trim_matches(['[', ']']);
+        Self::validate(host, port)?;
+        Ok(move || Self {
+            host: host.to_owned(),
+            port,
+        })
     }
     pub fn parsed_authority(&self) -> io::Result<hyper::http::uri::Authority> {
         self.authority()

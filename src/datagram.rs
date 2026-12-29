@@ -35,31 +35,70 @@ pub(crate) enum Replies {
     Xudp(u16, mpsc::Sender<vless::xudp::Response>),
 }
 
+enum PendingReply<'a> {
+    Socks(&'a mpsc::Sender<Packet>, Packet),
+    #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+    Payload(&'a mpsc::Sender<Bytes>, Bytes),
+    #[cfg(feature = "vless-inbound")]
+    Xudp(
+        &'a mpsc::Sender<vless::xudp::Response>,
+        vless::xudp::Response,
+    ),
+}
+
+impl PendingReply<'_> {
+    async fn send(self) -> io::Result<()> {
+        let sent = match self {
+            Self::Socks(tx, packet) => tx.send(packet).await.is_ok(),
+            #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
+            Self::Payload(tx, data) => tx.send(data).await.is_ok(),
+            #[cfg(feature = "vless-inbound")]
+            Self::Xudp(tx, item) => tx.send(item).await.is_ok(),
+        };
+        if sent {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+}
+
 impl Replies {
     /// Only queues that multiplex destinations need to own a source address.
     /// Keep a full queue's item outside the channel until its slot is ready.
     fn offer<'a>(
         &'a self,
-        _drops: &AtomicU64,
+        drops: &AtomicU64,
         (source, data): Reply<'_>,
     ) -> Option<impl Future<Output = io::Result<()>> + use<'a>> {
-        enum Waiting<'a> {
-            Socks(&'a mpsc::Sender<Packet>, Packet),
-            #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
-            Payload(&'a mpsc::Sender<Bytes>, Bytes),
-            #[cfg(feature = "vless-inbound")]
-            Xudp(
-                &'a mpsc::Sender<vless::xudp::Response>,
-                vless::xudp::Response,
-            ),
-        }
+        self.offer_with(drops, || source.into_owned(), data)
+            .map(PendingReply::send)
+    }
+
+    fn offer_authority<'a>(
+        &'a self,
+        drops: &AtomicU64,
+        address: &hyper::http::uri::Authority,
+        data: Bytes,
+    ) -> io::Result<Option<impl Future<Output = io::Result<()>> + use<'a>>> {
+        let source = Target::checked_authority(address, None)?;
+        Ok(self.offer_with(drops, source, data).map(PendingReply::send))
+    }
+
+    fn offer_with<'a>(
+        &'a self,
+        _drops: &AtomicU64,
+        source: impl FnOnce() -> Target,
+        data: Bytes,
+    ) -> Option<PendingReply<'a>> {
         let pending = match self {
-            Self::Socks(tx) => Waiting::Socks(
-                tx,
-                tx.try_send((source.into_owned(), data)).err()?.into_inner(),
-            ),
+            Self::Socks(tx) => {
+                PendingReply::Socks(tx, tx.try_send((source(), data)).err()?.into_inner())
+            }
             #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
-            Self::Backpressure(tx) => Waiting::Payload(tx, tx.try_send(data).err()?.into_inner()),
+            Self::Backpressure(tx) => {
+                PendingReply::Payload(tx, tx.try_send(data).err()?.into_inner())
+            }
             #[cfg(any(test, feature = "tun"))]
             Self::DropWhenFull(tx) => {
                 let len = data.len();
@@ -69,30 +108,17 @@ impl Replies {
             #[cfg(feature = "hysteria2-inbound")]
             Self::Hysteria(tx, limit) => {
                 let len = data.len();
-                let reply = HyReply::Routed((source.into_owned(), data));
+                let reply = HyReply::Routed((source(), data));
                 UdpQueueDrops::enqueue_flow(_drops, tx, reply, len, *limit);
                 return None;
             }
             #[cfg(feature = "vless-inbound")]
             Self::Xudp(_, tx) => {
-                let item = vless::xudp::Response::Routed((source.into_owned(), data));
-                Waiting::Xudp(tx, tx.try_send(item).err()?.into_inner())
+                let item = vless::xudp::Response::Routed((source(), data));
+                PendingReply::Xudp(tx, tx.try_send(item).err()?.into_inner())
             }
         };
-        Some(async move {
-            let sent = match pending {
-                Waiting::Socks(tx, packet) => tx.send(packet).await.is_ok(),
-                #[cfg(any(test, feature = "tun", feature = "vless-inbound"))]
-                Waiting::Payload(tx, data) => tx.send(data).await.is_ok(),
-                #[cfg(feature = "vless-inbound")]
-                Waiting::Xudp(tx, item) => tx.send(item).await.is_ok(),
-            };
-            if sent {
-                Ok(())
-            } else {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-        })
+        Some(pending)
     }
 
     async fn deliver(&self, drops: &AtomicU64, packet: Reply<'_>) -> io::Result<()> {
@@ -795,7 +821,7 @@ pub(crate) async fn forward(
                         if let Replies::DropWhenFull(tx) = &replies {
                             UdpQueueDrops::yield_on_burst(tx, d.len(), UDP_FLOW_QUEUE, &mut stalled).await;
                         }
-                        pending.set(replies.offer(counter, (Cow::Owned(Target::from_authority(&src)?),d)));
+                        pending.set(replies.offer_authority(counter, &src, d)?);
                     }
                 }
             }
@@ -918,6 +944,56 @@ mod tests {
             assert_eq!(&frame[prefix.len()..], data);
         }
         Ok(())
+    }
+
+    #[test]
+    fn payload_replies_validate_before_skipping_the_source_allocation() {
+        let drops = AtomicU64::default();
+        for reliable in [true, false] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let replies = if reliable {
+                Replies::Backpressure(tx)
+            } else {
+                Replies::DropWhenFull(tx)
+            };
+            for invalid in [
+                "host",
+                "host:0",
+                "host:65536",
+                "bad..name:53",
+                "user@host:53",
+            ] {
+                let address = invalid.parse().unwrap();
+                assert!(
+                    replies
+                        .offer_authority(&drops, &address, Bytes::new())
+                        .is_err()
+                );
+                assert!(rx.try_recv().is_err());
+            }
+            assert!(
+                replies
+                    .offer_with(&drops, || panic!("unused source"), Bytes::from_static(b"v"))
+                    .is_none()
+            );
+            assert_eq!(rx.try_recv().unwrap(), b"v"[..]);
+        }
+
+        let (tx, mut rx) = mpsc::channel(1);
+        let replies = Replies::Socks(tx);
+        for address in ["example.org:53", "192.0.2.1:53", "[2001:db8::1]:53"] {
+            let address = address.parse().unwrap();
+            assert!(
+                replies
+                    .offer_authority(&drops, &address, Bytes::from_static(b"v"))
+                    .unwrap()
+                    .is_none()
+            );
+            let (source, bytes) = rx.try_recv().unwrap();
+            assert_eq!(source, Target::from_authority(&address).unwrap());
+            assert_eq!(bytes, b"v"[..]);
+        }
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

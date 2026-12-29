@@ -37,7 +37,9 @@ struct Entry {
 #[derive(Default)]
 struct Parallel {
     clients: Vec<Client>,
-    opening: Weak<Flight>,
+    // Only confirmed credit waiters own this slot. A caller still in its
+    // grace period must retain a sibling dial another waiter has started.
+    opening: Weak<Growth>,
     retry_at: Option<Instant>,
     keep_until: Option<Instant>,
     cleanup: Option<tokio::task::JoinHandle<()>>,
@@ -104,6 +106,8 @@ impl Parallel {
         order.iter().map(|(_, client)| (*client).clone()).collect()
     }
 }
+type Growth = OnceLock<Dial>;
+
 struct Flight {
     // Canonicalized only for comparison; dialing retains resolver preference.
     key: Vec<Candidate>,
@@ -263,6 +267,10 @@ impl Pool {
 
     async fn reserve(&self, primary: &Entry, egress: Egress) -> io::Result<TcpReservation> {
         'choose: loop {
+            // Keep the slot across activity completions. A second verified
+            // lane can also be out of credit. Dropping the last waiting
+            // reservation cancels any in-progress dial without a task.
+            let mut growth = None;
             if self.stop.is_cancelled() {
                 return Err(invalid("Hysteria2 pool stopped"));
             }
@@ -291,7 +299,7 @@ impl Pool {
                     biased;
                     _ = self.stop.cancelled() => return Err(invalid("Hysteria2 pool stopped")),
                     result = Client::reserve_tcp_on_any(std::slice::from_ref(&primary.client)) => return result,
-                    _ = self.expand(primary, egress, 1, retry_at) => continue,
+                    _ = self.expand(primary, egress, 1, retry_at, &mut growth) => continue,
                 }
             }
 
@@ -333,7 +341,7 @@ impl Pool {
                         } else {
                             retry_at
                         };
-                        self.expand(primary, egress, extra.len(), earliest).await
+                        self.expand(primary, egress, extra.len(), earliest, &mut growth).await
                     }, if can_grow && !slots.is_empty() => continue 'choose,
                 };
                 if result.is_err()
@@ -355,40 +363,47 @@ impl Pool {
         egress: Egress,
         previous: usize,
         retry_at: Option<Instant>,
+        growth: &mut Option<Arc<Growth>>,
     ) {
         // The existing open futures remain armed and win immediately on
         // MAX_STREAMS. Do not start a new QUIC handshake for a short gap.
         // A caller already blocked when an expansion failed must get another
         // chance after backoff, even if nobody else calls open_tcp. The credit
         // and cancellation branches stay armed during this wait.
-        let earliest = Instant::now() + CREDIT_GRACE;
-        tokio::time::sleep_until(retry_at.map_or(earliest, |at| at.max(earliest))).await;
         let parallel = primary.parallel.get_or_init(Arc::default);
-        let flight = {
+        let slot = growth.get_or_insert_with(|| {
             let mut set = parallel.lock().unwrap();
-            if set.clients.len() + 1 != previous
+            if let Some(slot) = set.opening.upgrade() {
+                return slot;
+            }
+            let slot = Arc::new(Growth::new());
+            set.opening = Arc::downgrade(&slot);
+            slot
+        });
+        if slot.get().is_none() {
+            let earliest = Instant::now() + CREDIT_GRACE;
+            tokio::time::sleep_until(retry_at.map_or(earliest, |at| at.max(earliest))).await;
+        }
+        let dial = {
+            let set = parallel.lock().unwrap();
+            if !set.opening.ptr_eq(&Arc::downgrade(slot))
+                || set.clients.len() + 1 != previous
                 || set.retry_at.is_some_and(|at| at > Instant::now())
             {
                 return;
             }
-            // Only callers own the extra handshake. The last waiter can
-            // abandon it without leaving a background dial behind.
-            if let Some(pending) = set.opening.upgrade() {
-                pending
-            } else {
-                let pending = self.start(
-                    vec![primary.route],
+            slot.get_or_init(|| {
+                self.dial(
                     egress,
                     vec![primary.route],
                     Instant::now() + BLOCKED_EXPANSION_TIMEOUT,
-                );
-                set.opening = Arc::downgrade(&pending);
-                pending
-            }
+                )
+            })
+            .clone()
         };
-        let result = timeout(BLOCKED_EXPANSION_TIMEOUT, flight.dial.clone()).await;
+        let result = timeout(BLOCKED_EXPANSION_TIMEOUT, dial).await;
         let mut set = parallel.lock().unwrap();
-        if !set.opening.ptr_eq(&Arc::downgrade(&flight)) {
+        if !set.opening.ptr_eq(&Arc::downgrade(slot)) {
             return;
         }
         set.opening = Weak::new();
@@ -411,9 +426,14 @@ impl Pool {
         routes: Vec<Candidate>,
         until: Instant,
     ) -> Arc<Flight> {
+        let dial = self.dial(egress, routes, until);
+        Arc::new(Flight { key, dial })
+    }
+
+    fn dial(&self, egress: Egress, routes: Vec<Candidate>, until: Instant) -> Dial {
         let config = self.config.clone();
         let stop = self.stop.clone();
-        let dial = async move {
+        async move {
             let connect = config.connect_candidates_until(routes, until, |peer, path| {
                 egress.udp_on_path(peer, *path)
             });
@@ -428,8 +448,7 @@ impl Pool {
             }))
         }
         .boxed()
-        .shared();
-        Arc::new(Flight { key, dial })
+        .shared()
     }
 }
 
@@ -439,39 +458,179 @@ mod tests {
     use hopium_hysteria2::{Request, Server, ServerConfig};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    async fn pool_fixture() -> (Server, Entry, Pool) {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let pem = cert.cert.pem();
+        let password = getrandom::u64().unwrap().to_string();
+        let server = Server::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            ServerConfig::new(
+                &pem,
+                &cert.signing_key.serialize_pem(),
+                vec![password.clone()],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        let config = ClientConfig::new(
+            "127.0.0.1".into(),
+            addr.port(),
+            "localhost".into(),
+            password,
+            Some(pem),
+        )
+        .unwrap();
+        let primary = Entry {
+            route: (addr, NetworkPath::default()),
+            client: config.connect().await.unwrap(),
+            parallel: OnceLock::new(),
+        };
+        let pool = Pool::new(config);
+        (server, primary, pool)
+    }
+
+    async fn handshake_handoff(sessions: usize, release_stream: bool, cancel_all: bool) {
+        use tokio::net::UdpSocket;
+        let (server, mut primary, pool) = pool_fixture().await;
+        let mut held = Vec::new();
+        let egress = Egress::default();
+        for _ in 0..sessions * 64 {
+            let slot = pool.reserve(&primary, egress).await.unwrap();
+            let mut client = slot.open("127.0.0.1:8080", true).await.unwrap();
+            let Request::Tcp(q) = server.accept().await.unwrap() else {
+                panic!()
+            };
+            let mut peer = q.accept().await.unwrap();
+            peer.write_u8(42).await.unwrap();
+            assert_eq!(client.read_u8().await.unwrap(), 42);
+            held.push((client, peer));
+        }
+        // Delay only the new handshake. Installed connections keep the
+        // original server socket. No change to their path or credit.
+        let via = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let upstream = primary.route.0;
+        primary.route.0 = via.local_addr().unwrap();
+        let open = || pool.reserve(&primary, egress);
+        let mut first = Box::pin(open());
+        let mut next = Box::pin(open());
+        if release_stream {
+            // Both are already out of credit. Only one timer will be
+            // driven to expiry before a slot returns on an existing path.
+            primary.client.check_after_idle().await.unwrap();
+            assert!(futures_util::poll!(&mut first).is_pending());
+            assert!(futures_util::poll!(&mut next).is_pending());
+        }
+        let mut packet = vec![0u8; 65536];
+        let (len, source) = tokio::select! {
+            _=&mut first=>panic!("a full path opened without a reply"),
+            packet=via.recv_from(&mut packet)=>packet.unwrap(),
+        };
+        let state = primary.parallel.get().unwrap();
+        let opening = state.lock().unwrap().opening.clone();
+        assert!(opening.upgrade().is_some());
+        if !release_stream {
+            // In this order the second request joins AFTER the first
+            // handshake packet has actually left the original socket.
+            primary.client.check_after_idle().await.unwrap();
+            assert!(futures_util::poll!(&mut next).is_pending());
+        }
+        if release_stream {
+            let (mut client, mut peer) = held.pop().unwrap();
+            client.shutdown().await.unwrap();
+            assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+            peer.shutdown().await.unwrap();
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+            drop((client, peer));
+            let grant = first.await.unwrap();
+            let mut client = grant.open("127.0.0.1:8081", true).await.unwrap();
+            let Request::Tcp(q) = server.accept().await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(q.destination(), "127.0.0.1:8081");
+            let mut peer = q.accept().await.unwrap();
+            peer.write_u8(43).await.unwrap();
+            assert_eq!(client.read_u8().await.unwrap(), 43);
+            held.push((client, peer));
+        } else {
+            drop(first);
+        }
+        if cancel_all {
+            drop(next);
+            assert!(opening.upgrade().is_none());
+            assert_eq!(state.lock().unwrap().clients.len() + 1, sessions);
+            return;
+        }
+        assert!(
+            opening.upgrade().is_some(),
+            "blocked caller lost the in-flight handshake"
+        );
+        // Now let only the original handshake complete. Starting a new
+        // socket here would fail the peer check or the enclosing timeout.
+        via.send_to(&packet[..len], upstream).await.unwrap();
+        let relay = tokio::spawn(async move {
+            loop {
+                let (n, sender) = via.recv_from(&mut packet).await.unwrap();
+                let target = if sender == upstream {
+                    source
+                } else {
+                    assert_eq!(sender, source);
+                    upstream
+                };
+                via.send_to(&packet[..n], target).await.unwrap();
+            }
+        });
+        let mut client = next
+            .await
+            .unwrap()
+            .open("127.0.0.1:8082", true)
+            .await
+            .unwrap();
+        let Request::Tcp(q) = server.accept().await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(q.destination(), "127.0.0.1:8082");
+        let mut peer = q.accept().await.unwrap();
+        peer.write_u8(44).await.unwrap();
+        assert_eq!(client.read_u8().await.unwrap(), 44);
+        assert!(
+            timeout(Duration::from_millis(40), server.accept())
+                .await
+                .is_err()
+        );
+        assert_eq!(state.lock().unwrap().clients.len() + 1, sessions + 1);
+        assert!(opening.upgrade().is_none());
+        relay.abort();
+        let _ = relay.await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_growth_caller_leaves_the_dial_with_the_next_credit_waiter() {
+        timeout(Duration::from_secs(8), handshake_handoff(1, false, false))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_returned_stream_does_not_restart_the_sibling_handshake() {
+        timeout(Duration::from_secs(12), handshake_handoff(3, true, false))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_last_growth_caller_abandons_the_handshake() {
+        timeout(Duration::from_secs(8), handshake_handoff(1, false, true))
+            .await
+            .unwrap();
+    }
+
     // Exercise the reservation layer below the engine's 256 inbound slots.
     // Peer credit can be smaller than, or equal to, the listener capacity.
     #[tokio::test]
     async fn saturated_pool_cancels_waiters_and_reuses_one_returned_slot() {
         timeout(Duration::from_secs(20), async {
-            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-            let pem = cert.cert.pem();
-            let password = getrandom::u64().unwrap().to_string();
-            let server = Server::bind(
-                "127.0.0.1:0".parse().unwrap(),
-                ServerConfig::new(
-                    &pem,
-                    &cert.signing_key.serialize_pem(),
-                    vec![password.clone()],
-                )
-                .unwrap(),
-            )
-            .unwrap();
-            let addr = server.local_addr().unwrap();
-            let config = ClientConfig::new(
-                "127.0.0.1".into(),
-                addr.port(),
-                "localhost".into(),
-                password,
-                Some(pem),
-            )
-            .unwrap();
-            let primary = Entry {
-                route: (addr, NetworkPath::default()),
-                client: config.connect().await.unwrap(),
-                parallel: OnceLock::new(),
-            };
-            let pool = Pool::new(config);
+            let (server, primary, pool) = pool_fixture().await;
             let egress = Egress::default();
             let open = || pool.reserve(&primary, egress);
             let mut active = Vec::new();

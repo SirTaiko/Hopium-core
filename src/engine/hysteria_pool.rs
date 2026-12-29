@@ -297,15 +297,18 @@ impl Pool {
 
             // Each connection can fail independently. Verify quiet paths
             // concurrently so a silent primary cannot block a live spare.
-            // Any ready lane wins immediately. A pending probe is not evidence
-            // of credit exhaustion and must not trigger an extra handshake.
+            // Poll verified lanes first. An outstanding credit wait on one
+            // of them can justify expansion even if a different peer is
+            // silent. Activity checks alone never start a handshake.
             use futures_util::{StreamExt, stream::FuturesUnordered};
+            let started = Instant::now();
             let mut checking = extra
                 .iter()
                 .map(|client| async move { (client, client.check_after_idle().await) })
                 .collect::<FuturesUnordered<_>>();
             let mut slots = FuturesUnordered::new();
             loop {
+                let checking_paths = !checking.is_empty();
                 let result = tokio::select! {
                     biased;
                     _ = self.stop.cancelled() => return Err(invalid("Hysteria2 pool stopped")),
@@ -319,7 +322,19 @@ impl Pool {
                             Err(e) => Err(e),
                         }
                     }
-                    _ = self.expand(primary, egress, extra.len(), retry_at), if can_grow && checking.is_empty() => continue 'choose,
+                    _ = async {
+                        // Only reached after a verified path blocked. A slower
+                        // sibling may still have credit. Give the outstanding
+                        // probes time to return without waiting for idle timeout.
+                        let earliest = if checking_paths {
+                            let grace = extra.iter().map(Client::activity_grace)
+                                .max().unwrap_or_default().min(BLOCKED_EXPANSION_TIMEOUT);
+                            retry_at.max(Some(started + grace))
+                        } else {
+                            retry_at
+                        };
+                        self.expand(primary, egress, extra.len(), earliest).await
+                    }, if can_grow && !slots.is_empty() => continue 'choose,
                 };
                 if result.is_err()
                     && !primary.client.is_closed()

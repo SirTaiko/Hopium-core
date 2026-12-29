@@ -444,6 +444,13 @@ impl Client {
         self.congestion
     }
 
+    /// Allow a quiet path two smoothed round trips to prove activity
+    /// before a busy sibling prompts a speculative pool expansion.
+    #[doc(hidden)]
+    pub fn activity_grace(&self) -> std::time::Duration {
+        self.lifetime.conn.rtt().saturating_mul(2)
+    }
+
     /// Check a quiet session before reserving a stream for a new destination.
     /// This does not send an application request or renew the dial deadline.
     pub async fn check_after_idle(&self) -> io::Result<()> {

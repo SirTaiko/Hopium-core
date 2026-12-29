@@ -2237,6 +2237,8 @@ enum LostPath {
     Only,
     Spare,
     PrimaryWithSpare(usize),
+    Both,
+    SlowerSpare,
 }
 
 async fn check_reconnect_batch(loss: LostPath) {
@@ -2255,6 +2257,7 @@ async fn check_reconnect_batch(loss: LostPath) {
     let lost = blocked.clone();
     let count = Arc::new(AtomicUsize::new(0));
     let dialed = count.clone();
+    let slower_spare = matches!(loss, LostPath::SlowerSpare);
     let relay = tokio::spawn(async move {
         let mut routes = HashMap::new();
         let mut writers = tokio::task::JoinSet::new();
@@ -2275,7 +2278,10 @@ async fn check_reconnect_batch(loss: LostPath) {
                         let mut data = vec![0u8; 65536];
                         loop {
                             let n = read.recv(&mut data).await.unwrap();
-                            if off.load(Ordering::Acquire) != index {
+                            if slower_spare && index == 2 {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                            if ![index, usize::MAX].contains(&off.load(Ordering::Acquire)) {
                                 output.send_to(&data[..n], sender).await.unwrap();
                             }
                         }
@@ -2283,7 +2289,7 @@ async fn check_reconnect_batch(loss: LostPath) {
                     e.insert((index, stream))
                 }
             };
-            if lost.load(Ordering::Acquire) != *id {
+            if ![*id, usize::MAX].contains(&lost.load(Ordering::Acquire)) {
                 upstream.send(&buf[..n]).await.unwrap();
             }
         }
@@ -2304,13 +2310,16 @@ async fn check_reconnect_batch(loss: LostPath) {
     let (before, lost, after, expected): (usize, usize, usize, usize) = match loss {
         LostPath::Only => (1, 1, 65, 3),
         LostPath::Spare => (65, 2, 1, 3),
-        LostPath::PrimaryWithSpare(waiters) => (65, 1, waiters, 2),
+        LostPath::PrimaryWithSpare(waiters) => (65, 1, waiters, 2 + usize::from(waiters > 63)),
+        LostPath::Both => (65, usize::MAX, 1, 2),
+        LostPath::SlowerSpare => (65, 0, 1, 2),
     };
     for (round, size) in [before, after].into_iter().enumerate() {
         if round == 1 {
             assert_eq!(count.load(Ordering::Acquire), before.div_ceil(64));
             blocked.store(lost, Ordering::Release);
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let idle_ms = if slower_spare { 1000 } else { 100 };
+            tokio::time::sleep(Duration::from_millis(idle_ms)).await;
         }
         let mut local = Vec::new();
         for _ in 0..size {
@@ -2323,6 +2332,17 @@ async fn check_reconnect_batch(loss: LostPath) {
             socket.read_exact(&mut method).await.unwrap();
             assert_eq!(method, [5, 0]);
             local.push(socket);
+        }
+        if round == 1 && matches!(loss, LostPath::Both) {
+            // Neither path has proven activity. Silence alone must not
+            // trigger another handshake, even with a full primary.
+            assert!(
+                timeout(Duration::from_millis(200), fixture.request())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(count.load(Ordering::Acquire), 2);
+            break;
         }
         let mut remote = Vec::new();
         for index in 0..size {
@@ -2384,12 +2404,22 @@ async fn pool_checks_quiet_sibling_before_selecting_a_stream() {
 
 #[tokio::test]
 async fn pool_uses_live_spare_while_primary_is_unresponsive() {
-    for waiters in [1, 16] {
+    // One of the spare's 64 bidirectional streams is occupied.
+    for waiters in [1, 16, 63, 64, 65] {
         timeout(
             Duration::from_secs(10),
             check_reconnect_batch(LostPath::PrimaryWithSpare(waiters)),
         )
         .await
         .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn pool_does_not_expand_on_checks_alone_or_before_the_spare_can_reply() {
+    for case in [LostPath::Both, LostPath::SlowerSpare] {
+        timeout(Duration::from_secs(10), check_reconnect_batch(case))
+            .await
+            .unwrap();
     }
 }

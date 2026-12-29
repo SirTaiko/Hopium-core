@@ -201,13 +201,10 @@ impl Writer {
             && self.queued.is_none()
             && self.permits.available_permits() < len
             && let Some(group) = &self.group
-            && let Some(permit) = group.start(len.min(self.first - 56 * 1024))
+            && let Some(mut prefix) = group.start(len.min(self.first - 56 * 1024))
         {
-            return Poll::Ready(Ok(Bytes::from_owner(Retained {
-                group: Some(group.clone()),
-                bytes: make(permit.num_permits()),
-                _permit: permit,
-            })));
+            prefix.bytes = make(prefix.permit.num_permits());
+            return Poll::Ready(Ok(Bytes::from_owner(prefix)));
         }
         #[cfg(target_os = "linux")]
         let protect = self.first == 0 && self.group.as_ref().is_some_and(|g| g.protect_first());
@@ -834,6 +831,77 @@ mod tests {
 
     #[cfg(all(feature = "server", target_os = "linux"))]
     #[tokio::test]
+    async fn relay_observes_tcp_fin_after_bulk_without_waiting_for_more_credit() -> io::Result<()> {
+        use crate::Request;
+        use std::time::Duration;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+        };
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            const MIB: usize = 1024 * 1024;
+            let (_, config, server) = loopback(32 * MIB, crate::STREAM_RECEIVE_WINDOW)?;
+            let upload = UploadGroup::default();
+            let pool = upload.0.clone();
+            let client = config.with_upload_group(upload).connect().await?;
+            let mut stream = client.open_tcp_fast("127.0.0.1:8080").await?;
+            let Request::Tcp(req) = server.accept().await? else {
+                panic!("expected TCP");
+            };
+            let mut peer = req.accept().await?;
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let (mut app, (mut tcp, _)) = tokio::try_join!(
+                TcpStream::connect(listener.local_addr()?),
+                listener.accept()
+            )?;
+            let (input, output) = tcp.split();
+            let busy = stream.local_tcp_batches(true);
+            let group = pool.2.as_ref().unwrap();
+            let others: Vec<_> = (0..32).map(|_| group.join(&pool.0)).collect();
+            assert!(busy());
+            let relay = stream.relay_tcp(input, output, |_| {}, |_| {});
+            let observe = async {
+                let data = vec![0x73; Active::WARMUP + 17];
+                let mut got = vec![0; data.len()];
+                app.write_all(&data).await?;
+                peer.read_exact(&mut got).await?;
+                assert_eq!(data, got);
+                // Wait for acknowledgement of the last data block. Hold
+                // all credit and queue another stream ahead of any new read.
+                // Do not assume a particular measured loopback RTT. A slow
+                // path can release parked credit after crossing WARMUP.
+                let budget = if busy() { 8 * MIB } else { 32 * MIB };
+                let held = pool
+                    .0
+                    .clone()
+                    .acquire_many_owned(budget as u32)
+                    .await
+                    .unwrap();
+                let mut behind = std::pin::pin!(pool.0.clone().acquire_owned());
+                assert!(futures_util::poll!(&mut behind).is_pending());
+                app.shutdown().await?;
+                assert_eq!(peer.read(&mut [0]).await?, 0);
+                peer.write_all(b"reply").await?;
+                peer.shutdown().await?;
+                let mut answer = Vec::new();
+                app.read_to_end(&mut answer).await?;
+                assert_eq!(answer, b"reply");
+                assert!(futures_util::poll!(&mut behind).is_pending());
+                drop(held);
+                drop(behind.await.unwrap());
+                Ok::<_, io::Error>(())
+            };
+            tokio::try_join!(relay, observe)?;
+            drop(others);
+            assert_eq!(pool.0.available_permits(), 32 * MIB);
+            Ok::<_, io::Error>(())
+        })
+        .await?
+    }
+
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[tokio::test]
     async fn relay_eof_releases_queued_credit_before_reverse_fin() -> io::Result<()> {
         use crate::Request;
         use std::time::Duration;
@@ -1118,6 +1186,47 @@ mod elasticity {
         distant: usize,
         busy: bool,
         held: Option<OwnedSemaphorePermit>,
+        // Outstanding prefixes count against the same target as parked
+        // permits, even while the group is temporarily inactive.
+        lent: usize,
+    }
+
+    impl State {
+        fn park(&mut self, permit: OwnedSemaphorePermit) {
+            if let Some(held) = self.held.as_mut() {
+                held.merge(permit);
+            } else {
+                self.held = Some(permit);
+            }
+        }
+    }
+
+    // Only the startup loan needs a different return path. The hot bulk
+    // owner does not carry a new discriminator or check it on every ACK.
+    pub(super) struct Prefix {
+        group: Arc<Group>,
+        pub(super) bytes: Bytes,
+        pub(super) permit: OwnedSemaphorePermit,
+    }
+
+    impl AsRef<[u8]> for Prefix {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes
+        }
+    }
+
+    impl Drop for Prefix {
+        fn drop(&mut self) {
+            let n = self.permit.num_permits();
+            let mut s = self.group.state.lock().unwrap();
+            s.lent -= n;
+            if s.busy {
+                // Moving these bytes from lent back to held leaves their
+                // sum unchanged, including any remaining collection debt.
+                s.park(self.permit.split(n).expect("entire prefix"));
+            }
+            // Otherwise the permit returns to the FIFO after unlocking.
+        }
     }
 
     #[derive(Default)]
@@ -1233,18 +1342,18 @@ mod elasticity {
             if s.writers >= ENTER && !s.busy && s.distant == 0 {
                 s.busy = true;
                 self.wide.store(true, Ordering::Release);
-                let n = pool.available_permits().min(self.parked_bytes());
+                let target = self.parked_bytes() - s.lent;
+                let n = pool.available_permits().min(target);
                 if n != 0 {
                     s.held = pool.clone().try_acquire_many_owned(n as u32).ok();
                 }
                 let held = s.held.as_ref().map_or(0, |p| p.num_permits());
-                self.collecting
-                    .store(held < self.parked_bytes(), Ordering::Release);
+                self.collecting.store(held < target, Ordering::Release);
             }
             None
         }
 
-        pub(super) fn start(&self, len: usize) -> Option<OwnedSemaphorePermit> {
+        pub(super) fn start(self: &Arc<Self>, len: usize) -> Option<Prefix> {
             let mut s = self.state.lock().unwrap();
             if self.listener_park.is_some() {
                 return None;
@@ -1254,8 +1363,12 @@ mod elasticity {
                 return None;
             }
             let permit = held.split(len)?;
-            self.collecting.store(true, Ordering::Release);
-            Some(permit)
+            s.lent += len;
+            Some(Prefix {
+                group: self.clone(),
+                bytes: Bytes::new(),
+                permit,
+            })
         }
 
         pub(super) fn retire(&self, permit: &mut OwnedSemaphorePermit) {
@@ -1266,15 +1379,11 @@ mod elasticity {
             if !s.busy {
                 return;
             }
-            let remaining = self.parked_bytes() - s.held.as_ref().map_or(0, |p| p.num_permits());
+            let remaining =
+                self.parked_bytes() - s.lent - s.held.as_ref().map_or(0, |p| p.num_permits());
             let n = remaining.min(permit.num_permits());
             if n != 0 {
-                let part = permit.split(n).expect("bounded by this permit");
-                if let Some(held) = s.held.as_mut() {
-                    held.merge(part);
-                } else {
-                    s.held = Some(part);
-                }
+                s.park(permit.split(n).expect("bounded by this permit"));
             }
             if remaining == n {
                 self.collecting.store(false, Ordering::Release);
@@ -1401,6 +1510,146 @@ mod elasticity {
             drop(active);
             assert_eq!(tx.available_permits(), 24 * MIB);
             drop(slices);
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[tokio::test]
+        async fn ordinary_ack_wakes_the_oldest_writer_while_a_prefix_is_still_out() {
+            use std::task::Wake;
+            struct Signal(AtomicBool);
+            impl Wake for Signal {
+                fn wake(self: Arc<Self>) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+
+            const BLOCK: usize = 8192;
+            let pool = UploadGroup::default().0;
+            let tx = &pool.0;
+            let mut bulk = pool.writer();
+            bulk.first = 0;
+            let mut live = vec![bulk.begin_bulk().unwrap()];
+            let group = pool.2.as_ref().unwrap();
+            live.extend((1..ENTER).map(|_| group.join(tx)));
+            let held = tx
+                .clone()
+                .try_acquire_many_owned((8 * MIB - BLOCK) as u32)
+                .unwrap();
+            let make = |n| Bytes::from(vec![0x63; n]);
+            let mut cx = Context::from_waker(Waker::noop());
+            let Poll::Ready(Ok(old)) = bulk.retain(&mut cx, BLOCK, make) else {
+                panic!("last ordinary block");
+            };
+            let mut oldest = pool.writer();
+            oldest.first = 0;
+            let signal = Arc::new(Signal(AtomicBool::new(false)));
+            let waker = Waker::from(signal.clone());
+            assert!(
+                oldest
+                    .retain(&mut Context::from_waker(&waker), BLOCK, make)
+                    .is_pending()
+            );
+            let Poll::Ready(Ok(start)) = pool.writer().retain(&mut cx, BLOCK, make) else {
+                panic!("short prefix should borrow");
+            };
+            let tail = start.slice(BLOCK - 1..);
+            drop(start);
+            assert!(bulk.retain(&mut cx, BLOCK, make).is_pending());
+            assert!(!signal.0.load(Ordering::Acquire));
+
+            // Only the ordinary ACK can wake the first waiter. The owner
+            // of the borrowed prefix still has an unacknowledged slice.
+            drop(old);
+            assert!(
+                signal.0.load(Ordering::Acquire),
+                "ordinary ACK bypassed the FIFO"
+            );
+            assert!(bulk.retain(&mut cx, BLOCK, make).is_pending());
+            let Poll::Ready(Ok(next)) = oldest.retain(&mut cx, BLOCK, make) else {
+                panic!("older writer lost its grant");
+            };
+            drop(tail);
+            assert!(bulk.retain(&mut cx, BLOCK, make).is_pending());
+            drop(next);
+            let Poll::Ready(Ok(last)) = bulk.retain(&mut cx, BLOCK, make) else {
+                panic!("second writer stranded");
+            };
+            drop((held, last, live));
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[tokio::test]
+        async fn unacknowledged_starts_count_toward_the_limit_across_group_transitions() {
+            const BLOCK: usize = 8192;
+            let pool = UploadGroup::default().0;
+            let tx = &pool.0;
+            let mut bulk = pool.writer();
+            bulk.first = 0;
+            let mut leader = bulk.begin_bulk().unwrap();
+            let group = pool.2.as_ref().unwrap();
+            let others: Vec<_> = (1..ENTER).map(|_| group.join(tx)).collect();
+            let rest = tx
+                .clone()
+                .try_acquire_many_owned((8 * MIB - BLOCK) as u32)
+                .unwrap();
+            let make = |n| Bytes::from(vec![0x41; n]);
+            let mut cx = Context::from_waker(Waker::noop());
+            let Poll::Ready(Ok(old)) = bulk.retain(&mut cx, BLOCK, make) else {
+                panic!("ordinary grant");
+            };
+            let mut tails = Vec::new();
+            for _ in 0..MIB / BLOCK {
+                let Poll::Ready(Ok(start)) = pool.writer().retain(&mut cx, BLOCK, make) else {
+                    panic!("short grant");
+                };
+                tails.push(start.slice(..1));
+            }
+            drop(old);
+            assert!(group.start(BLOCK).is_none(), "lent more than 1 MiB");
+            assert_eq!(tx.available_permits(), BLOCK);
+            leader.update(false);
+            drop(rest);
+            assert_eq!(tx.available_permits(), 31 * MIB);
+            leader.update(true);
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            assert!(group.start(BLOCK).is_none());
+            drop(tails.pop());
+            let replacement = group.start(BLOCK).expect("prefix credit was not returned");
+            assert!(group.start(1).is_none());
+            drop((leader, others));
+            assert_eq!(tx.available_permits(), 31 * MIB);
+            drop((replacement, tails));
+            assert_eq!(tx.available_permits(), 32 * MIB);
+        }
+
+        #[tokio::test]
+        async fn ordinary_ack_only_fills_a_real_shortfall_while_a_prefix_is_lent() {
+            const BLOCK: usize = 8192;
+            let pool = UploadGroup::default().0;
+            let tx = &pool.0;
+            let group = pool.2.as_ref().unwrap();
+            let mut held = tx
+                .clone()
+                .try_acquire_many_owned((8 * MIB + 2 * BLOCK) as u32)
+                .unwrap();
+            let live: Vec<_> = (0..ENTER).map(|_| group.join(tx)).collect();
+            assert!(group.collecting.load(Ordering::Acquire));
+            let prefix = group.start(BLOCK).unwrap();
+            let mut queued = std::pin::pin!(tx.clone().acquire_many_owned(BLOCK as u32));
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            let mut returned = held.split(3 * BLOCK).unwrap();
+            group.retire(&mut returned);
+            assert_eq!(returned.num_permits(), BLOCK);
+            assert!(!group.collecting.load(Ordering::Acquire));
+            drop(returned);
+            let Poll::Ready(Ok(first)) = futures_util::poll!(&mut queued) else {
+                panic!("genuine excess missed the oldest request");
+            };
+            drop(prefix);
+            assert_eq!(tx.available_permits(), 0);
+            drop((held, first));
+            assert_eq!(tx.available_permits(), 8 * MIB);
+            drop(live);
             assert_eq!(tx.available_permits(), 32 * MIB);
         }
 

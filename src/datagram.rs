@@ -411,6 +411,7 @@ pub(crate) async fn dispatch_hysteria(
     mut session: hopium_hysteria2::UdpSession,
 ) -> io::Result<()> {
     let normal_limit = session.normal_queue_limit();
+    let mut last = crate::wire::DatagramTarget::default();
     let (back, mut replies) = mpsc::channel::<HyReply>(UDP_BURST_QUEUE);
     let mut destinations =
         Destinations::new(shared, inbound, None, Replies::Hysteria(back, normal_limit));
@@ -419,7 +420,7 @@ pub(crate) async fn dispatch_hysteria(
             _ = tokio::time::sleep(UDP_IDLE) => return Ok(()),
             packet = session.recv_authority() => {
                 let (address, data) = packet?;
-                destinations.route(&Target::from_authority(&address)?, data);
+                destinations.route(last.hysteria(&address)?, data);
             }
             response = replies.recv() => {
                 let Some(reply) = response else { return Ok(()) };
@@ -1078,6 +1079,30 @@ mod tests {
         drop(receiver);
         UdpQueueDrops::enqueue(&drops, &sender, (), 3000);
         assert_eq!(drops.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn cached_address_does_not_reuse_a_closed_flow() {
+        let engine = crate::Engine::start(crate::Config::builder().build().unwrap())
+            .await
+            .unwrap();
+        let (reply, _out) = mpsc::channel(4);
+        let mut router = Destinations::new(&engine.shared, "test", None, Replies::Socks(reply));
+        let mut last = crate::wire::DatagramTarget::default();
+        let encoded = [1, 127, 0, 0, 1, 0, 53];
+        let dst = last.socks(&mut &encoded[..]).await.unwrap();
+        let (old, receiver) = mpsc::channel(UDP_BURST_QUEUE);
+        router.flows.insert(dst.clone(), old.clone());
+        drop(receiver);
+        let dst = last.socks(&mut &encoded[..]).await.unwrap();
+        router.route_with(dst, 1, || Bytes::from_static(b"x"));
+        assert!(!old.same_channel(&router.flows[dst]));
+        assert_eq!(router.flows.len(), 1);
+        // No network access is required by this admission test.
+        router.workers.abort_all();
+        while router.workers.join_next().await.is_some() {}
+        drop(router);
+        engine.shutdown().await;
     }
 
     #[cfg(feature = "vless-inbound")]

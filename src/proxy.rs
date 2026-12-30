@@ -361,6 +361,7 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
                 Destinations::new(shared, &inbound.tag, owner_peer, Replies::Socks(back));
             let mut buf = vec![0; 65535];
             let mut reply = Vec::new();
+            let mut last = crate::wire::DatagramTarget::default();
             let mut control = [0; 1];
             loop {
                 tokio::select! {
@@ -372,10 +373,9 @@ async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> i
                             continue;
                         }
                         let mut data = &buf[3..n];
-                        let Ok((host, port)) = read_addr(&mut data).await else { continue };
-                        let Ok(dst) = Target::new(host, port) else { continue };
+                        let Ok(dst) = last.socks(&mut data).await else { continue };
                         client = Some(from);
-                        destinations.route_with(&dst, data.len(), || Bytes::copy_from_slice(data));
+                        destinations.route_with(dst, data.len(), || Bytes::copy_from_slice(data));
                     }
                     packet = result.recv() => {
                         let Some((src, data)) = packet else { return Ok(()) };

@@ -21,11 +21,9 @@ shaped-rustls = { path = "../Hopium-core/vendor/shaped-rustls" }
 
 Для Hopium-CLI с тремя локальными подменами в корневом манифесте достаточно выполнить `cargo build --release --locked` из каталога CLI. Проверить обе связи с протоколом можно командой `python3 tests/check_quinn_proto.py`.
 
-Если в соседнем Hopium-CLI зафиксирован `htrio-quinn-proto` 0.11.26 из реестра, собирайте CLI из каталога Hopium-core следующей командой. Она подключает исправления отправки ACK и возврата номеров потоков, сохраняя файл блокировки CLI. Обычная сборка из каталога такого CLI возьмёт протокол из реестра.
-
-```sh
-cargo --config .cargo/cli.toml build --manifest-path ../Hopium-CLI/Cargo.toml --release --locked
-```
+Используйте согласованные версии Hopium-CLI и Hopium-core в соседних каталогах.
+В обоих файлах Cargo.lock нужны локальные htrio-quinn 0.11.21 и htrio-quinn-proto 0.11.28.
+Файл rust-toolchain.toml выбирает Rust 1.101.0. Минимальная версия компилятора остаётся 1.97.1.
 
 ## Первый запуск
 

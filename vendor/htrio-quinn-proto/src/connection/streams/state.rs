@@ -106,6 +106,9 @@ pub struct StreamsState {
     pub(super) pending: PendingStreamsQueue,
     /// Maximum STREAM fragments per equal-priority turn in this transmit poll.
     pub(super) stream_turn: u8,
+    /// The client negotiated bulk scheduling even if the current queue
+    /// has only one pending stream and therefore uses a single-frame turn.
+    client_prefix: bool,
 
     events: VecDeque<StreamEvent>,
     /// Streams blocked on connection-level flow control or stream window space
@@ -177,6 +180,7 @@ impl StreamsState {
             send_streams: 0,
             pending: PendingStreamsQueue::new(),
             stream_turn: 1,
+            client_prefix: false,
             events: VecDeque::new(),
             connection_blocked: Vec::new(),
             opening_blocked: Vec::new(),
@@ -642,6 +646,7 @@ impl StreamsState {
         // Congestion control and pacing still govern every datagram.
         const ROUNDS_PER_SECOND: u64 = 500;
         let n = self.pending.len();
+        self.client_prefix = self.side == Side::Client && cap > 1;
         self.stream_turn = if cap <= 1 || datagrams <= 1 || n < 2 {
             1
         } else {
@@ -921,11 +926,17 @@ impl StreamsState {
     // The full limit, including peer flow control, still applies to every
     // write. Stop withholding space as soon as the scheduler drains.
     pub(super) fn bulk_limit(&self) -> u64 {
-        let reserve = if self.stream_turn > 1 && self.pending.len() > 1 {
-            (self.send_window / 64).min(64 * 1024)
+        // An opening writer cannot enter the scheduler until its first
+        // write succeeds. A saturated uploader could otherwise reclaim
+        // every newly ACKed byte before that writer polls again.
+        let ceiling = if self.stream_turn > 1 && self.pending.len() > 1 {
+            64 * 1024
+        } else if self.client_prefix && self.pending.len() != 0 {
+            2 * Self::PREFIX
         } else {
             0
         };
+        let reserve = (self.send_window / 64).min(ceiling);
         self.write_limit().min(
             self.send_window
                 .saturating_sub(self.buffered_data)
@@ -1178,6 +1189,118 @@ mod tests {
             (1024 * 1024u32).into(),
             (1024 * 1024u32).into(),
         )
+    }
+
+    #[test]
+    fn one_bulk_uploader_cannot_reclaim_the_next_opening_write() {
+        let mut client = make(Side::Client);
+        client.set_params(&TransportParameters {
+            initial_max_streams_bidi: 4u32.into(),
+            initial_max_data: VarInt::MAX,
+            initial_max_stream_data_bidi_remote: VarInt::MAX,
+            ..TransportParameters::default()
+        });
+        let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+        let mut streams = Streams {
+            state: &mut client,
+            conn_state: &state,
+        };
+        let bulk = streams.open(Dir::Bi).unwrap();
+        let short = streams.open(Dir::Bi).unwrap();
+        let mut write = |client: &mut StreamsState, id, n: usize| {
+            SendStream {
+                id,
+                state: client,
+                pending: &mut pending,
+                conn_state: &state,
+            }
+            .write(&vec![1; n])
+        };
+
+        // Fill the local window first, then negotiate bulk turns. Both
+        // writers have to wait. Give the uploader the first poll on ACK.
+        let window = client.send_window as usize;
+        let released = 32 * 1024;
+        assert_eq!(write(&mut client, bulk, released), Ok(released));
+        assert_eq!(
+            write(&mut client, bulk, window - released),
+            Ok(window - released)
+        );
+        client.tune_stream_turn(12, 44, 1200, Some(100_000_000));
+        assert_eq!(client.stream_turn, 1);
+        assert_eq!(write(&mut client, short, 32), Err(WriteError::Blocked));
+        assert_eq!(write(&mut client, bulk, released), Err(WriteError::Blocked));
+        let send = client.send.get_mut(&bulk).unwrap().as_mut().unwrap();
+        assert_eq!(send.pending.poll_transmit(released).0, 0..released as u64);
+        client.received_ack_of(frame::StreamMeta {
+            id: bulk,
+            offsets: 0..released as u64,
+            fin: false,
+        });
+        assert_eq!(client.poll(), Some(StreamEvent::Writable { id: short }));
+        assert_eq!(client.poll(), Some(StreamEvent::Writable { id: bulk }));
+
+        let reserve = window / 64;
+        assert_eq!(write(&mut client, bulk, released), Ok(released - reserve));
+        assert_eq!(write(&mut client, bulk, 1), Err(WriteError::Blocked));
+        assert_eq!(write(&mut client, short, 32), Ok(32));
+        assert!(client.buffered_data < client.send_window);
+        client.max_data = client.data_sent;
+        assert_eq!(write(&mut client, short, 1), Err(WriteError::Blocked));
+        assert_eq!(client.poll(), None);
+        client.received_max_data(VarInt::MAX);
+        assert_eq!(client.poll(), Some(StreamEvent::Writable { id: short }));
+        assert_eq!(client.poll(), None);
+        // Draining all pending frames releases the withheld space even
+        // before any further acknowledgement arrives.
+        let mut buf = Vec::new();
+        while client.pending.len() > 0 {
+            buf.clear();
+            assert!(!client.write_stream_frames(&mut buf, 16384, true).is_empty());
+        }
+        assert_eq!(client.poll(), Some(StreamEvent::Writable { id: bulk }));
+        assert_eq!(write(&mut client, bulk, reserve), Ok(reserve - 32));
+        assert_eq!(client.buffered_data, client.send_window);
+    }
+
+    #[test]
+    fn one_pending_stream_keeps_the_full_window_without_client_negotiation() {
+        for side in [Side::Server, Side::Client] {
+            let mut s = make(side);
+            s.set_params(&TransportParameters {
+                initial_max_streams_bidi: 1u32.into(),
+                initial_max_data: VarInt::MAX,
+                initial_max_stream_data_bidi_remote: VarInt::MAX,
+                ..TransportParameters::default()
+            });
+            let state = ConnState::Established;
+            let id = Streams {
+                state: &mut s,
+                conn_state: &state,
+            }
+            .open(Dir::Bi)
+            .unwrap();
+            let mut pending = Retransmits::default();
+            SendStream {
+                id,
+                state: &mut s,
+                conn_state: &state,
+                pending: &mut pending,
+            }
+            .write(&[1; 1024])
+            .unwrap();
+            s.tune_stream_turn(1, 44, 1200, Some(100_000_000));
+            assert_eq!(s.bulk_limit(), s.write_limit());
+            s.tune_stream_turn(12, 44, 1200, Some(100_000_000));
+            let expected = if side == Side::Client {
+                s.send_window / 64
+            } else {
+                0
+            };
+            assert_eq!(s.bulk_limit(), s.write_limit() - expected);
+            s.tune_stream_turn(1, 1, 1200, None);
+            assert_eq!(s.bulk_limit(), s.write_limit());
+        }
     }
 
     #[test]

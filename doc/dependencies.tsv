@@ -229,7 +229,7 @@ rustc-hash	2.1.5	Apache-2.0 OR MIT	https://github.com/rust-lang/rustc-hash	https
 rustc_version	0.4.1	MIT OR Apache-2.0	https://github.com/djc/rustc-version-rs	https://crates.io/crates/rustc_version/0.4.1
 rusticata-macros	4.1.0	MIT/Apache-2.0	https://github.com/rusticata/rusticata-macros.git	https://crates.io/crates/rusticata-macros/4.1.0
 rustix	1.1.6	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/bytecodealliance/rustix	https://crates.io/crates/rustix/1.1.6
-rustls	0.23.49	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/rustls	https://crates.io/crates/rustls/0.23.49
+rustls	0.23.48	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/rustls	https://crates.io/crates/rustls/0.23.48
 rustls	0.23.49	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/rustls	git+https://github.com/cfal/rustls?rev=6703a28b844bfe36708a2f65f92f58856d2ddea7#6703a28b844bfe36708a2f65f92f58856d2ddea7
 rustls-pki-types	1.16.0	MIT OR Apache-2.0	https://github.com/rustls/pki-types	https://crates.io/crates/rustls-pki-types/1.16.0
 rustls-webpki	0.103.17	ISC	https://github.com/rustls/webpki	https://crates.io/crates/rustls-webpki/0.103.17

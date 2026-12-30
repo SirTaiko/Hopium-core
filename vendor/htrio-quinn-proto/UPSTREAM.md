@@ -104,5 +104,5 @@ The local initial-stream priority mechanism checks for actual pending
 bytes after a write, preserving upstream zero-length write behavior.
 
 Hopium passes the packet number space of each ordered CRYPTO range to
-rustls 0.23.49 via read_hs_in_space. The original Session entry point
+rustls 0.23.48 via read_hs_in_space. The original Session entry point
 is retained for callers and providers without this interface.

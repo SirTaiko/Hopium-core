@@ -451,7 +451,7 @@ cargo test --locked -p hopium-hysteria2 -- --include-ignored
 | --- | --- | --- |
 | htrio-h3, htrio-h3-quinn | 0.0.12, 0.0.14 | MIT |
 | htrio-quinn, htrio-quinn-proto, htrio-quinn-udp | 0.11.21, 0.11.28, 0.5.19 | MIT OR Apache-2.0 |
-| rustls, ring | 0.23.49, 0.17.14 | Apache-2.0 OR ISC OR MIT, Apache-2.0 AND ISC |
+| rustls, ring | 0.23.48, 0.17.14 | Apache-2.0 OR ISC OR MIT, Apache-2.0 AND ISC |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
 
 В основе пакетов QUIC лежит ревизия e41531fc. Для [обоих пакетов HTTP/3](https://github.com/nowledge-co/htrio/tree/eec41fceda4116e42b5529c5805df5d23f0f5ca5/crates) используется eec41fce. Происхождение дополнительных правок в локальных пакетах указано в их UPSTREAM.md. В htrio контроллер управляет окном и задаёт целевой темп отправки в байтах/с. Для Brutal отправку пакетов планирует встроенный механизм QUIC. [Исходники htrio](https://github.com/nowledge-co/htrio/tree/e41531fc1ae1227bf0ef93a6ae603061cece8727/crates)

@@ -18,7 +18,10 @@ h3-quinn = { package = "htrio-h3-quinn", version = "=0.0.14" }
 http = "1"
 quinn-proto = { package = "htrio-quinn-proto", version = "=0.11.28", default-features = false }
 quinn = { package = "htrio-quinn", version = "=0.11.21", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# Keep the server interoperable with sing-box 1.14.10. On 0.23.49 the peer
+# reaches the QUIC handshake deadline before the first HTTP/3 request.
+# Recheck tests/sing_box.rs with an actual peer before lifting this pin.
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std"] }
 subtle = { version = "2", optional = true }
 tokio = { version = "1", features = ["io-util", "net", "rt", "macros", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }

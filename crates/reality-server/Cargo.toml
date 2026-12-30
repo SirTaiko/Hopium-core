@@ -10,7 +10,7 @@ publish = false
 aws-lc-rs = { version = "1.19", default-features = false }
 base64 = "0.22"
 rcgen = { version = "0.14.11", default-features = false, features = ["crypto", "aws_lc_rs"] }
-rustls = { git = "https://github.com/cfal/rustls", rev = "f1a23c187330386e9e7f14a21dbae368034dc430", default-features = false, features = ["std", "aws_lc_rs"] }
+rustls = { git = "https://github.com/cfal/rustls", rev = "6703a28b844bfe36708a2f65f92f58856d2ddea7", default-features = false, features = ["std", "aws_lc_rs"] }
 subtle = "2"
 tokio = { version = "1", features = ["io-util", "net", "time"] }
 zeroize = "1"

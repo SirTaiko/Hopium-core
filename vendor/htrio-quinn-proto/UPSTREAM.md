@@ -102,3 +102,7 @@ Also adapted the receive-window shrink debt fix and regression test from
 based on quinn-rs/quinn 48ce7bba367f15082a99c066cf911a4cc115b35f.
 The local initial-stream priority mechanism checks for actual pending
 bytes after a write, preserving upstream zero-length write behavior.
+
+Hopium passes the packet number space of each ordered CRYPTO range to
+rustls 0.23.49 via read_hs_in_space. The original Session entry point
+is retained for callers and providers without this interface.

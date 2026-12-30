@@ -44,6 +44,34 @@ pub struct TlsSession {
 }
 
 impl TlsSession {
+    fn finish_read(&mut self, result: Result<(), Error>) -> Result<bool, TransportError> {
+        result.map_err(|e| {
+            if let Some(alert) = self.inner.alert() {
+                TransportError {
+                    code: TransportErrorCode::crypto(alert.into()),
+                    frame: None,
+                    reason: e.to_string(),
+                }
+            } else {
+                TransportError::PROTOCOL_VIOLATION(format!("TLS error: {e}"))
+            }
+        })?;
+        if !self.got_handshake_data {
+            // Hack around the lack of an explicit signal from rustls to reflect ClientHello being
+            // ready on incoming connections, or ALPN negotiation completing on outgoing
+            // connections.
+            let have_server_name = match self.inner {
+                Connection::Client(_) => false,
+                Connection::Server(ref session) => session.server_name().is_some(),
+            };
+            if self.inner.alpn_protocol().is_some() || have_server_name || !self.inner.is_handshaking() {
+                self.got_handshake_data = true;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn side(&self) -> Side {
         match self.inner {
             Connection::Client(_) => Side::Client,
@@ -104,31 +132,26 @@ impl crypto::Session for TlsSession {
     }
 
     fn read_handshake(&mut self, buf: &[u8]) -> Result<bool, TransportError> {
-        self.inner.read_hs(buf).map_err(|e| {
-            if let Some(alert) = self.inner.alert() {
-                TransportError {
-                    code: TransportErrorCode::crypto(alert.into()),
-                    frame: None,
-                    reason: e.to_string(),
-                }
-            } else {
-                TransportError::PROTOCOL_VIOLATION(format!("TLS error: {e}"))
-            }
-        })?;
-        if !self.got_handshake_data {
-            // Hack around the lack of an explicit signal from rustls to reflect ClientHello being
-            // ready on incoming connections, or ALPN negotiation completing on outgoing
-            // connections.
-            let have_server_name = match self.inner {
-                Connection::Client(_) => false,
-                Connection::Server(ref session) => session.server_name().is_some(),
-            };
-            if self.inner.alpn_protocol().is_some() || have_server_name || !self.is_handshaking() {
-                self.got_handshake_data = true;
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        // Compatibility entry point for callers that supply no space.
+        // Connection::read_crypto always uses read_handshake_in_space.
+        #[allow(deprecated)]
+        let result = self.inner.read_hs(buf);
+        self.finish_read(result)
+    }
+
+    fn read_handshake_in_space(
+        &mut self,
+        buf: &[u8],
+        space: crate::SpaceId,
+    ) -> Result<bool, TransportError> {
+        use rustls::quic::Space;
+        let space = match space {
+            crate::SpaceId::Initial => Space::Initial,
+            crate::SpaceId::Handshake => Space::Handshake,
+            crate::SpaceId::Data => Space::ApplicationData,
+        };
+        let result = self.inner.read_hs_in_space(buf, space);
+        self.finish_read(result)
     }
 
     fn transport_parameters(&self) -> Result<Option<TransportParameters>, TransportError> {

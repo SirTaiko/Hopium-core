@@ -970,7 +970,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "server", target_os = "linux"))]
-    async fn crosses_startup_boundary(server_writes: bool) -> io::Result<()> {
+    async fn crosses_startup_boundary(server_writes: bool, len: usize) -> io::Result<()> {
         use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         const MIB: usize = 1024 * 1024;
@@ -1002,10 +1002,12 @@ mod tests {
                 .clone()
                 .try_acquire_many_owned((8 * MIB) as u32)
                 .unwrap();
-            let mut oldest = std::pin::pin!(pool.0.clone().acquire_owned());
+            let mut oldest = std::pin::pin!(pool.0.clone().acquire_many_owned((8 * MIB) as u32));
             assert!(futures_util::poll!(&mut oldest).is_pending());
             // The in-memory socket makes the read boundary deterministic.
-            let (mut app, pipe) = tokio::io::duplex(128);
+            // One write fits in the pipe. It corresponds to one actual
+            // relay read, independent of HTTP message or record boundaries.
+            let (mut app, pipe) = tokio::io::duplex(2048);
             let (read, write) = tokio::io::split(pipe);
             let relay = stream.relay_tcp(read, write, |_| {}, |_| {});
             let observe = async {
@@ -1013,22 +1015,44 @@ mod tests {
                 let mut query = [0; 5];
                 app.read_exact(&mut query).await?;
                 assert_eq!(&query, b"query");
-                app.write_all(b"complete").await?;
+                let body: Vec<_> = (0..len).map(|i| i as u8).collect();
+                assert_eq!(app.write(&body).await?, len);
                 let mut first = [0];
                 peer.read_exact(&mut first).await?;
-                assert_eq!(&first, b"c");
-                let mut rest = [0; 7];
-                tokio::time::timeout(Duration::from_secs(1), peer.read_exact(&mut rest))
-                    .await
-                    .expect("reply suffix stranded at startup boundary")?;
-                assert_eq!(&rest, b"omplete");
+                assert_eq!(first[0], body[0]);
+                let mut rest = vec![0; len - 1];
                 assert!(futures_util::poll!(&mut oldest).is_pending());
+                if len > Writer::REPLY_LIMIT {
+                    // A long read is not a short reply even if its suffix
+                    // would fit. The earlier waiter receives the entire pool.
+                    drop(held);
+                    let grant = oldest.await.unwrap();
+                    assert!(futures_util::poll!(Box::pin(peer.read_exact(&mut rest))).is_pending());
+                    drop(grant);
+                } else {
+                    tokio::time::timeout(Duration::from_secs(1), peer.read_exact(&mut rest))
+                        .await
+                        .expect("reply suffix stranded at startup boundary")?;
+                    assert!(futures_util::poll!(&mut oldest).is_pending());
+                    peer.write_all(b"again").await?;
+                    app.read_exact(&mut query).await?;
+                    assert_eq!(&query, b"again");
+                    app.write_all(b"next").await?;
+                    let mut next = [0; 4];
+                    peer.read_exact(&mut next).await?;
+                    assert_eq!(&next, b"next");
+                    assert!(futures_util::poll!(&mut oldest).is_pending());
+                    drop(held);
+                    drop(oldest.await.unwrap());
+                }
+                if len > Writer::REPLY_LIMIT {
+                    peer.read_exact(&mut rest).await?;
+                }
+                assert_eq!(rest, body[1..]);
                 app.shutdown().await?;
                 assert_eq!(peer.read(&mut [0]).await?, 0);
                 peer.shutdown().await?;
                 assert_eq!(app.read(&mut [0]).await?, 0);
-                drop(held);
-                drop(oldest.await.unwrap());
                 Ok::<_, io::Error>(())
             };
             tokio::try_join!(relay, observe)?;
@@ -1049,13 +1073,19 @@ mod tests {
     #[cfg(all(feature = "server", target_os = "linux"))]
     #[tokio::test]
     async fn reply_crosses_listener_startup_boundary() -> io::Result<()> {
-        crosses_startup_boundary(true).await
+        for n in [8, 1023, 1024, 1025] {
+            crosses_startup_boundary(true, n).await?;
+        }
+        Ok(())
     }
 
     #[cfg(all(feature = "server", target_os = "linux"))]
     #[tokio::test]
     async fn reply_crosses_client_startup_boundary() -> io::Result<()> {
-        crosses_startup_boundary(false).await
+        for n in [8, 1023, 1024, 1025] {
+            crosses_startup_boundary(false, n).await?;
+        }
+        Ok(())
     }
 
     #[cfg(all(feature = "server", target_os = "linux"))]

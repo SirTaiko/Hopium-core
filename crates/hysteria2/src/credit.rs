@@ -2104,25 +2104,34 @@ mod elasticity {
             self.group.wide.load(Ordering::Acquire)
         }
 
-        // Keep polling the same read. A writer that stopped sending must not
-        // hold the whole group in the bulk regime until TCP close.
-        pub(crate) async fn read<F: Future>(
+        // A dormant producer must release both its bulk membership and
+        // the empty staging buffer. Only Tokio's cancel-safe read_buf
+        // adapter is restarted. The reader (including replay state) stays
+        // in place, and Pending has not advanced the destination.
+        pub(crate) async fn read(
             active: &mut Option<Self>,
             until_bulk: &mut usize,
-            read: F,
-        ) -> F::Output {
-            if active.is_none() {
-                return read.await;
-            }
-            tokio::pin!(read);
-            match tokio::time::timeout(std::time::Duration::from_secs(1), read.as_mut()).await {
-                Ok(value) => value,
-                Err(_) => {
-                    active.take();
-                    *until_bulk = Self::WARMUP;
-                    read.await
+            input: &mut (impl tokio::io::AsyncRead + Unpin),
+            buf: &mut bytes::BytesMut,
+            capacity: &mut usize,
+        ) -> io::Result<usize> {
+            use tokio::io::AsyncReadExt;
+            if active.is_some() {
+                let read = input.read_buf(buf);
+                match tokio::time::timeout(std::time::Duration::from_secs(1), read).await {
+                    Ok(value) => return value,
+                    Err(_) => {
+                        active.take();
+                        *until_bulk = Self::WARMUP;
+                        const IDLE: usize = 32 * 1024;
+                        if buf.is_empty() && buf.capacity() > IDLE {
+                            *capacity = IDLE;
+                            *buf = bytes::BytesMut::with_capacity(IDLE);
+                        }
+                    }
                 }
             }
+            input.read_buf(buf).await
         }
 
         pub(crate) const WARMUP: usize = 256 * 1024;
@@ -2737,7 +2746,7 @@ mod elasticity {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn dormant_upload_releases_its_membership_without_restarting_input() {
+        async fn dormant_upload_releases_membership_and_empty_storage_without_losing_input() {
             let pool = UploadGroup::default().0;
             let tx = pool.0.clone();
             let ctrl = pool.2.as_ref().unwrap();
@@ -2746,19 +2755,67 @@ mod elasticity {
             guards.truncate(LEAVE);
             assert!(guards[0].wide());
             let mut bytes = 0;
-            let mut started = 0;
-            let value = Active::read(&mut active, &mut bytes, async {
-                started += 1;
+            use tokio::io::AsyncWriteExt;
+            let (mut app, mut reader) = tokio::io::duplex(16);
+            let mut capacity = 512 * 1024;
+            let mut buf = bytes::BytesMut::with_capacity(capacity);
+            let read = Active::read(
+                &mut active,
+                &mut bytes,
+                &mut reader,
+                &mut buf,
+                &mut capacity,
+            );
+            let send = async {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 assert_eq!(tx.available_permits(), 32 * MIB);
-                1234
-            })
-            .await;
-            assert_eq!(started, 1);
-            assert_eq!(value, 1234);
+                app.write_all(b"resume").await.unwrap();
+            };
+            let (count, ()) = tokio::join!(read, send);
+            assert_eq!(count.unwrap(), 6);
+            assert_eq!(&buf[..], b"resume");
+            assert_eq!(capacity, 32 * 1024);
+            assert_eq!(buf.capacity(), capacity);
+            buf.clear();
+            drop(app);
+            assert_eq!(
+                Active::read(
+                    &mut active,
+                    &mut bytes,
+                    &mut reader,
+                    &mut buf,
+                    &mut capacity
+                )
+                .await
+                .unwrap(),
+                0
+            );
             assert_eq!(bytes, Active::WARMUP);
             assert!(active.is_none());
             assert!(!guards[0].wide());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn one_short_read_does_not_discard_the_wide_buffer() {
+            use tokio::io::AsyncWriteExt;
+            let pool = UploadGroup::default().0;
+            let mut active = pool.writer().begin_bulk();
+            let mut left = Active::RECHECK;
+            let mut capacity = 512 * 1024;
+            let mut buf = bytes::BytesMut::with_capacity(capacity);
+            let address = buf.as_ptr() as usize;
+            let (mut app, mut input) = tokio::io::duplex(16);
+            let read = Active::read(&mut active, &mut left, &mut input, &mut buf, &mut capacity);
+            let send = async {
+                tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                app.write_all(b"x").await.unwrap();
+            };
+            assert_eq!(tokio::join!(read, send).0.unwrap(), 1);
+            assert!(active.is_some());
+            assert_eq!(left, Active::RECHECK);
+            assert_eq!(buf.capacity(), 512 * 1024);
+            assert_eq!(buf.as_ptr() as usize, address);
+            assert_eq!(&buf[..], b"x");
         }
 
         #[tokio::test]
@@ -2771,7 +2828,12 @@ mod elasticity {
             guards.truncate(LEAVE);
             let mut handle = Box::pin(async move {
                 let mut n = 0;
-                Active::read(&mut active, &mut n, std::future::pending::<()>()).await;
+                let (_app, mut input) = tokio::io::duplex(16);
+                let mut capacity = 512 * 1024;
+                let mut buf = bytes::BytesMut::with_capacity(capacity);
+                Active::read(&mut active, &mut n, &mut input, &mut buf, &mut capacity)
+                    .await
+                    .unwrap();
             });
             assert!(futures_util::poll!(&mut handle).is_pending());
             assert_eq!(tx.available_permits(), 8 * MIB);

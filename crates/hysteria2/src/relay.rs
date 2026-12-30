@@ -2,7 +2,7 @@
 use super::Stream;
 use bytes::{Bytes, BytesMut};
 use std::io::{self, IoSlice};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 // Match the maximum Linux GSO train on downloads. The inbound relay
 // reads a smaller batch since the destination socket can exert backpressure.
@@ -177,7 +177,9 @@ impl Stream {
                 let n = crate::credit::Active::read(
                     &mut activity,
                     &mut initial,
-                    input.read_buf(&mut buf),
+                    &mut input,
+                    &mut buf,
+                    &mut capacity,
                 )
                 .await?;
                 if n == 0 {
@@ -368,6 +370,7 @@ fn write_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
 
     #[cfg(feature = "server")]
     #[test]

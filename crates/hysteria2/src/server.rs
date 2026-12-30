@@ -197,16 +197,19 @@ impl TcpRequest {
 
     /// Acknowledge only after the caller has successfully opened its chosen outbound.
     pub async fn accept(mut self) -> io::Result<Stream> {
-        stage("server.confirm", self.stream.send.write_all(&[0, 0, 0]))
-            .await
-            .map_err(io::Error::other)?;
+        stage(
+            "server.confirm",
+            self.stream.send.write_chunk(Bytes::from_static(&[0, 0, 0])),
+        )
+        .await
+        .map_err(io::Error::other)?;
         Ok(self.stream)
     }
 
     pub async fn reject(mut self) -> io::Result<()> {
         self.stream
             .send
-            .write_all(&[1, 0, 0])
+            .write_chunk(Bytes::from_static(&[1, 0, 0]))
             .await
             .map_err(io::Error::other)?;
         self.stream.send.finish().map_err(io::Error::other)

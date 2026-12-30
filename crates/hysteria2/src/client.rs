@@ -625,14 +625,12 @@ impl TcpReservation {
             if let Some(window) = &lease.upload {
                 window.opened(&send);
             }
-            let mut header = Vec::new();
-            wire::put_number(0x401, &mut header);
-            wire::put_number(destination.len(), &mut header);
-            header.extend_from_slice(destination.as_bytes());
-            header.push(0);
-            stage("client.header", send.write_all(&header))
-                .await
-                .map_err(io::Error::other)?;
+            stage(
+                "client.header",
+                send.write_chunk(wire::tcp_request(destination)),
+            )
+            .await
+            .map_err(io::Error::other)?;
             let confirmation = stage("client.confirm", async move {
                 let status = recv.read_u8().await?;
                 wire::field(&mut recv, 2048).await?;

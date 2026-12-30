@@ -65,6 +65,19 @@ pub(crate) fn validate(authority: &http::uri::Authority) -> io::Result<()> {
     Ok(())
 }
 
+/// The destination has already been validated. The type takes two
+/// octets, the length one or two, and empty padding takes one.
+pub(crate) fn tcp_request(destination: &str) -> Bytes {
+    let len = destination.len();
+    debug_assert!(len <= MAX_ADDRESS);
+    let mut header = Vec::with_capacity(len + 4 + usize::from(len >= 64));
+    put_number(0x401, &mut header);
+    put_number(len, &mut header);
+    header.extend_from_slice(destination.as_bytes());
+    header.push(0);
+    header.into()
+}
+
 pub(crate) fn put_number(value: usize, buf: &mut impl BufMut) {
     if value < 64 {
         buf.put_u8(value as u8);
@@ -114,6 +127,21 @@ pub(crate) async fn field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_request_preserves_destination_and_zero_padding_at_length_boundary() {
+        for len in [4, 63, 64, MAX_ADDRESS] {
+            let addr = format!("{}:53", "a".repeat(len - 3));
+            let mut bytes = tcp_request(&addr);
+            assert_eq!(bytes.len(), len + if len < 64 { 4 } else { 5 });
+            assert_eq!(from_bytes(&mut bytes), Some(0x401));
+            assert_eq!(from_bytes(&mut bytes), Some(len));
+            assert_eq!(bytes.split_to(len), addr.as_bytes());
+            assert_eq!(from_bytes(&mut bytes), Some(0));
+            assert!(bytes.is_empty());
+        }
+    }
+
     use http::{HeaderMap, HeaderValue};
 
     #[test]

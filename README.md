@@ -27,14 +27,11 @@ A matching Hopium-CLI checkout with all three patches builds directly with
 `cargo build --release --locked` from its own root. Run
 `python3 tests/check_quinn_proto.py` there to check both dependency edges.
 
-For an older sibling CLI with a lockfile that still selects the registry version of
-`htrio-quinn-proto` 0.11.28, run this command **from Hopium-core**. It applies the
-ACK and stream credit fixes without rewriting the CLI lockfile. Building that CLI directly without the
-override still selects the registry implementation.
-
-```sh
-cargo --config .cargo/cli.toml build --manifest-path ../Hopium-CLI/Cargo.toml --release --locked
-```
+Use adjacent `Hopium-CLI/` and `Hopium-core/` directories from the same
+revision set. This version requires local htrio-quinn 0.11.21 and
+htrio-quinn-proto 0.11.28. Older 0.11.19/0.11.26 CLI lockfiles need a
+matching update. The historical single-package path override is insufficient.
+Rust 1.101.0 is selected by rustup. The package minimum remains 1.97.1.
 
 ## Start a proxy
 

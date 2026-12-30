@@ -52,7 +52,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1198,9 +1197,9 @@ dependencies = [
 
 [[package]]
 name = "htrio-h3"
-version = "0.0.11"
+version = "0.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5f66ea4795d0d417b313b5a9e84152eeb975f25d15871a58560413e0a9a3c89"
+checksum = "504ce5b473110d4230a0892c3d601bad7742b6891739ec378f8e35ec832de6b8"
 dependencies = [
  "bytes",
  "fastrand",
@@ -1212,9 +1211,9 @@ dependencies = [
 
 [[package]]
 name = "htrio-h3-quinn"
-version = "0.0.13"
+version = "0.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c79caadb848dde21e6b3624a3a09139aab7dec095baefd2e321ec45b8eb57021"
+checksum = "cd794d06e8824dd0214cc753cd299c04664361d72ef3cf5b4f4e6ea79f5c9cdd"
 dependencies = [
  "bytes",
  "futures",
@@ -1226,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "htrio-quinn"
-version = "0.11.19"
+version = "0.11.21"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -1245,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "htrio-quinn-proto"
-version = "0.11.26"
+version = "0.11.28"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",
@@ -1265,9 +1264,9 @@ dependencies = [
 
 [[package]]
 name = "htrio-quinn-udp"
-version = "0.5.17"
+version = "0.5.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73311f00caf90df2f54ebc3b86cacebda33b2e4942047c647b5e20c41cc878a0"
+checksum = "1c9c1210a50655bf598e762b2169d03fef593debf871b324d9a51e51358e4bba"
 dependencies = [
  "cfg_aliases",
  "libc",
@@ -2710,7 +2709,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

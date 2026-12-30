@@ -8,8 +8,8 @@ use qlog::streamer::QlogStreamer;
 #[cfg(feature = "qlog")]
 use crate::QlogStream;
 use crate::{
-    congestion, connection::qlog::QlogSink, Duration, VarInt, VarIntBoundsExceeded, INITIAL_MTU,
-    MAX_UDP_PAYLOAD,
+    Duration, INITIAL_MTU, MAX_UDP_PAYLOAD, VarInt, VarIntBoundsExceeded, congestion,
+    connection::qlog::QlogSink,
 };
 
 /// Parameters governing the core QUIC state machine
@@ -365,8 +365,8 @@ impl Default for TransportConfig {
     fn default() -> Self {
         const EXPECTED_RTT: u32 = 100; // ms
         const MAX_STREAM_BANDWIDTH: u32 = 12500 * 1000; // bytes/s
-                                                        // Window size needed to avoid pipeline
-                                                        // stalls
+        // Window size needed to avoid pipeline
+        // stalls
         const STREAM_RWND: u32 = MAX_STREAM_BANDWIDTH / 1000 * EXPECTED_RTT;
 
         Self {
@@ -532,9 +532,10 @@ impl AckFrequencyConfig {
     /// immediately acknowledges any packets that are received out of order (this is also the
     /// behavior when the extension is disabled).
     ///
-    /// It is recommended to set this value to [`TransportConfig::packet_threshold`] minus one.
-    /// Since the default value for [`TransportConfig::packet_threshold`] is 3, this value defaults
-    /// to 2.
+    /// It is recommended to set this value to [`TransportConfig::packet_threshold`], as section 9
+    /// of the draft advises. A smaller value makes the peer send an immediate ACK before the lost
+    /// packet can be declared lost, and a larger value delays loss detection. Since the default
+    /// value for [`TransportConfig::packet_threshold`] is 3, this value defaults to 3.
     pub fn reordering_threshold(&mut self, value: VarInt) -> &mut Self {
         self.reordering_threshold = value;
         self
@@ -546,7 +547,7 @@ impl Default for AckFrequencyConfig {
         Self {
             ack_eliciting_threshold: VarInt(1),
             max_ack_delay: None,
-            reordering_threshold: VarInt(2),
+            reordering_threshold: VarInt(3),
         }
     }
 }

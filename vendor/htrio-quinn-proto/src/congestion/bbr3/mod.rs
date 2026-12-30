@@ -5,9 +5,9 @@ use std::{any::Any, collections::VecDeque, sync::Arc};
 use rand::{RngExt, SeedableRng};
 use rand_pcg::Pcg32;
 
-use crate::congestion::bbr3::max_filter::MaxFilter;
-use crate::congestion::{Controller, ControllerFactory, ControllerMetrics, BASE_DATAGRAM_SIZE};
 use crate::RttEstimator;
+use crate::congestion::bbr3::max_filter::MaxFilter;
+use crate::congestion::{BASE_DATAGRAM_SIZE, Controller, ControllerFactory, ControllerMetrics};
 use crate::{Duration, Instant, SpaceId};
 
 /// equivalent to BBR.MaxBwFilterLen <https://www.ietf.org/archive/id/draft-ietf-ccwg-bbr-05.html#section-2.10>
@@ -1491,10 +1491,10 @@ impl Bbr3 {
             if p.packet_number == packet_number {
                 return Ok(hint);
             }
-            if let Some(next) = packets.get(hint + 1) {
-                if next.packet_number == packet_number {
-                    return Ok(hint + 1);
-                }
+            if let Some(next) = packets.get(hint + 1)
+                && next.packet_number == packet_number
+            {
+                return Ok(hint + 1);
             }
         }
         packets.binary_search_by_key(&packet_number, |p| p.packet_number)
@@ -7263,15 +7263,15 @@ mod test {
         let max_bw = sim.bbr.max_bw;
 
         // The application stops, so every ACK from here on reports the sender app-limited
-        let Sim {
-            bbr,
-            base,
-            rtt_est,
-            flight,
-            inflight,
+        let &mut Sim {
+            ref mut bbr,
+            ref mut base,
+            ref mut rtt_est,
+            ref mut flight,
+            ref mut inflight,
             mut now_ns,
             mut pn,
-            mss,
+            ref mut mss,
             ..
         } = &mut sim;
         let at = |ns: u64| *base + Duration::from_nanos(ns);

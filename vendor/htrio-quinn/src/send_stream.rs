@@ -1,7 +1,7 @@
 use std::{
-    future::{poll_fn, Future},
+    future::{Future, poll_fn},
     io,
-    pin::{pin, Pin},
+    pin::{Pin, pin},
     task::{Context, Poll},
 };
 
@@ -10,8 +10,8 @@ use proto::{ClosedStream, ConnectionError, FinishError, StreamId, Written};
 use thiserror::Error;
 
 use crate::{
-    connection::{ConnectionRef, State},
     VarInt,
+    connection::{ConnectionRef, State},
 };
 
 /// A stream that can only be used to send data
@@ -241,7 +241,8 @@ impl SendStream {
     /// may introduce more latency than using an application-level response of some sort.
     pub fn stopped(
         &self,
-    ) -> impl Future<Output = Result<Option<VarInt>, StoppedError>> + Send + Sync + 'static {
+    ) -> impl Future<Output = Result<Option<VarInt>, StoppedError>> + Send + Sync + 'static + use<>
+    {
         let conn = self.conn.clone();
         let stream = self.stream;
         let is_0rtt = self.is_0rtt;

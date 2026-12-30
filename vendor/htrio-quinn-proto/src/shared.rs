@@ -2,7 +2,7 @@ use std::{fmt, net::SocketAddr};
 
 use bytes::{Buf, BufMut, BytesMut};
 
-use crate::{coding::BufExt, packet::PartialDecode, Instant, ResetToken, MAX_CID_SIZE};
+use crate::{Instant, MAX_CID_SIZE, ResetToken, coding::BufExt, packet::PartialDecode};
 
 /// Events sent from an Endpoint to a Connection
 #[derive(Debug)]
@@ -10,6 +10,8 @@ pub struct ConnectionEvent(pub(crate) ConnectionEventInner);
 
 #[derive(Debug)]
 pub(crate) enum ConnectionEventInner {
+    /// No new connection identifier could be allocated for the Connection
+    CidsExhausted(Instant),
     /// A datagram has been received for the Connection
     Datagram(DatagramConnectionEvent),
     /// New connection identifiers have been issued for the Connection

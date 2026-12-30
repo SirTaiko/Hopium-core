@@ -30,8 +30,21 @@ Git/path consumers. Changes are maintained and pushed with htrio.
   `af9eca9926d6bb0faa3484854120bf2b00ad1e8d`, retaining the IETF 2% loss
   threshold. Feed it per-packet send, ACK, loss, and ECN events, and let it
   control pacing rate and GSO send quantum.
+- Buffer up to 4 client packets arriving before their encryption keys, skip
+  empty `STREAM` frames on zero-byte writes, default `AckFrequencyConfig`
+  `reordering_threshold` to 3 (matching `packet_threshold`), bound local
+  connection ID collision retries with graceful `CidsExhausted` handling, and
+  support per-stream receive window overrides via `RecvStream::set_window`.
+- Adapt Quinn [5b7fa3d5](https://github.com/quinn-rs/quinn/commit/5b7fa3d57b5c9a1ac7b199a48962c2ea637b1bab)
+  to wake blocked stream openers when transport parameters grant credit. A
+  per-direction flag suffices because this branch does not send STREAMS_BLOCKED.
 
 ## Hopium-core changes
+
+Synchronized with [htrio-quinn-proto 0.11.28](https://github.com/nowledge-co/htrio/tree/e41531fc1ae1227bf0ef93a6ae603061cece8727/crates/htrio-quinn-proto).
+Published crate SHA-256 `4d8d78b6cf0402dd636a8bbcf2df0ba364d22e26a0f51ecb3f295d72a26792ac`.
+The original import is recorded below. Preserve the local API and tests.
+
 
 Vendored from [htrio-quinn-proto 0.11.26](https://github.com/nowledge-co/htrio/tree/99ac9e20e75f65a042f79d3d5440d221995b5912/crates/htrio-quinn-proto).
 The original crates.io archive has SHA-256
@@ -83,3 +96,9 @@ observation when negotiating stream turns during authentication.
 - Count incoming and outgoing DATAGRAM frames evicted by buffer pressure,
   separately from queued frames that no longer fit a changed path. Preserve
   wire handling, admission, queue sizes and writer notifications.
+
+Also adapted the receive-window shrink debt fix and regression test from
+[nowledge-co/htrio](https://github.com/nowledge-co/htrio/tree/9402b8f99b4e556be3de2c82f71dc8b3487c15af/crates/htrio-quinn-proto),
+based on quinn-rs/quinn 48ce7bba367f15082a99c066cf911a4cc115b35f.
+The local initial-stream priority mechanism checks for actual pending
+bytes after a write, preserving upstream zero-length write behavior.

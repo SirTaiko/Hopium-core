@@ -23,8 +23,17 @@ Git/path consumers. Changes are maintained and pushed with htrio.
 - Grow receive buffers when rebinding to a socket with a larger GRO capacity,
   retaining the largest allocation across rebinds so the previous socket can
   continue delivering complete GRO trains.
+- Stamp each received UDP batch with its own `runtime.now()` receive time so
+  concurrent sends cannot produce stale timestamps and zero RTT samples.
+- Expose `Connection::ping`, `RecvStream::set_window`, and re-export
+  `RttEstimator`.
 
 ## Hopium-core changes
+
+Synchronized with [htrio-quinn 0.11.21](https://github.com/nowledge-co/htrio/tree/e41531fc1ae1227bf0ef93a6ae603061cece8727/crates/htrio-quinn).
+Published crate SHA-256 `f2d4bd4d29eb7529034b9496212e11682ee29a7b0a074390b4a12842d92e213a`.
+The original import is recorded below. Preserve the local API and tests.
+
 
 Vendored from the published htrio-quinn 0.11.19 package, upstream revision
 [99ac9e20e75f65a042f79d3d5440d221995b5912](https://github.com/nowledge-co/htrio/tree/99ac9e20e75f65a042f79d3d5440d221995b5912/crates/htrio-quinn).
@@ -67,3 +76,9 @@ at the UDP layer, then reported as success to Quinn. GSO fallback remains
 in the UDP layer. The Linux test `tokio_send_preserves_udp_error_policy`
 checks real send errors and subsequent delivery. Count socket and kernel
 drops independently of driver failures.
+
+Also adapted endpoint shutdown and its queued-incoming test from
+[nowledge-co/htrio](https://github.com/nowledge-co/htrio/tree/9402b8f99b4e556be3de2c82f71dc8b3487c15af/crates/htrio-quinn),
+based on quinn-rs/quinn 3f9b5102 and 60ea3b53. The receive timestamp
+change is equivalent to our previous per-batch sampling. The socket
+implementation now resolves to htrio-quinn-udp 0.5.19.

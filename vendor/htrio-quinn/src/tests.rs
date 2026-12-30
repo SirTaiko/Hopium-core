@@ -10,11 +10,11 @@ use std::{
     future::Future,
     io::{self, IoSliceMut},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
-    pin::{pin, Pin},
+    pin::{Pin, pin},
     str,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
@@ -22,11 +22,11 @@ use std::{
 use crate::runtime::TokioRuntime;
 use crate::{Duration, Instant};
 use bytes::Bytes;
-use proto::{crypto::rustls::QuicClientConfig, RandomConnectionIdGenerator};
-use rand::{rngs::StdRng, Rng, SeedableRng};
+use proto::{RandomConnectionIdGenerator, crypto::rustls::QuicClientConfig};
+use rand::{Rng, SeedableRng, rngs::StdRng};
 use rustls::{
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     RootCertStore,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 use tokio::time::{sleep, timeout};
 use tokio::{
@@ -316,6 +316,60 @@ impl EndpointFactory {
 
         endpoint
     }
+}
+
+#[tokio::test]
+async fn close_refuses_queued_incoming() {
+    let _guard = subscribe();
+    let factory = EndpointFactory::new();
+    let server = factory.endpoint();
+    let server_addr = server.local_addr().unwrap();
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    let client_without_retransmits = || {
+        let mut transport = TransportConfig::default();
+        transport.initial_rtt(2 * TIMEOUT);
+        factory.endpoint_with_config(transport)
+    };
+    let clients = [client_without_retransmits(), client_without_retransmits()];
+    let attempts = clients
+        .iter()
+        .map(|client| client.connect(server_addr, "localhost").unwrap())
+        .collect::<Vec<_>>();
+
+    timeout(TIMEOUT, async {
+        while server.incoming_len() < clients.len() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("connection attempts should be queued");
+
+    server.close(0u32.into(), b"closing");
+    assert!(
+        timeout(TIMEOUT, server.accept())
+            .await
+            .expect("accept should not hang after close")
+            .is_none()
+    );
+    for attempt in attempts {
+        match timeout(TIMEOUT, attempt)
+            .await
+            .expect("queued attempt should be refused by close()")
+        {
+            Err(crate::ConnectionError::ConnectionClosed(close)) => {
+                assert_eq!(
+                    close.error_code,
+                    proto::TransportErrorCode::CONNECTION_REFUSED
+                );
+            }
+            other => panic!("expected CONNECTION_REFUSED, got {other:?}"),
+        }
+    }
+    assert_eq!(server.stats().refused_handshakes, clients.len() as u64);
+
+    server.close(0u32.into(), b"closing");
+    assert_eq!(server.stats().refused_handshakes, clients.len() as u64);
+    server.wait_idle().await;
 }
 
 #[tokio::test]
@@ -919,6 +973,31 @@ async fn two_datagram_readers() {
 }
 
 #[tokio::test]
+async fn ping_reaches_peer() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+
+    let (client, server) = tokio::join!(
+        endpoint
+            .connect(endpoint.local_addr().unwrap(), "localhost")
+            .unwrap(),
+        async { endpoint.accept().await.unwrap().await }
+    );
+    let client = client.unwrap();
+    let server = server.unwrap();
+
+    let before = server.stats().frame_rx.ping;
+    client.ping();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while server.stats().frame_rx.ping == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("peer received no PING");
+}
+
+#[tokio::test]
 async fn multiple_conns_with_zero_length_cids() {
     let _guard = subscribe();
     let mut factory = EndpointFactory::new();
@@ -1185,26 +1264,34 @@ static VTABLE: RawWakerVTable =
     RawWakerVTable::new(clone_waker, wake_waker, wake_by_ref_waker, drop_waker);
 
 unsafe fn clone_waker(data: *const ()) -> RawWaker {
-    let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
-    let cloned = arc.clone();
-    std::mem::forget(arc);
-    raw_waker(cloned)
+    unsafe {
+        let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
+        let cloned = arc.clone();
+        std::mem::forget(arc);
+        raw_waker(cloned)
+    }
 }
 
 unsafe fn wake_waker(data: *const ()) {
-    let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
-    arc.wakes.fetch_add(1, Ordering::SeqCst);
-    // arc drops here
+    unsafe {
+        let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
+        arc.wakes.fetch_add(1, Ordering::SeqCst);
+        // arc drops here
+    }
 }
 
 unsafe fn wake_by_ref_waker(data: *const ()) {
-    let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
-    arc.wakes.fetch_add(1, Ordering::SeqCst);
-    std::mem::forget(arc);
+    unsafe {
+        let arc = Arc::<WakeCounter>::from_raw(data as *const WakeCounter);
+        arc.wakes.fetch_add(1, Ordering::SeqCst);
+        std::mem::forget(arc);
+    }
 }
 
 unsafe fn drop_waker(data: *const ()) {
-    drop(Arc::<WakeCounter>::from_raw(data as *const WakeCounter));
+    unsafe {
+        drop(Arc::<WakeCounter>::from_raw(data as *const WakeCounter));
+    }
 }
 
 #[cfg(target_os = "linux")]

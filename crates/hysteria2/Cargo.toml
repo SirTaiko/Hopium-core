@@ -13,11 +13,11 @@ server = ["dep:subtle", "socket2/all", "tokio/rt-multi-thread"]
 bytes = "1"
 fastrand = "2"
 futures-util = "0.3"
-h3 = { package = "htrio-h3", version = "=0.0.11" }
-h3-quinn = { package = "htrio-h3-quinn", version = "=0.0.13" }
+h3 = { package = "htrio-h3", version = "=0.0.12" }
+h3-quinn = { package = "htrio-h3-quinn", version = "=0.0.14" }
 http = "1"
-quinn-proto = { package = "htrio-quinn-proto", version = "=0.11.26", default-features = false }
-quinn = { package = "htrio-quinn", version = "=0.11.19", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+quinn-proto = { package = "htrio-quinn-proto", version = "=0.11.28", default-features = false }
+quinn = { package = "htrio-quinn", version = "=0.11.21", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 subtle = { version = "2", optional = true }
 tokio = { version = "1", features = ["io-util", "net", "rt", "macros", "sync", "time"] }

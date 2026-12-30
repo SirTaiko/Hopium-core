@@ -409,7 +409,9 @@ mod qualification {
                 ..DEFAULT_NETWORK
             },
         ];
-        println!("model,profile,left,right,seed,left_bytes,right_bytes,left_lost_bytes,right_lost_bytes,jain,utilization,left_p95_ack_rtt_ms,right_p95_ack_rtt_ms");
+        println!(
+            "model,profile,left,right,seed,left_bytes,right_bytes,left_lost_bytes,right_lost_bytes,jain,utilization,left_p95_ack_rtt_ms,right_p95_ack_rtt_ms"
+        );
         for network in networks {
             for (left, right) in [
                 ("bbr3", "bbr3"),

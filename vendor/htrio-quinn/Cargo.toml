@@ -10,10 +10,10 @@
 # See Cargo.toml.orig for the original contents.
 
 [package]
-edition = "2021"
+edition = "2024"
 rust-version = "1.89"
 name = "htrio-quinn"
-version = "0.11.19"
+version = "0.11.21"
 build = "build.rs"
 publish = ["crates-io"]
 autolib = false
@@ -30,6 +30,7 @@ categories = [
 ]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/nowledge-co/htrio"
+resolver = "2"
 
 [package.metadata.docs.rs]
 features = [
@@ -126,7 +127,7 @@ optional = true
 version = "0.2"
 
 [dependencies.proto]
-version = "0.11.26"
+version = "0.11.28"
 default-features = false
 package = "htrio-quinn-proto"
 
@@ -156,7 +157,7 @@ features = ["std"]
 default-features = false
 
 [dependencies.udp]
-version = "0.5.17"
+version = "0.5.19"
 features = ["tracing"]
 default-features = false
 package = "htrio-quinn-udp"

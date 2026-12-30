@@ -9,8 +9,8 @@ use std::{
     pin::Pin,
     str,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
 };
@@ -19,7 +19,7 @@ use std::{
 use crate::runtime::default_runtime;
 use crate::{
     runtime::{AsyncUdpSocket, Runtime},
-    udp_transmit, Instant,
+    udp_transmit,
 };
 use bytes::{Bytes, BytesMut};
 use pin_project_lite::pin_project;
@@ -30,13 +30,13 @@ use proto::{
 use rustc_hash::FxHashMap;
 #[cfg(all(not(wasm_browser), any(feature = "aws-lc-rs", feature = "ring"),))]
 use socket2::{Domain, Protocol, Socket, Type};
-use tokio::sync::{futures::Notified, mpsc, Notify};
+use tokio::sync::{Notify, futures::Notified, mpsc};
 use tracing::{Instrument, Span};
-use udp::{RecvMeta, BATCH_SIZE};
+use udp::{BATCH_SIZE, RecvMeta};
 
 use crate::{
-    connection::Connecting, incoming::Incoming, work_limiter::WorkLimiter, ConnectionEvent,
-    EndpointConfig, VarInt, IO_LOOP_BOUND, RECV_TIME_BOUND,
+    ConnectionEvent, EndpointConfig, IO_LOOP_BOUND, Instant, RECV_TIME_BOUND, VarInt,
+    connection::Connecting, incoming::Incoming, work_limiter::WorkLimiter,
 };
 
 /// A QUIC endpoint.
@@ -73,10 +73,10 @@ impl Endpoint {
     #[cfg(all(not(wasm_browser), any(feature = "aws-lc-rs", feature = "ring")))] // `EndpointConfig::default()` is only available with these
     pub fn client(addr: SocketAddr) -> io::Result<Self> {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
-        if addr.is_ipv6() {
-            if let Err(e) = socket.set_only_v6(false) {
-                tracing::debug!(%e, "unable to make socket dual-stack");
-            }
+        if addr.is_ipv6()
+            && let Err(e) = socket.set_only_v6(false)
+        {
+            tracing::debug!(%e, "unable to make socket dual-stack");
         }
         socket.bind(&addr.into())?;
         let runtime =
@@ -336,8 +336,11 @@ impl Endpoint {
 
     /// Close all of this endpoint's connections immediately and cease accepting new connections.
     ///
+    /// Incoming connection attempts that have not yet been returned by [`accept()`] are refused.
+    ///
     /// See [`Connection::close()`] for details.
     ///
+    /// [`accept()`]: Endpoint::accept
     /// [`Connection::close()`]: crate::Connection::close
     pub fn close(&self, error_code: VarInt, reason: &[u8]) {
         let reason = Bytes::copy_from_slice(reason);
@@ -349,6 +352,9 @@ impl Endpoint {
                 error_code,
                 reason: reason.clone(),
             });
+        }
+        while let Some(incoming) = endpoint.recv_state.incoming.pop_front() {
+            endpoint.refuse(incoming);
         }
         self.inner.shared.incoming.notify_waiters();
     }
@@ -375,6 +381,11 @@ impl Endpoint {
             }
             .await;
         }
+    }
+
+    #[cfg(all(test, any(feature = "rustls-aws-lc-rs", feature = "rustls-ring")))]
+    pub(crate) fn incoming_len(&self) -> usize {
+        self.inner.state.lock().unwrap().recv_state.incoming.len()
     }
 }
 
@@ -517,10 +528,7 @@ impl EndpointInner {
 
     pub(crate) fn refuse(&self, incoming: proto::Incoming) {
         let mut state = self.state.lock().unwrap();
-        state.stats.refused_handshakes += 1;
-        let mut response_buffer = Vec::new();
-        let transmit = state.inner.refuse(incoming, &mut response_buffer);
-        respond(transmit, &response_buffer, &*state.socket);
+        state.refuse(incoming);
     }
 
     pub(crate) fn retry(&self, incoming: proto::Incoming) -> Result<(), proto::RetryError> {
@@ -563,6 +571,13 @@ pub(crate) struct Shared {
 }
 
 impl State {
+    fn refuse(&mut self, incoming: proto::Incoming) {
+        self.stats.refused_handshakes += 1;
+        let mut response_buffer = Vec::new();
+        let transmit = self.inner.refuse(incoming, &mut response_buffer);
+        respond(transmit, &response_buffer, &*self.socket);
+    }
+
     fn drive_recv(&mut self, cx: &mut Context) -> Result<bool, io::Error> {
         let get_time = || self.runtime.now();
         self.recv_state.recv_limiter.start_cycle(get_time);

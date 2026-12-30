@@ -12,17 +12,17 @@ use std::{
 };
 
 use bytes::{Buf, BufMut};
-use rand::{seq::SliceRandom as _, Rng, RngExt};
+use rand::{Rng, RngExt, seq::SliceRandom as _};
 use thiserror::Error;
 
 use crate::{
+    LOC_CID_COUNT, MAX_CID_SIZE, MAX_STREAM_COUNT, RESET_TOKEN_SIZE, ResetToken, Side,
+    TIMER_GRANULARITY, TransportError, VarInt,
     cid_generator::ConnectionIdGenerator,
     cid_queue::CidQueue,
     coding::{BufExt, BufMutExt, UnexpectedEnd},
     config::{EndpointConfig, ServerConfig, TransportConfig},
     shared::ConnectionId,
-    ResetToken, Side, TransportError, VarInt, LOC_CID_COUNT, MAX_CID_SIZE, MAX_STREAM_COUNT,
-    RESET_TOKEN_SIZE, TIMER_GRANULARITY,
 };
 
 // Apply a given macro to a list of all the transport parameters having integer types, along with
@@ -65,7 +65,7 @@ macro_rules! apply_params {
 }
 
 macro_rules! make_struct {
-    {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr,)*} => {
+    {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr_2021,)*} => {
         /// Transport parameters used to negotiate connection-level preferences between peers
         #[derive(Debug, Copy, Clone, Eq, PartialEq)]
         pub struct TransportParameters {
@@ -382,7 +382,7 @@ impl TransportParameters {
                 }
                 id => {
                     macro_rules! write_params {
-                        {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr,)*} => {
+                        {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr_2021,)*} => {
                             match id {
                                 $(TransportParameterId::$id => {
                                     if self.$name.0 != $default {
@@ -410,7 +410,7 @@ impl TransportParameters {
 
         // State to check for duplicate transport parameters.
         macro_rules! param_state {
-            {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr,)*} => {{
+            {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr_2021,)*} => {{
                 struct ParamState {
                     $($name: bool,)*
                 }
@@ -487,7 +487,7 @@ impl TransportParameters {
                 }
                 _ => {
                     macro_rules! parse {
-                        {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr,)*} => {
+                        {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr_2021,)*} => {
                             match id {
                                 $(TransportParameterId::$id => {
                                     let value = r.get::<VarInt>()?;

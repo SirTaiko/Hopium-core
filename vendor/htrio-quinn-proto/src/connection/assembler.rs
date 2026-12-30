@@ -1,6 +1,6 @@
 use std::{
-    cmp::{max, Ordering},
-    collections::{binary_heap::PeekMut, BinaryHeap},
+    cmp::{Ordering, max},
+    collections::{BinaryHeap, binary_heap::PeekMut},
     mem,
 };
 

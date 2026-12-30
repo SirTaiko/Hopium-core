@@ -1,5 +1,5 @@
 use std::{
-    collections::{hash_map, HashMap},
+    collections::{HashMap, hash_map},
     convert::TryFrom,
     fmt, mem,
     net::{IpAddr, SocketAddr},
@@ -9,8 +9,8 @@ use std::{
 
 use bytes::{BufMut, Bytes, BytesMut};
 use rand::{
-    rngs::{StdRng, SysRng},
     Rng, RngExt, SeedableRng,
+    rngs::{StdRng, SysRng},
 };
 use rustc_hash::FxHashMap;
 use slab::Slab;
@@ -18,6 +18,8 @@ use thiserror::Error;
 use tracing::{debug, error, trace, warn};
 
 use crate::{
+    Duration, INITIAL_MTU, Instant, MAX_CID_SIZE, MIN_INITIAL_SIZE, RESET_TOKEN_SIZE, ResetToken,
+    Side, Transmit, TransportConfig, TransportError,
     cid_generator::ConnectionIdGenerator,
     coding::BufMutExt,
     config::{ClientConfig, EndpointConfig, ServerConfig},
@@ -34,8 +36,6 @@ use crate::{
     },
     token::{IncomingToken, InvalidRetryTokenError, Token, TokenPayload},
     transport_parameters::{PreferredAddress, TransportParameters},
-    Duration, Instant, ResetToken, Side, Transmit, TransportConfig, TransportError, INITIAL_MTU,
-    MAX_CID_SIZE, MIN_INITIAL_SIZE, RESET_TOKEN_SIZE,
 };
 
 /// The main entry point to the library
@@ -356,7 +356,7 @@ impl Endpoint {
         trace!(initial_dcid = %remote_id);
 
         let ch = ConnectionHandle(self.connections.vacant_key());
-        let loc_cid = self.new_cid(ch);
+        let loc_cid = self.new_cid(ch).ok_or(ConnectError::CidsExhausted)?;
         let params = TransportParameters::new(
             &config.transport,
             &self.config,
@@ -402,7 +402,9 @@ impl Endpoint {
     ) -> ConnectionEvent {
         let mut ids = vec![];
         for _ in 0..num {
-            let id = self.new_cid(ch);
+            let Some(id) = self.new_cid(ch) else {
+                return ConnectionEvent(ConnectionEventInner::CidsExhausted(now));
+            };
             let meta = &mut self.connections[ch];
             let sequence = meta.cids_issued;
             meta.cids_issued += 1;
@@ -416,20 +418,23 @@ impl Endpoint {
         ConnectionEvent(ConnectionEventInner::NewIdentifiers(ids, now))
     }
 
-    /// Generate a connection ID for `ch`
-    fn new_cid(&mut self, ch: ConnectionHandle) -> ConnectionId {
-        loop {
+    /// Generate and reserve a local connection ID for `ch`
+    fn new_cid(&mut self, ch: ConnectionHandle) -> Option<ConnectionId> {
+        // A generator's output space can be much smaller than its CID length implies.
+        const MAX_CID_ATTEMPTS: usize = 64;
+        for _ in 0..MAX_CID_ATTEMPTS {
             let cid = self.local_cid_generator.generate_cid();
             if cid.is_empty() {
                 // Zero-length CID; nothing to track
                 debug_assert_eq!(self.local_cid_generator.cid_len(), 0);
-                return cid;
+                return Some(cid);
             }
             if let hash_map::Entry::Vacant(e) = self.index.connection_ids.entry(cid) {
                 e.insert(ch);
-                break cid;
+                return Some(cid);
             }
         }
+        None
     }
 
     fn handle_first_packet(
@@ -622,7 +627,20 @@ impl Endpoint {
         };
 
         let ch = ConnectionHandle(self.connections.vacant_key());
-        let loc_cid = self.new_cid(ch);
+        let Some(loc_cid) = self.new_cid(ch) else {
+            self.index.remove_initial(dst_cid);
+            return Err(AcceptError {
+                cause: ConnectionError::CidsExhausted,
+                response: Some(self.initial_close(
+                    version,
+                    incoming.addresses,
+                    &incoming.crypto,
+                    &src_cid,
+                    TransportError::CONNECTION_REFUSED(""),
+                    buf,
+                )),
+            });
+        };
         let mut params = TransportParameters::new(
             &server_config.transport,
             &self.config,
@@ -636,7 +654,21 @@ impl Endpoint {
         params.retry_src_cid = incoming.token.retry_src_cid;
         let mut pref_addr_cid = None;
         if server_config.has_preferred_address() {
-            let cid = self.new_cid(ch);
+            let Some(cid) = self.new_cid(ch) else {
+                self.index.retire(loc_cid);
+                self.index.remove_initial(dst_cid);
+                return Err(AcceptError {
+                    cause: ConnectionError::CidsExhausted,
+                    response: Some(self.initial_close(
+                        version,
+                        incoming.addresses,
+                        &incoming.crypto,
+                        &src_cid,
+                        TransportError::CONNECTION_REFUSED(""),
+                        buf,
+                    )),
+                });
+            };
             pref_addr_cid = Some(cid);
             params.preferred_address = Some(PreferredAddress {
                 address_v4: server_config.preferred_address_v4,
@@ -944,7 +976,7 @@ impl Endpoint {
 
     /// Whether we've used up 3/4 of the available CID space
     ///
-    /// We leave some space unused so that `new_cid` can be relied upon to finish quickly. We don't
+    /// We leave some space unused to reduce collisions during CID allocation. We don't
     /// bother to check when CID longer than 4 bytes are used because 2^40 connections is a lot.
     fn cids_exhausted(&self) -> bool {
         self.local_cid_generator.cid_len() <= 4
@@ -1097,15 +1129,15 @@ impl ConnectionIndex {
 
     /// Find the existing connection that `datagram` should be routed to, if any
     fn get(&self, addresses: &FourTuple, datagram: &PartialDecode) -> Option<RouteDatagramTo> {
-        if !datagram.dst_cid().is_empty() {
-            if let Some(&ch) = self.connection_ids.get(datagram.dst_cid()) {
-                return Some(RouteDatagramTo::Connection(ch));
-            }
+        if !datagram.dst_cid().is_empty()
+            && let Some(&ch) = self.connection_ids.get(datagram.dst_cid())
+        {
+            return Some(RouteDatagramTo::Connection(ch));
         }
-        if datagram.is_initial() || datagram.is_0rtt() {
-            if let Some(&ch) = self.connection_ids_initial.get(datagram.dst_cid()) {
-                return Some(ch);
-            }
+        if (datagram.is_initial() || datagram.is_0rtt())
+            && let Some(&ch) = self.connection_ids_initial.get(datagram.dst_cid())
+        {
+            return Some(ch);
         }
         if datagram.dst_cid().is_empty() {
             if let Some(&ch) = self.incoming_connection_remotes.get(addresses) {

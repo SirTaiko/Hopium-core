@@ -219,11 +219,48 @@ async fn handshake(tcp: &mut TcpStream, users: &[User]) -> io::Result<(u8, Strin
     let (host, port) = read_addr(tcp).await?;
     Ok((msg[1], host, port))
 }
-async fn reply(tcp: &mut TcpStream, status: u8, addr: SocketAddr) -> io::Result<()> {
-    let mut msg = vec![5, status, 0];
-    encode_addr(&addr.ip().to_string(), addr.port(), &mut msg)?;
-    tcp.write_all(&msg).await
+// A SOCKS reply always contains a literal socket address. Do not format
+// the IP into a String just to parse it again in the generic name encoder.
+fn reply_bytes(status: u8, addr: SocketAddr, msg: &mut [u8; 22]) -> &[u8] {
+    msg[..3].copy_from_slice(&[5, status, 0]);
+    let end = match addr.ip() {
+        IpAddr::V4(ip) => {
+            msg[3] = 1;
+            msg[4..8].copy_from_slice(&ip.octets());
+            8
+        }
+        IpAddr::V6(ip) => {
+            msg[3] = 4;
+            msg[4..20].copy_from_slice(&ip.octets());
+            20
+        }
+    };
+    msg[end..end + 2].copy_from_slice(&addr.port().to_be_bytes());
+    &msg[..end + 2]
 }
+
+async fn reply(tcp: &mut TcpStream, status: u8, addr: SocketAddr) -> io::Result<()> {
+    tcp.write_all(reply_bytes(status, addr, &mut [0; 22])).await
+}
+
+#[test]
+fn literal_replies_match_the_wire_encoder_and_do_not_replay_bytes() {
+    let mut storage = [0xff; 22];
+    for status in [0, 2, 5, 7] {
+        for addr in [
+            "[2001:db8::1]:65535",
+            "0.0.0.0:0",
+            "[::ffff:192.0.2.1]:80",
+            "127.0.0.1:53",
+        ] {
+            let addr: SocketAddr = addr.parse().unwrap();
+            let mut reference = vec![5, status, 0];
+            encode_addr(&addr.ip().to_string(), addr.port(), &mut reference).unwrap();
+            assert_eq!(reply_bytes(status, addr, &mut storage), reference);
+        }
+    }
+}
+
 async fn socks(shared: &Arc<Shared>, inbound: &Inbound, mut tcp: TcpStream) -> io::Result<()> {
     if shared.optimisation() == Optimisation::Server {
         tcp.set_nodelay(true)?;

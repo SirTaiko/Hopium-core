@@ -42,6 +42,12 @@ mod bloom_token_log;
 #[cfg(feature = "bloom")]
 pub use bloom_token_log::BloomTokenLog;
 
+#[cfg(feature = "hopium-first-send")]
+mod first_send;
+#[cfg(feature = "hopium-first-send")]
+#[doc(hidden)]
+pub use first_send::FirstSendCredit;
+
 mod connection;
 pub use crate::connection::{
     Chunk, Chunks, ClosedStream, Connection, ConnectionError, ConnectionStats, Datagrams, Event,

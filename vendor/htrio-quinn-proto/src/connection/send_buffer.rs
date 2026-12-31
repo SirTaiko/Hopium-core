@@ -30,12 +30,23 @@ pub(super) struct SendBuffer {
     /// Data is mostly sent in order, so lookups start there rather than walk the whole buffer.
     /// `ack` keeps its offset at or above the first unacknowledged offset.
     cursor: Cursor,
+    // Empty and ordinary streams need no per-write metadata. An active
+    // stream reuses this FIFO across successive bursts.
+    #[cfg(feature = "hopium-first-send")]
+    dispatch: Option<Box<VecDeque<(u64, crate::FirstSendCredit)>>>,
 }
 
 impl SendBuffer {
     /// Construct an empty buffer at the initial offset
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(feature = "hopium-first-send")]
+    pub(super) fn mark_first_send(&mut self, charge: crate::FirstSendCredit) {
+        self.dispatch
+            .get_or_insert_with(Default::default)
+            .push_back((self.offset, charge));
     }
 
     /// Append application data to the end of the stream
@@ -120,6 +131,14 @@ impl SendBuffer {
             .min((max_len as u64).saturating_add(self.unsent));
         let result = self.unsent..end;
         self.unsent = end;
+        // Retransmission returns above. No ACK accounting is affected.
+        // Reset and connection teardown drop any remaining charges.
+        #[cfg(feature = "hopium-first-send")]
+        if let Some(queue) = &mut self.dispatch {
+            while queue.front().is_some_and(|(offset, _)| *offset <= end) {
+                queue.pop_front();
+            }
+        }
         (result, encode_length)
     }
 
@@ -481,6 +500,50 @@ mod tests {
         }
         assert!(buf.is_fully_acked());
         assert_eq!(buf.buffered(), 0);
+    }
+
+    #[cfg(feature = "hopium-first-send")]
+    #[test]
+    fn only_initial_stream_progress_releases_dispatch_credit() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::SeqCst},
+        };
+        let mut buf = SendBuffer::new();
+        let returned = Arc::new(AtomicUsize::new(0));
+        let counter = returned.clone();
+        let refund: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(move |n| {
+            counter.fetch_add(n, SeqCst);
+        });
+        buf.write(Bytes::from_static(&[1; 80]));
+        buf.mark_first_send(crate::FirstSendCredit::new(80, refund.clone()));
+        buf.write(Bytes::from_static(&[2; 90]));
+        buf.mark_first_send(crate::FirstSendCredit::new(90, refund.clone()));
+        buf.write(Bytes::from_static(&[3; 70]));
+        buf.mark_first_send(crate::FirstSendCredit::new(70, refund));
+        let (part, _) = buf.poll_transmit(60);
+        assert_eq!(part, 0..60);
+        assert_eq!(returned.load(SeqCst), 0);
+        buf.retransmit(part.clone());
+        assert_eq!(buf.poll_transmit(100).0, part);
+        assert_eq!(returned.load(SeqCst), 0);
+        let (next, _) = buf.poll_transmit(120);
+        assert!(next.end >= 170 && next.end < 240);
+        assert_eq!(returned.load(SeqCst), 170);
+        assert_eq!(buf.buffered(), 240);
+        buf.retransmit(10..30);
+        assert_eq!(buf.poll_transmit(88).0, 10..30);
+        buf.ack(80..170);
+        assert_eq!(buf.buffered(), 240);
+        buf.ack(0..80);
+        assert_eq!(buf.buffered(), 70);
+        assert_eq!(returned.load(SeqCst), 170);
+        buf.discard();
+        assert_eq!(buf.offset(), 240);
+        assert_eq!(buf.buffered(), 0);
+        assert_eq!(returned.load(SeqCst), 240);
+        drop(buf);
+        assert_eq!(returned.load(SeqCst), 240);
     }
 
     #[test]

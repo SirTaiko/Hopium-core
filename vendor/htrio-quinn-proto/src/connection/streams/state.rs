@@ -1420,6 +1420,74 @@ mod tests {
         assert!(server.poll().is_none());
     }
 
+    #[cfg(feature = "hopium-first-send")]
+    #[test]
+    fn dispatch_follows_the_accepted_prefix_and_survives_backpressure() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::SeqCst},
+        };
+        let mut s = make(Side::Client);
+        s.set_params(&TransportParameters {
+            initial_max_streams_bidi: 1u32.into(),
+            initial_max_data: 40u32.into(),
+            initial_max_stream_data_bidi_remote: VarInt::MAX,
+            ..TransportParameters::default()
+        });
+        let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+        let id = Streams {
+            state: &mut s,
+            conn_state: &state,
+        }
+        .open(Dir::Bi)
+        .unwrap();
+        let mut data = [Bytes::from_static(&[33; 100])];
+        let count = Arc::new(AtomicUsize::new(0));
+        let tally = count.clone();
+        let refund: Arc<dyn Fn(usize) + std::marker::Send + Sync> = Arc::new(move |n| {
+            tally.fetch_add(n, SeqCst);
+        });
+        let mut first = Some(crate::FirstSendCredit::new(100, refund.clone()));
+        let mut second = Some(crate::FirstSendCredit::new(60, refund));
+        {
+            let mut stream = SendStream {
+                id,
+                state: &mut s,
+                pending: &mut pending,
+                conn_state: &state,
+            };
+            assert_eq!(
+                stream
+                    .write_with_credit(&mut data, &mut first)
+                    .unwrap()
+                    .bytes,
+                40
+            );
+            assert!(first.is_none());
+            assert_eq!(data[0].len(), 60);
+            assert_eq!(count.load(SeqCst), 60);
+            assert!(matches!(
+                stream.write_with_credit(&mut data, &mut second),
+                Err(WriteError::Blocked)
+            ));
+            assert_eq!(data[0].len(), 60);
+            assert!(second.is_some());
+        }
+        let mut payload = Vec::new();
+        assert!(!s.write_stream_frames(&mut payload, 256, true).is_empty());
+        assert_eq!(count.load(SeqCst), 100);
+        assert_eq!(s.buffered_data, 40);
+        drop(second);
+        assert_eq!(count.load(SeqCst), 160);
+        assert_eq!(s.buffered_data, 40);
+        s.received_ack_of(frame::StreamMeta {
+            id,
+            offsets: 0..40,
+            fin: false,
+        });
+        assert_eq!(s.buffered_data, 0);
+    }
+
     #[test]
     fn send_window_retains_selectively_acked_data() {
         let mut server = make(Side::Server);

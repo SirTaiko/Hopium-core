@@ -42,6 +42,7 @@ features = [
 ]
 
 [features]
+hopium-first-send = []
 hopium-datagram-probe = []
 __rustls-post-quantum-test = []
 aws-lc-rs = [

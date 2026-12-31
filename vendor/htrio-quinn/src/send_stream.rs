@@ -308,6 +308,19 @@ impl SendStream {
     ) -> Poll<Result<Written, WriteError>> {
         self.execute_poll(cx, |s| s.write_chunks(bufs))
     }
+
+    /// Like poll_write_chunks, with a second credit released once the
+    /// accepted prefix is selected for initial transmission.
+    #[cfg(feature = "hopium-first-send")]
+    #[doc(hidden)]
+    pub fn poll_write_with_credit(
+        &mut self,
+        cx: &mut Context,
+        bufs: &mut [Bytes],
+        credit: &mut Option<proto::FirstSendCredit>,
+    ) -> Poll<Result<Written, WriteError>> {
+        self.execute_poll(cx, |s| s.write_with_credit(bufs, credit))
+    }
 }
 
 /// Check if a send stream is stopped.

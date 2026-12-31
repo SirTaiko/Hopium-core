@@ -260,6 +260,31 @@ impl<'a> SendStream<'a> {
         self.write_source(&mut BytesArray::from_chunks(data))
     }
 
+    /// Associate a first-transmission charge with the accepted prefix.
+    /// On a blocked or failed write the caller still owns the charge.
+    #[cfg(feature = "hopium-first-send")]
+    #[doc(hidden)]
+    pub fn write_with_credit(
+        &mut self,
+        data: &mut [Bytes],
+        credit: &mut Option<crate::FirstSendCredit>,
+    ) -> Result<Written, WriteError> {
+        let written = self.write_chunks(data)?;
+        if written.bytes != 0
+            && let Some(mut charge) = credit.take()
+        {
+            charge.retain(written.bytes);
+            self.state
+                .send
+                .get_mut(&self.id)
+                .and_then(Option::as_mut)
+                .expect("accepted stream data")
+                .pending
+                .mark_first_send(charge);
+        }
+        Ok(written)
+    }
+
     fn write_source<B: BytesSource>(&mut self, source: &mut B) -> Result<Written, WriteError> {
         if self.conn_state.is_closed() {
             trace!(%self.id, "write blocked; connection draining");

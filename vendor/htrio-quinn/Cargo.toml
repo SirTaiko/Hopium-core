@@ -45,6 +45,7 @@ features = [
 ]
 
 [features]
+hopium-first-send = ["proto/hopium-first-send"]
 __rustls-post-quantum-test = [
     "rustls/prefer-post-quantum",
     "rustls-aws-lc-rs",

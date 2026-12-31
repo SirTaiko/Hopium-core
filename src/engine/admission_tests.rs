@@ -283,3 +283,44 @@ fn pooled_reads_require_a_local_client_group_without_a_bandwidth_limit() {
     assert!(!build(&[local], client, true, 0, 0, true));
     assert!(!build(&[local], Optimisation::Server, true, 0, 0, false));
 }
+
+#[cfg(all(target_os = "linux", feature = "hysteria2-network-upload"))]
+#[test]
+fn network_uploads_require_known_proxy_listeners_and_unlimited_client_routes() {
+    use crate::options::{Hysteria2Client, Inbound, Outbound};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let loop6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let mapped = IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
+    let any = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+    let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let eligible = |addresses: &[IpAddr], profile, many, up, down| {
+        let client = |a, b| {
+            let mut c = Hysteria2Client::new(SocketAddr::new(local, 443), "fixture");
+            c.tls.server_name = "localhost".into();
+            c.transport.up_mbps = a;
+            c.transport.down_mbps = b;
+            Outbound::Hysteria2(c)
+        };
+        let mut builder = Config::builder()
+            .optimisation(profile)
+            .outbound("first", client(0, 0));
+        for (i, ip) in addresses.iter().enumerate() {
+            builder = builder.inbound(format!("app{i}"), Inbound::socks(SocketAddr::new(*ip, 0)));
+        }
+        if many {
+            builder = builder.outbound("second", client(up, down));
+        }
+        Snapshot::network_sources(&builder.build().unwrap())
+    };
+    let client = Optimisation::Client;
+    assert!(eligible(&[peer], client, true, 0, 0));
+    assert!(!eligible(&[peer], client, false, 0, 0));
+    assert!(!eligible(&[], client, true, 0, 0));
+    for ip in [local, loop6, mapped, any, IpAddr::V6(Ipv6Addr::UNSPECIFIED)] {
+        assert!(!eligible(&[peer, ip], client, true, 0, 0));
+    }
+    assert!(!eligible(&[peer], Optimisation::Server, true, 0, 0));
+    assert!(!eligible(&[peer], client, true, 1, 0));
+    assert!(!eligible(&[peer], client, true, 0, 1));
+}

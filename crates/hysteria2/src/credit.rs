@@ -24,6 +24,36 @@ pub struct UploadGroup(
     #[cfg(target_os = "linux")] pub(crate) quinn::ReceiveBuffers,
 );
 
+#[cfg(all(target_os = "linux", feature = "network-upload"))]
+impl UploadGroup {
+    #[cfg(all(test, feature = "server"))]
+    pub(crate) fn payload_budget(&self) -> Arc<Semaphore> {
+        self.0.0.clone()
+    }
+
+    /// Build a separate dispatch budget for a configuration in which
+    /// every eligible producer is a network, non-loopback TCP source.
+    #[doc(hidden)]
+    pub fn network_sources(routes: usize) -> Self {
+        let group = Self::default();
+        if routes < crate::network::ENTER {
+            return group;
+        }
+        group
+            .0
+            .2
+            .as_ref()
+            .expect("client group")
+            .network
+            .get_or_init(|| Arc::new(crate::network::Group::with_routes(routes)));
+        group
+    }
+
+    pub(crate) fn new_route(&self) -> Option<usize> {
+        self.0.2.as_ref()?.network.get().map(|g| g.route())
+    }
+}
+
 #[cfg(any(target_os = "linux", windows))]
 impl Default for UploadGroup {
     fn default() -> Self {
@@ -210,7 +240,15 @@ impl Writer {
     ) -> Poll<io::Result<Bytes>> {
         // Each grant covers at most one relay read. This also keeps an
         // unrelated caller supplying a very large chunk from pinning it.
-        let len = len.min(self.local_limit);
+        self.retain_request(cx, len.min(self.local_limit), make)
+    }
+
+    fn retain_request(
+        &mut self,
+        cx: &mut Context<'_>,
+        len: usize,
+        make: impl FnOnce(usize) -> Bytes,
+    ) -> Poll<io::Result<Bytes>> {
         // Never race two queued acquisitions. Once in the FIFO, wait for
         // that grant even if a separate reservation becomes available.
         // A newly opened short stream need not join the common FIFO
@@ -324,6 +362,15 @@ impl Writer {
             return Poll::Ready(Ok(Bytes::from_owner(loan)));
         }
         let result = self.retain(cx, len, make);
+        self.wait_for_grant(cx, send, result)
+    }
+
+    fn wait_for_grant(
+        &mut self,
+        cx: &mut Context<'_>,
+        send: &SendStream,
+        result: Poll<io::Result<Bytes>>,
+    ) -> Poll<io::Result<Bytes>> {
         if result.is_ready() {
             self.waiting = None;
             return result;
@@ -375,6 +422,46 @@ impl Writer {
     }
 }
 
+// A visible suffix can keep a much larger allocation alive after earlier
+// ranges have been acknowledged. Test the original capacity on every grant.
+fn retain_prefix(chunk: &Bytes, allocation: usize, n: usize) -> Bytes {
+    if allocation.max(chunk.len()) > n * 2 {
+        Bytes::copy_from_slice(&chunk[..n])
+    } else {
+        chunk.slice(..n)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "network-upload"))]
+impl Writer {
+    pub(super) fn dispatch_group(&self) -> Option<Arc<crate::network::Group>> {
+        if self.local_limit != 128 * 1024 || self.reserve.is_some() {
+            return None;
+        }
+        self.group.as_ref()?.network.get().cloned()
+    }
+
+    // A network producer has completed its opening writes and holds an
+    // independent admission charge. Preserve the ordinary FIFO waiter and
+    // retain the actual payload through the last ACK or reset as usual.
+    pub(super) fn poll_dispatch(
+        &mut self,
+        cx: &mut Context<'_>,
+        send: &mut SendStream,
+        chunk: &mut Bytes,
+        allocation: usize,
+        credit: &mut Option<quinn_proto::FirstSendCredit>,
+    ) -> Poll<io::Result<usize>> {
+        debug_assert!(self.first == 0 && !self.bulk && self.reserve.is_none());
+        debug_assert!(chunk.len() <= crate::network::BLOCK && credit.is_some());
+        let grant = self.retain_request(cx, chunk.len(), |n| retain_prefix(chunk, allocation, n));
+        let data = ready!(self.wait_for_grant(cx, send, grant))?;
+        let n = ready!(send.poll_write_with_credit(cx, &mut [data], credit))?.bytes;
+        chunk.advance(n);
+        Poll::Ready(Ok(n))
+    }
+}
+
 pub(crate) fn poll_chunk(
     cx: &mut Context<'_>,
     send: &mut SendStream,
@@ -399,16 +486,9 @@ pub(crate) fn poll_offer(
 ) -> Poll<io::Result<Option<usize>>> {
     let n = if let Some(writer) = credit {
         let bytes = ready!(
-            writer.retain_for_send(cx, send, chunk.len(), in_reply, |n| {
-                // A visible suffix can keep a much larger allocation alive
-                // after earlier ranges have been acknowledged. Compare the
-                // grant with the original storage, even after partial writes.
-                if allocation.max(chunk.len()) > n * 2 {
-                    Bytes::copy_from_slice(&chunk[..n])
-                } else {
-                    chunk.slice(..n)
-                }
-            })
+            writer.retain_for_send(cx, send, chunk.len(), in_reply, |n| retain_prefix(
+                chunk, allocation, n
+            ))
         )?;
         let Some(bytes) = claim(bytes) else {
             // The common permit has already been returned by the refused owner.
@@ -427,7 +507,7 @@ pub(crate) fn poll_offer(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{future::poll_fn, task::Waker};
 
@@ -714,7 +794,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "server", any(target_os = "linux", windows)))]
-    fn loopback(
+    pub(crate) fn loopback(
         size: usize,
         window: u32,
     ) -> io::Result<(Pool, crate::ClientConfig, crate::Server)> {
@@ -1895,6 +1975,8 @@ mod elasticity {
     #[derive(Default)]
     pub(super) struct Group {
         listener_park: Option<usize>,
+        #[cfg(feature = "network-upload")]
+        pub(super) network: std::sync::OnceLock<Arc<crate::network::Group>>,
         wide: AtomicBool,
         state: Mutex<State>,
         collecting: AtomicBool,

@@ -37,6 +37,8 @@ pub struct ClientConfig {
     receive_buffer: Option<usize>,
     #[cfg(any(target_os = "linux", windows))]
     upload_group: Option<crate::UploadGroup>,
+    #[cfg(all(target_os = "linux", feature = "network-upload"))]
+    dispatch_route: Option<usize>,
 }
 
 fn auth_builder() -> h3::client::Builder {
@@ -111,6 +113,8 @@ impl ClientConfig {
             receive_buffer: None,
             #[cfg(any(target_os = "linux", windows))]
             upload_group: None,
+            #[cfg(all(target_os = "linux", feature = "network-upload"))]
+            dispatch_route: None,
         })
     }
 
@@ -140,6 +144,12 @@ impl ClientConfig {
     /// Share the local upload budget with other outbounds in the same engine.
     #[cfg(any(target_os = "linux", windows))]
     pub fn with_upload_group(mut self, group: crate::UploadGroup) -> Self {
+        // The engine assigns a group once per configured outbound. Its
+        // sessions and all copies of the prepared client share this ID.
+        #[cfg(all(target_os = "linux", feature = "network-upload"))]
+        {
+            self.dispatch_route = group.new_route();
+        }
         self.upload_group = Some(group);
         self
     }
@@ -381,6 +391,12 @@ impl ClientConfig {
             lifetime: Arc::new(Lifetime {
                 #[cfg(target_os = "linux")]
                 lane: Default::default(),
+                #[cfg(all(target_os = "linux", feature = "network-upload"))]
+                dispatch_route: self.dispatch_route.filter(|_| {
+                    congestion == crate::CongestionControl::Bbr(crate::BbrProfile::Standard)
+                        && self.receive_bytes_per_second == 0
+                        && self.transmit_bytes_per_second == 0
+                }),
                 streams: AtomicUsize::new(0),
                 #[cfg(windows)]
                 long_upload: crate::windows_timer::eligible(conn.min_rtt(), congestion),
@@ -401,6 +417,8 @@ impl ClientConfig {
 }
 
 pub(crate) struct Lifetime {
+    #[cfg(all(target_os = "linux", feature = "network-upload"))]
+    dispatch_route: Option<usize>,
     // A single ledger for all eligible TCP producers of this connection.
     // The ledger owns no connection handles or background tasks.
     #[cfg(target_os = "linux")]
@@ -416,6 +434,13 @@ pub(crate) struct Lifetime {
     upload_group: Option<crate::UploadGroup>,
     h3: JoinHandle<()>,
     datagrams: Option<JoinHandle<()>>,
+}
+
+#[cfg(all(target_os = "linux", feature = "network-upload"))]
+impl Lifetime {
+    pub(super) fn dispatch_id(&self) -> Option<usize> {
+        self.dispatch_route
+    }
 }
 
 impl Drop for Lifetime {

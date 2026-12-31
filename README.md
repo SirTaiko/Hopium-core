@@ -72,6 +72,7 @@ Run the [complete example](examples/embed.rs) with `cargo run --locked --example
 | `hysteria2-client-pool` | Allows lazy TCP expansion on eligible client routes. Override per route with `Config::with_hysteria2_tcp_pool` |
 | `hysteria2-pooled-loopback` | Enables [local bulk batching](doc/hysteria2.md) on Linux when one client route already permits multiple sessions. Override with `Config::with_hysteria2_pooled_loopback` |
 | `hysteria2-datagram-probe` | Experimental [Linux DATAGRAM admission](doc/hysteria2.md) during a periodic BBR RTT probe on short paths |
+| `hysteria2-network-upload` | Opt-in [Linux scheduling for concurrent uploads](doc/hysteria2.md) from network TCP listeners. Does not enable session pooling |
 
 Defaults enable `client` and `server`. To select one role, use `default-features = false, features = ["client"]` or `features = ["server"]` with defaults disabled. Choose a runtime profile separately with `Optimisation::Client` (default) or `Optimisation::Server`. Windows TUN requires Wintun.
 

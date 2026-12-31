@@ -6,6 +6,7 @@ license = "(MIT OR Apache-2.0) AND MIT AND BSD-3-Clause"
 publish = false
 
 [features]
+network-upload = ["quinn/hopium-first-send", "quinn-proto/hopium-first-send"]
 datagram-probe = ["quinn-proto/hopium-datagram-probe"]
 default = ["server"]
 server = ["dep:subtle", "socket2/all", "tokio/rt-multi-thread"]

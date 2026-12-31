@@ -6,6 +6,8 @@ mod congestion;
 mod credit;
 #[doc(hidden)]
 pub mod diagnostics;
+#[cfg(all(target_os = "linux", feature = "network-upload"))]
+mod network;
 #[cfg(target_os = "linux")]
 mod relay;
 #[cfg(any(feature = "server", target_os = "linux", windows))]

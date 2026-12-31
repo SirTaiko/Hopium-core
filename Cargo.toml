@@ -36,6 +36,9 @@ hysteria2-client-pool = []
 # client route on Linux. Does not grant permission to add QUIC sessions.
 hysteria2-pooled-loopback = []
 
+# Opt in to a second, pre-transmission limit for busy network-side uploads.
+hysteria2-network-upload = ["hopium-hysteria2/network-upload"]
+
 # Trial for dense small UDP traffic on short Linux paths. No change to
 # the application queue sizes or the standard QUIC controller by default.
 hysteria2-datagram-probe = ["hopium-hysteria2/datagram-probe"]

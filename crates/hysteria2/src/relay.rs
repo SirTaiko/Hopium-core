@@ -136,7 +136,20 @@ impl Stream {
         use std::sync::atomic::{AtomicBool, Ordering};
         let replied = AtomicBool::new(false);
         let meter = self.credit.as_ref().and_then(|w| w.reply_meter());
+        #[cfg(feature = "network-upload")]
+        let (network_source, network_receiver) = self
+            ._client
+            .as_deref()
+            .and_then(|client| client.dispatch_id())
+            .zip(self.credit.as_ref().and_then(|w| w.dispatch_group()))
+            .map(|(id, group)| {
+                let (source, replies) = crate::network::pair(group, id);
+                (Some(source), Some(replies))
+            })
+            .unwrap_or_default();
         let upload = async {
+            #[cfg(feature = "network-upload")]
+            let mut network = network_source;
             // The Linux client shares its retransmission budget across
             // multiple outbounds. Avoid a separate FIFO wait per 32 KiB.
             let shared = self
@@ -171,17 +184,39 @@ impl Stream {
                     capacity = limit;
                     buf = BytesMut::new();
                 }
-                if buf.capacity() == 0 {
-                    buf = BytesMut::with_capacity(capacity);
-                }
-                let n = crate::credit::Active::read(
-                    &mut activity,
-                    &mut initial,
-                    &mut input,
-                    &mut buf,
-                    &mut capacity,
-                )
-                .await?;
+                #[cfg(feature = "network-upload")]
+                let network_read = if let Some(source) = &mut network {
+                    Some(
+                        source
+                            .read(
+                                &mut input,
+                                &mut buf,
+                                &mut capacity,
+                                &self.send,
+                                !replied.load(Ordering::Relaxed),
+                            )
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                #[cfg(not(feature = "network-upload"))]
+                let network_read: Option<usize> = None;
+                let n = if let Some(n) = network_read {
+                    n
+                } else {
+                    if buf.capacity() == 0 {
+                        buf = BytesMut::with_capacity(capacity);
+                    }
+                    crate::credit::Active::read(
+                        &mut activity,
+                        &mut initial,
+                        &mut input,
+                        &mut buf,
+                        &mut capacity,
+                    )
+                    .await?
+                };
                 if n == 0 {
                     Self::prepare_fin(&mut self.credit, self._client.as_deref());
                     return self.send.shutdown().await;
@@ -214,6 +249,25 @@ impl Stream {
                     0
                 };
                 while !pending.is_empty() {
+                    #[cfg(feature = "network-upload")]
+                    if let Some(source) = &mut network
+                        && let Some(n) = source
+                            .dispatch(
+                                self._client.as_deref().expect("network client"),
+                                self.credit.as_mut().expect("network writer"),
+                                &mut self.send,
+                                &mut pending,
+                                allocation,
+                            )
+                            .await?
+                    {
+                        if n == 0 {
+                            return Err(io::ErrorKind::WriteZero.into());
+                        }
+                        source.sent(n, &self.send);
+                        sent(n);
+                        continue;
+                    }
                     #[cfg(feature = "server")]
                     let share = bulk
                         && self
@@ -293,6 +347,10 @@ impl Stream {
                             }
                         }
                     }
+                    #[cfg(feature = "network-upload")]
+                    if let Some(source) = &mut network {
+                        source.sent(written, &self.send);
+                    }
                     sent(written);
                 }
                 #[cfg(feature = "server")]
@@ -303,6 +361,8 @@ impl Stream {
         };
         let download = async {
             let mut observer = meter;
+            #[cfg(feature = "network-upload")]
+            let mut reverse = network_receiver;
             std::future::poll_fn(|cx| self.recv.poll_confirm(cx)).await?;
             let recv = self.recv.confirmed();
             // Ordered chunks can span multiple QUIC packets. Don't take more
@@ -319,6 +379,10 @@ impl Stream {
                 received(bytes);
                 write_batch(&mut output, batch).await?;
                 replied.store(true, Ordering::Relaxed);
+                #[cfg(feature = "network-upload")]
+                if let Some(observer) = &mut reverse {
+                    observer.received(bytes);
+                }
                 if let Some(obs) = observer.as_mut() {
                     obs.delivered(bytes);
                 }

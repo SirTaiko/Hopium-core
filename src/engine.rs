@@ -65,6 +65,26 @@ impl Snapshot {
                     .any(|out| out.allow_hy_tcp_pool(cfg.optimisation)))
     }
 
+    // A mixed or wildcard listener can also accept loopback producers.
+    // Keep a single policy per configuration and never pin receive buffers.
+    #[cfg(all(target_os = "linux", feature = "hysteria2-network-upload"))]
+    fn network_sources(cfg: &Config) -> bool {
+        cfg.optimisation == Optimisation::Client
+            && cfg.hy_clients.len() > 1
+            && cfg
+                .outbounds
+                .iter()
+                .filter(|o| o.kind == OutboundKind::Hysteria2)
+                .all(crate::config::Outbound::unlimited_bandwidth)
+            && !cfg.inbounds.is_empty()
+            && cfg.inbounds.iter().all(|i| {
+                let ip = i.addr().ip().to_canonical();
+                matches!(i.kind, crate::config::InboundKind::Proxy(_))
+                    && !ip.is_loopback()
+                    && !ip.is_unspecified()
+            })
+    }
+
     // A single shared FIFO must not give different read sizes to
     // loopback and network producers on a mixed application listener.
     // Keep this decision scoped to the current configuration revision.
@@ -103,7 +123,13 @@ impl Snapshot {
         // A cloned Config may start independent engines. Share no TLS
         // session state between them, even when both start concurrently.
         #[cfg(any(target_os = "linux", windows))]
-        let upload_group = Self::share_upload_budget(&cfg).then(hy::UploadGroup::default);
+        let upload_group = Self::share_upload_budget(&cfg).then(|| {
+            #[cfg(all(target_os = "linux", feature = "hysteria2-network-upload"))]
+            if Self::network_sources(&cfg) {
+                return hy::UploadGroup::network_sources(cfg.hy_clients.len());
+            }
+            hy::UploadGroup::default()
+        });
         #[cfg(target_os = "linux")]
         let pooled_loopback = Self::use_pooled_loopback(&cfg);
         let clients = std::mem::take(&mut cfg.hy_clients)

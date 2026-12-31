@@ -420,6 +420,70 @@ mod tests {
     }
 
     #[test]
+    fn cursor_and_retained_charge_match_interleaved_ack_ranges() {
+        let mut buf = SendBuffer::new();
+        let mut data = Vec::new();
+        let mut ends = Vec::new();
+        let mut acked = Vec::new();
+        let mut prefix = 0usize;
+        for epoch in 0..48usize {
+            // Alternating small and large segments exercise reallocation,
+            // repeated shallow queues and growth behind a trimmed front.
+            for i in 0..1 + epoch % 8 {
+                let len = 1 + (epoch * 67 + i * 83) % 191;
+                let start = data.len();
+                data.extend((start..start + len).map(|pos| (pos % 251) as u8));
+                buf.write(Bytes::copy_from_slice(&data[start..]));
+                acked.resize(data.len(), false);
+                ends.push(data.len());
+            }
+            while buf.has_unsent_data() {
+                let (range, _) = buf.poll_transmit(49);
+                assert!(!range.is_empty());
+            }
+            // Read near the tail before forcing a lookup from the front.
+            let last = data.len() as u64;
+            assert_eq!(buf.get(last - 1..last), &data[data.len() - 1..]);
+            let cut = if epoch % 4 == 3 {
+                data.len()
+            } else {
+                prefix + (data.len() - prefix) / 2
+            };
+            for i in (prefix..cut).step_by(2) {
+                let range = i as u64..i as u64 + 1;
+                buf.ack(range.clone());
+                buf.ack(range);
+                acked[i] = true;
+            }
+            for i in (prefix + 1..cut).step_by(2) {
+                let range = i as u64..i as u64 + 1;
+                buf.retransmit(range.clone());
+                let (retry, _) = buf.poll_transmit(64);
+                assert_eq!(retry, range);
+                assert_eq!(buf.get(retry), &data[i..i + 1]);
+                buf.ack(range);
+                acked[i] = true;
+            }
+            prefix = acked.iter().position(|&bit| !bit).unwrap_or(acked.len());
+            let freed = ends
+                .iter()
+                .copied()
+                .take_while(|&n| n <= prefix)
+                .last()
+                .unwrap_or(0);
+            assert_eq!(buf.buffered(), (data.len() - freed) as u64);
+            assert_eq!(buf.is_fully_acked(), prefix == data.len());
+            for i in (prefix..data.len()).rev().step_by(13) {
+                let part = buf.get(i as u64..last);
+                assert!(!part.is_empty());
+                assert_eq!(part, &data[i..i + part.len()]);
+            }
+        }
+        assert!(buf.is_fully_acked());
+        assert_eq!(buf.buffered(), 0);
+    }
+
+    #[test]
     fn multiple_segments() {
         let mut buf = SendBuffer::new();
         const MSG: &[u8] = b"Hello, world!";

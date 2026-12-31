@@ -163,6 +163,16 @@ impl Negotiated {
         };
     }
 
+    #[cfg(feature = "datagram-probe")]
+    // A queue of small unreliable frames may need several frames per
+    // packet just to sustain the offered rate during a periodic RTT probe.
+    // Demand at least a full ordinary probe flight already waiting. Keep
+    // queues of large DATAGRAMs and STREAM-only polls on the normal window.
+    fn packed_burst(&self, frames: usize, payload_bytes: usize) -> bool {
+        let mtu = usize::from(self.mtu);
+        frames >= 16 && payload_bytes >= 4 * mtu && payload_bytes <= frames.saturating_mul(mtu / 4)
+    }
+
     fn paced_rate(&self) -> u64 {
         (self.mode.get() as f64 / self.delivery) as u64
     }
@@ -275,6 +285,10 @@ impl Controller for Negotiated {
                 feedback.probe = None;
                 feedback.sender.cancel_upload_start();
                 feedback.finish();
+                #[cfg(feature = "datagram-probe")]
+                if persistent || lost == 0 {
+                    feedback.sender.cancel_datagram_probe();
+                }
             }
             _ => self.update_delivery(now),
         }
@@ -309,6 +323,24 @@ impl Controller for Negotiated {
         (bdp as u64).saturating_add(u64::from(self.mtu) + 1)
     }
 
+    #[cfg(feature = "datagram-probe")]
+    fn datagram_window(&self, frames: usize, payload_bytes: usize) -> Option<u64> {
+        if !cfg!(target_os = "linux")
+            || self.mode.get() != 0
+            || !self.packed_burst(frames, payload_bytes)
+            || self.rtt.is_zero()
+            || self.rtt > Duration::from_millis(2)
+        {
+            return None;
+        }
+        let feedback = self.feedback.lock().unwrap();
+        // Quinn includes the prospective packet in its admission test.
+        feedback
+            .sender
+            .datagram_window()
+            .map(|limit| limit + u64::from(self.mtu))
+    }
+
     fn max_stream_turn(&self) -> u8 {
         self.mode.stream_turn.load(Ordering::Relaxed)
     }
@@ -338,6 +370,8 @@ impl Controller for Negotiated {
         let mut feedback = self.feedback.lock().unwrap().clone();
         feedback.probe = None;
         feedback.sender.cancel_upload_start();
+        #[cfg(feature = "datagram-probe")]
+        feedback.sender.cancel_datagram_probe();
         Box::new(Self {
             mode: self.mode.clone(),
             handshake: self.handshake.clone_box(),
@@ -372,6 +406,22 @@ mod tests {
             .downcast::<Negotiated>()
             .ok()
             .unwrap()
+    }
+
+    #[cfg(feature = "datagram-probe")]
+    #[test]
+    fn only_a_dense_queue_of_small_datagrams_is_eligible() {
+        let mut cc = feedback_controller(Instant::now());
+        assert!(!cc.packed_burst(0, 0));
+        assert!(!cc.packed_burst(15, 4800));
+        assert!(!cc.packed_burst(16, 4799));
+        assert!(cc.packed_burst(16, 4800));
+        assert!(!cc.packed_burst(16, 4801));
+        assert!(cc.packed_burst(32, 32 * 160));
+        assert!(!cc.packed_burst(32, 32 * 1200));
+        cc.on_mtu_update(1452);
+        assert!(!cc.packed_burst(32, 32 * 160));
+        assert!(cc.packed_burst(48, 48 * 160));
     }
 
     #[test]

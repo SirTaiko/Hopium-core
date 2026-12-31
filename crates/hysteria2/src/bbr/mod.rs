@@ -68,6 +68,10 @@ enum Recovery {
 }
 
 const NS: u64 = 1_000_000_000;
+#[cfg(feature = "datagram-probe")]
+const LOCAL_PROBE_RTT: u64 = 2 * NS / 1000;
+#[cfg(feature = "datagram-probe")]
+const DATAGRAM_PROBE_PACKETS: u64 = 8;
 const PACING_CYCLE: [f64; 8] = [1.25, 0.75, 1., 1., 1., 1., 1., 1.];
 
 #[derive(Clone)]
@@ -100,6 +104,8 @@ pub(super) struct Sender {
     cycle_start: u64,
     probe_exit: Option<u64>,
     probe_round: bool,
+    #[cfg(feature = "datagram-probe")]
+    periodic_probe: bool,
     from_idle: bool,
     recovery: Recovery,
     recovery_end: u64,
@@ -142,6 +148,8 @@ impl Sender {
             cycle_start: 0,
             probe_exit: None,
             probe_round: false,
+            #[cfg(feature = "datagram-probe")]
+            periodic_probe: false,
             from_idle: false,
             recovery: Recovery::Off,
             recovery_end: 0,
@@ -244,10 +252,39 @@ impl Sender {
             self.cwnd
         }
     }
+    #[cfg(feature = "datagram-probe")]
+    pub(super) fn cancel_datagram_probe(&mut self) {
+        self.periodic_probe = false;
+    }
+
+    #[cfg(feature = "datagram-probe")]
+    /// A small periodic flight costs a large fraction of a busy local UDP
+    /// flow. Drain to four MTUs and observe a fresh round first. Only the
+    /// current backlog may use the extra room, never a later STREAM poll.
+    pub(super) fn datagram_window(&self) -> Option<u64> {
+        if self.phase != Phase::ProbeRtt
+            || !self.periodic_probe
+            || self.probe_exit.is_none()
+            || !self.probe_round
+            || self.profile != Profile::Standard
+            || !self.full
+            || self.recovery != Recovery::Off
+            || self.round_loss_events != 0
+            || self.rtt_value() > LOCAL_PROBE_RTT
+            || bytes_for(self.max_bw.best(), LOCAL_PROBE_RTT) < DATAGRAM_PROBE_PACKETS * self.mtu
+        {
+            return None;
+        }
+        Some(self.cwnd.min(DATAGRAM_PROBE_PACKETS * self.mtu))
+    }
     pub fn mtu(&mut self, new_mtu: u16) {
         let new = u64::from(new_mtu);
         let old = self.mtu;
         self.mtu = new;
+        #[cfg(feature = "datagram-probe")]
+        {
+            self.periodic_probe = false;
+        }
         self.cwnd = if self.cwnd == old * 4 {
             4 * new
         } else if self.cwnd == old * 32 {
@@ -351,6 +388,11 @@ impl Sender {
     }
     fn update_probe_rtt(&mut self, now: u64, flight: u64, round_start: bool, expired: bool) {
         if expired && !self.from_idle && self.phase != Phase::ProbeRtt {
+            #[cfg(feature = "datagram-probe")]
+            {
+                // Early path revalidation must retain the small flight until exit.
+                self.periodic_probe = self.delay_step.is_none();
+            }
             self.phase = Phase::ProbeRtt;
             self.pacing_gain = 1.;
             self.probe_exit = None;
@@ -497,6 +539,74 @@ impl Sender {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[cfg(feature = "datagram-probe")]
+    #[test]
+    fn datagrams_keep_the_initial_probe_round_and_recovery_window() {
+        let mut s = Sender::new(Profile::Standard, 1200);
+        s.full = true;
+        s.min_rtt = Some((160_000, 1));
+        s.max_bw.observe(0, 256_000_000, ());
+        s.enter_probe_bw(1);
+        assert_eq!(s.datagram_window(), None);
+        s.update_probe_rtt(10 * NS, 96_000, true, true);
+        assert_eq!(s.window(), 4800);
+        assert_eq!(s.datagram_window(), None);
+        s.update_probe_rtt(10 * NS + 1, 4000, true, false);
+        assert_eq!(s.datagram_window(), None);
+        s.update_probe_rtt(10 * NS + 2, 4000, false, false);
+        assert_eq!(s.datagram_window(), None);
+        s.update_probe_rtt(10 * NS + 3, 4000, true, false);
+        let exit = s.probe_exit;
+        assert_eq!(s.datagram_window(), Some(9600));
+        assert_eq!(s.window(), 4800);
+        s.cwnd = 7000;
+        assert_eq!(s.datagram_window(), Some(7000));
+        s.update_recovery(1, true, false);
+        assert_eq!(s.datagram_window(), None);
+        s.update_recovery(2, false, true);
+        assert_eq!(s.datagram_window(), Some(7000));
+        assert_eq!(s.probe_exit, exit);
+        s.update_probe_rtt(exit.unwrap(), 4000, true, false);
+        assert_eq!(s.phase, Phase::ProbeBw);
+        assert_eq!(s.datagram_window(), None);
+    }
+
+    #[cfg(feature = "datagram-probe")]
+    #[test]
+    fn probe_respects_profile_loss_path_rate_and_mtu_changes() {
+        let mut s = Sender::new(Profile::Standard, 1200);
+        s.full = true;
+        s.min_rtt = Some((200_000, 1));
+        s.max_bw.observe(0, 240_000_000, ());
+        s.update_probe_rtt(10 * NS, 4000, true, true);
+        s.update_probe_rtt(10 * NS + 1, 4000, true, false);
+        assert_eq!(s.datagram_window(), Some(9600));
+        for mode in [Profile::Conservative, Profile::Aggressive] {
+            s.profile = mode;
+            assert_eq!(s.datagram_window(), None);
+        }
+        s.profile = Profile::Standard;
+        s.min_rtt = Some((3_000_000, 1));
+        assert_eq!(s.datagram_window(), None);
+        s.min_rtt = Some((200_000, 1));
+        s.max_bw = Window::default();
+        s.max_bw.observe(1, 5_000_000, ());
+        assert_eq!(s.datagram_window(), None);
+        s.max_bw.observe(2, 240_000_000, ());
+        s.full = false;
+        assert_eq!(s.datagram_window(), None);
+        s.full = true;
+        s.round_loss_events = 1;
+        assert_eq!(s.datagram_window(), None);
+        s.round_loss_events = 0;
+        assert_eq!(s.datagram_window(), Some(9600));
+        let mut other = s.clone();
+        other.cancel_datagram_probe();
+        assert_eq!(other.datagram_window(), None);
+        s.mtu(1452);
+        assert_eq!(s.datagram_window(), None);
+    }
 
     #[test]
     fn limited_rounds_can_expire_ack_height_without_expiring_bandwidth() {

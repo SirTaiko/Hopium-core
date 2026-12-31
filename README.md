@@ -71,12 +71,13 @@ Run the [complete example](examples/embed.rs) with `cargo run --locked --example
 | `server` | `vless-inbound` and `hysteria2-inbound` |
 | `hysteria2-client-pool` | Allows lazy TCP expansion on eligible client routes. Override per route with `Config::with_hysteria2_tcp_pool` |
 | `hysteria2-pooled-loopback` | Enables [local bulk batching](doc/hysteria2.md) on Linux when one client route already permits multiple sessions. Override with `Config::with_hysteria2_pooled_loopback` |
+| `hysteria2-datagram-probe` | Experimental [Linux DATAGRAM admission](doc/hysteria2.md) during a periodic BBR RTT probe on short paths |
 
 Defaults enable `client` and `server`. To select one role, use `default-features = false, features = ["client"]` or `features = ["server"]` with defaults disabled. Choose a runtime profile separately with `Optimisation::Client` (default) or `Optimisation::Server`. Windows TUN requires Wintun.
 
 > For an existing persistent FakeIP store, [move the database and its owner file together](doc/dns.md) before switching builds.
 
-Both Hysteria2 options are off by default. On Linux an embedding application can also supply a separate Tokio handle for long Vision TCP transfers with `Config::with_vision_relay_runtime`. See the [duplex measurements and runtime example](doc/duplex-latency.md) for the conditions and trade-offs.
+These Hysteria2 options are off by default. On Linux an embedding application can also supply a separate Tokio handle for long Vision TCP transfers with `Config::with_vision_relay_runtime`. See the [duplex measurements and runtime example](doc/duplex-latency.md) for the conditions and trade-offs.
 
 ## Verify
 

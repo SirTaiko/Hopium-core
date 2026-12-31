@@ -452,6 +452,26 @@ impl Connection {
         }
     }
 
+    #[inline]
+    fn within_window(&self, _space: SpaceId, projected: u64) -> bool {
+        if projected < self.path.congestion.window() {
+            return true;
+        }
+
+        #[cfg(feature = "hopium-datagram-probe")]
+        if _space == SpaceId::Data {
+            let (frames, bytes) = self.datagrams.outgoing.backlog();
+            if frames != 0 {
+                return self
+                    .path
+                    .congestion
+                    .datagram_window(frames, bytes)
+                    .is_some_and(|window| projected < window);
+            }
+        }
+        false
+    }
+
     /// Returns packets to transmit
     ///
     /// Connections should be polled for transmit after:
@@ -636,7 +656,8 @@ impl Connection {
                     debug_assert!(untracked_bytes <= segment_size as u64);
 
                     let bytes_to_send = segment_size as u64 + untracked_bytes;
-                    if self.path.in_flight.bytes + bytes_to_send >= self.path.congestion.window() {
+                    let projected = self.path.in_flight.bytes + bytes_to_send;
+                    if !self.within_window(space_id, projected) {
                         space_idx += 1;
                         congestion_blocked = true;
                         cwnd_blocked = true;

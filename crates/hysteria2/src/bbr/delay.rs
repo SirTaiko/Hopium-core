@@ -316,6 +316,14 @@ mod tests {
             Recheck::Wait
         );
         assert!(s.delay_step.is_none());
+        #[cfg(feature = "datagram-probe")]
+        {
+            // The trigger is latched at entry. Clearing the delay step early
+            // does not change validation into a periodic UDP probe.
+            s.update_probe_rtt(705 * MS, 0, true, false);
+            assert!(s.probe_round);
+            assert_eq!(s.datagram_window(), None);
+        }
         s.update_probe_rtt(750 * MS, 0, true, false);
         assert!(s.full);
         assert_eq!(s.phase, Phase::ProbeBw);

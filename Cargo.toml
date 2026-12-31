@@ -36,6 +36,10 @@ hysteria2-client-pool = []
 # client route on Linux. Does not grant permission to add QUIC sessions.
 hysteria2-pooled-loopback = []
 
+# Trial for dense small UDP traffic on short Linux paths. No change to
+# the application queue sizes or the standard QUIC controller by default.
+hysteria2-datagram-probe = ["hopium-hysteria2/datagram-probe"]
+
 [dependencies]
 # Require the HRR-capable backend even when built in a separate workspace.
 shaped-rustls = { version = "=0.23.4600", default-features = false, features = ["hopium-reality-hrr", "hopium-vision-batch"] }

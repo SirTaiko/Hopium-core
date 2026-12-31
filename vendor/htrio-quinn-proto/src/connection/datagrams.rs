@@ -258,6 +258,11 @@ impl DatagramBuffer {
             .saturating_add(self.queue.len() * size_of::<Datagram>())
     }
 
+    #[cfg(feature = "hopium-datagram-probe")]
+    pub(super) fn backlog(&self) -> (usize, usize) {
+        (self.queue.len(), self.payload_bytes)
+    }
+
     pub(super) fn can_send_1rtt(&self, max_size: usize) -> bool {
         self.queue.front().is_some_and(|x| x.size(true) <= max_size)
     }
@@ -270,6 +275,28 @@ impl DatagramBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "hopium-datagram-probe")]
+    #[test]
+    fn datagram_backlog_tracks_payload_after_requeue_and_eviction() {
+        let mut state = DatagramState::default();
+        for n in [500, 300, 100] {
+            state.outgoing.push_back(Datagram {
+                data: Bytes::from(vec![0; n]),
+            });
+        }
+        let mut buf = Vec::new();
+        assert!(!state.write(&mut buf, 499));
+        assert_eq!(state.outgoing.backlog(), (3, 900));
+        let mut removed = 0;
+        state.make_space_for(600, 1000 + 3 * size_of::<Datagram>(), &mut removed);
+        assert_eq!(removed, 1);
+        assert_eq!(state.outgoing.backlog(), (2, 400));
+        assert!(state.write(&mut buf, 400));
+        assert_eq!(state.outgoing.backlog(), (1, 100));
+        assert_eq!(state.drop_oversized(99), 1);
+        assert_eq!(state.outgoing.backlog(), (0, 0));
+    }
 
     #[test]
     fn make_space_for_accounts_for_new_datagram() {

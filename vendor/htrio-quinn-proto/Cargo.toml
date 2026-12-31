@@ -42,6 +42,7 @@ features = [
 ]
 
 [features]
+hopium-datagram-probe = []
 __rustls-post-quantum-test = []
 aws-lc-rs = [
     "dep:aws-lc-rs",

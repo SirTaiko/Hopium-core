@@ -110,6 +110,14 @@ pub trait Controller: Send + Sync {
     /// Number of ack-eliciting bytes that may be in flight
     fn window(&self) -> u64;
 
+    #[cfg(feature = "hopium-datagram-probe")]
+    /// Optional admission window for a pending burst of unreliable DATAGRAMs.
+    /// Called only when the ordinary window is exhausted. The result is used
+    /// for the next Data packet only. Pacing and path validation still apply.
+    fn datagram_window(&self, _frames: usize, _payload_bytes: usize) -> Option<u64> {
+        None
+    }
+
     /// Optional upper bound on packets per equal-priority STREAM turn.
     /// The default keeps packet-by-packet round robin.
     fn max_stream_turn(&self) -> u8 {

@@ -1852,4 +1852,96 @@ mod pooled_client {
         .await
         .expect("connection stalled after rebind");
     }
+
+    // No yield between constructing the first connection and cancelling
+    // it. A dedicated driver may still be waiting for its first poll.
+    #[tokio::test]
+    async fn cancelling_first_connect_and_idle_wait_keeps_second_live() {
+        let factory = EndpointFactory::new();
+        let client = client(&factory);
+        let sink = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let server = factory.endpoint();
+        timeout(Duration::from_secs(8), async {
+            let first = client
+                .connect(sink.local_addr().unwrap(), "localhost")
+                .unwrap();
+            assert_eq!(client.open_connections(), 1);
+            {
+                let mut idle = std::pin::pin!(client.wait_idle());
+                std::future::poll_fn(|cx| {
+                    assert!(std::future::Future::poll(idle.as_mut(), cx).is_pending());
+                    std::task::Poll::Ready(())
+                })
+                .await;
+            }
+            drop(first);
+            let (second, peer) = pair(&client, &server).await;
+            check(&second, &peer, 41).await;
+            second.close(0u32.into(), b"complete");
+            let _ = join!(client.wait_idle(), client.wait_idle());
+            assert_eq!(client.open_connections(), 0);
+        })
+        .await
+        .expect("cancelled connection or idle waiter prevented cleanup");
+    }
+
+    #[tokio::test]
+    async fn failed_first_writer_can_be_replaced_before_old_handles_drop() {
+        let factory = EndpointFactory::new();
+        let client = client(&factory);
+        let server = factory.endpoint();
+        timeout(Duration::from_secs(8), async {
+            let (old, _peer) = pair(&client, &server).await;
+            let mut stream = old.open_uni().await.unwrap();
+            client.rebind_abstract(Arc::new(FailedWriter)).unwrap();
+            let _ = stream.write_all(b"payload").await;
+            old.closed().await;
+            client.wait_idle().await;
+            assert_eq!(client.open_connections(), 0);
+
+            client
+                .rebind(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
+                .unwrap();
+            let (fresh, reader) = pair(&client, &server).await;
+            drop((stream, old));
+            check(&fresh, &reader, 42).await;
+            assert_eq!(client.open_connections(), 1);
+            fresh.close(0u32.into(), b"done");
+            client.wait_idle().await;
+        })
+        .await
+        .expect("replacement stalled after terminal write error");
+    }
+
+    #[tokio::test]
+    async fn closed_before_connect_releases_both_bound_sockets() {
+        let factory = EndpointFactory::new();
+        let client = client(&factory);
+        let old = client.local_addr().unwrap();
+        client
+            .rebind(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
+            .unwrap();
+        let new = client.local_addr().unwrap();
+        client.close(0u32.into(), b"cancelled");
+        assert!(matches!(
+            client.connect(old, "localhost"),
+            Err(crate::ConnectError::EndpointStopping)
+        ));
+        drop(client);
+        timeout(Duration::from_secs(2), async {
+            for addr in [old, new] {
+                loop {
+                    match UdpSocket::bind(addr) {
+                        Ok(_) => break,
+                        Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                            tokio::task::yield_now().await
+                        }
+                        Err(e) => panic!("cannot reclaim local socket: {e}"),
+                    }
+                }
+            }
+        })
+        .await
+        .expect("unused endpoint retained a socket after rebind");
+    }
 }

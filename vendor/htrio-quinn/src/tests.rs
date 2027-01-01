@@ -1801,6 +1801,10 @@ mod pooled_client {
         let ep = client(&EndpointFactory::new());
         let addr = ep.local_addr().unwrap();
         drop(ep);
+        reclaim_client_port(addr).await;
+    }
+
+    async fn reclaim_client_port(addr: SocketAddr) {
         timeout(Duration::from_secs(2), async {
             loop {
                 match UdpSocket::bind(addr) {
@@ -1950,20 +1954,30 @@ mod pooled_client {
             Err(crate::ConnectError::EndpointStopping)
         ));
         drop(client);
-        timeout(Duration::from_secs(2), async {
-            for addr in [old, new] {
-                loop {
-                    match UdpSocket::bind(addr) {
-                        Ok(_) => break,
-                        Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-                            tokio::task::yield_now().await
-                        }
-                        Err(e) => panic!("cannot reclaim local socket: {e}"),
-                    }
-                }
-            }
+        join!(reclaim_client_port(old), reclaim_client_port(new));
+    }
+
+    #[tokio::test]
+    async fn closing_second_first_releases_socket_before_runtime_shutdown() {
+        let factory = EndpointFactory::new();
+        let server = factory.endpoint();
+        let client = client(&factory);
+        let addr = client.local_addr().unwrap();
+        timeout(Duration::from_secs(8), async {
+            let (first, peer) = pair(&client, &server).await;
+            let (second, other) = pair(&client, &server).await;
+            second.close(0u32.into(), b"second");
+            other.closed().await;
+            check(&first, &peer, 43).await;
+            first.close(0u32.into(), b"first");
+            client.wait_idle().await;
+            assert_eq!(client.open_connections(), 0);
         })
         .await
-        .expect("unused endpoint retained a socket after rebind");
+        .expect("first connection stalled after the second closed");
+        drop(client);
+        // Keep Tokio running: cancellation of the runtime must not be
+        // what releases the last handle to the UDP socket.
+        reclaim_client_port(addr).await;
     }
 }

@@ -65,6 +65,47 @@ impl Snapshot {
                     .any(|out| out.allow_hy_tcp_pool(cfg.optimisation)))
     }
 
+    // Only the proxy TCP relay can enter network-upload admission. A
+    // configured transport without a path from any routing action cannot
+    // supply its required upload and download. Include every branch of a
+    // selector or URL test, even when it isn't the current choice.
+    #[cfg(all(target_os = "linux", feature = "hysteria2-network-upload"))]
+    fn network_routes(cfg: &Config) -> usize {
+        use crate::options::Action;
+
+        // The configuration has already validated tags and group edges.
+        // Predicates may change with the destination or current mode.
+        let mut pending = Vec::new();
+        let mut seen = vec![false; cfg.outbounds.len()];
+        let mut enqueue = |pending: &mut Vec<usize>, tag: &str| {
+            let index = cfg.indices[tag];
+            if !std::mem::replace(&mut seen[index], true) {
+                pending.push(index);
+            }
+        };
+        enqueue(&mut pending, &cfg.route.default);
+        for rule in &cfg.route.rules {
+            if let Action::Route(tag) = &rule.action {
+                enqueue(&mut pending, tag);
+            }
+        }
+
+        let mut routes = 0;
+        while let Some(index) = pending.pop() {
+            let outbound = &cfg.outbounds[index];
+            match outbound.kind {
+                OutboundKind::Hysteria2 => routes += 1,
+                OutboundKind::Selector | OutboundKind::UrlTest => {
+                    for member in &outbound.outbounds {
+                        enqueue(&mut pending, member);
+                    }
+                }
+                _ => {}
+            }
+        }
+        routes
+    }
+
     // A mixed or wildcard listener can also accept loopback producers.
     // Keep a single policy per configuration and never pin receive buffers.
     #[cfg(all(target_os = "linux", feature = "hysteria2-network-upload"))]
@@ -126,7 +167,7 @@ impl Snapshot {
         let upload_group = Self::share_upload_budget(&cfg).then(|| {
             #[cfg(all(target_os = "linux", feature = "hysteria2-network-upload"))]
             if Self::network_sources(&cfg) {
-                return hy::UploadGroup::network_sources(cfg.hy_clients.len());
+                return hy::UploadGroup::network_sources(Self::network_routes(&cfg));
             }
             hy::UploadGroup::default()
         });

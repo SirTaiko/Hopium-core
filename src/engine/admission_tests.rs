@@ -324,3 +324,104 @@ fn network_uploads_require_known_proxy_listeners_and_unlimited_client_routes() {
     assert!(!eligible(&[peer], client, true, 1, 0));
     assert!(!eligible(&[peer], client, true, 0, 1));
 }
+
+#[cfg(all(target_os = "linux", feature = "hysteria2-network-upload"))]
+mod upload_routes {
+    use super::*;
+    use crate::options::{
+        Action, Hysteria2Client, Outbound, Routing, Rule, Selector, Traffic, UrlTest,
+    };
+    use std::net::SocketAddr;
+
+    fn transport() -> Outbound {
+        let server = SocketAddr::from(([127, 0, 0, 1], 443));
+        let mut c = Hysteria2Client::new(server, "fixture");
+        c.tls.server_name = "localhost".into();
+        Outbound::Hysteria2(c)
+    }
+
+    fn via(tag: &str, port: u16) -> Rule {
+        Rule::new(
+            Traffic {
+                ports: vec![port],
+                ..Default::default()
+            },
+            Action::Route(tag.into()),
+        )
+    }
+
+    #[test]
+    fn dormant_definitions_do_not_change_the_required_producer_count() {
+        let mut builder = Config::builder().outbound("deny", Outbound::Block);
+        let mut rules = Vec::new();
+        for i in 0..100u16 {
+            let tag = format!("path-{i}");
+            builder = builder.outbound(&tag, transport());
+            rules.push(via(&tag, 9000 + i));
+        }
+        rules.push(via("path-0", 11_000));
+        let cfg = builder
+            .outbound("spare", transport())
+            .routing(Routing {
+                rules,
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        assert_eq!(cfg.hy_clients.len(), 101);
+        assert_eq!(Snapshot::network_routes(&cfg), 100);
+        let mut next = cfg.clone();
+        next.route.default = "spare".into();
+        assert_eq!(Snapshot::network_routes(&next), 101);
+        assert_eq!(Snapshot::network_routes(&cfg), 100);
+    }
+
+    #[test]
+    fn selectable_fallbacks_count_once_even_through_nested_groups() {
+        let selector = |tags: &[&str]| {
+            Outbound::Selector(Selector {
+                members: tags.iter().map(|t| (*t).to_owned()).collect(),
+                ..Default::default()
+            })
+        };
+        let cfg = Config::builder()
+            .outbound("a", transport())
+            .outbound("b", transport())
+            .outbound("c", transport())
+            .outbound("spare", transport())
+            .outbound("plain", Outbound::direct())
+            .outbound(
+                "try",
+                Outbound::UrlTest(UrlTest {
+                    members: vec!["a".into(), "c".into()],
+                    url: "https://example.invalid/".into(),
+                    ..Default::default()
+                }),
+            )
+            .outbound("nested", selector(&["try", "b"]))
+            .outbound("fallback", selector(&["plain", "nested", "a"]))
+            .outbound("unused", selector(&["spare"]))
+            .routing(Routing {
+                default: "fallback".into(),
+                rules: vec![via("b", 443), via("nested", 80)],
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        assert_eq!(Snapshot::network_routes(&cfg), 3);
+    }
+
+    #[test]
+    fn an_implicit_default_counts_but_a_reject_rule_cannot_add_a_route() {
+        let cfg = Config::builder()
+            .outbound("a", transport())
+            .outbound("spare", transport())
+            .routing(Routing {
+                rules: vec![Rule::new(Traffic::default(), Action::Reject)],
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        assert_eq!(Snapshot::network_routes(&cfg), 1);
+    }
+}

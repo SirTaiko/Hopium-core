@@ -80,6 +80,8 @@ Defaults enable `client` and `server`. To select one role, use `default-features
 
 These Hysteria2 options are off by default. On Linux an embedding application can also supply a separate Tokio handle for long Vision TCP transfers with `Config::with_vision_relay_runtime`. See the [duplex measurements and runtime example](doc/duplex-latency.md) for the conditions and trade-offs.
 
+The [Hysteria2 duplex study](doc/hy2-duplex-cause.md) (in Russian) explains how shared send credit and ACK processing affect simultaneous uploads and downloads.
+
 ## Verify
 
 ```sh

@@ -581,15 +581,18 @@ impl State {
     fn drive_recv(&mut self, cx: &mut Context) -> Result<bool, io::Error> {
         let get_time = || self.runtime.now();
         self.recv_state.recv_limiter.start_cycle(get_time);
+        let mut retry_previous = false;
         if let Some(socket) = &self.prev_socket {
-            // We don't care about the `PollProgress` from old sockets.
-            let poll_res =
-                self.recv_state
-                    .poll_socket(cx, &mut self.inner, &**socket, &*self.runtime);
-            if poll_res.is_err() {
-                self.prev_socket = None;
+            // A receive budget yield or a transient error ends the poll
+            // before Pending can register another socket wakeup.
+            match self
+                .recv_state
+                .poll_socket(cx, &mut self.inner, &**socket, &*self.runtime)
+            {
+                Ok(progress) => retry_previous = progress.keep_going,
+                Err(_) => self.prev_socket = None,
             }
-        };
+        }
         let poll_res =
             self.recv_state
                 .poll_socket(cx, &mut self.inner, &*self.socket, &*self.runtime);
@@ -600,7 +603,7 @@ impl State {
             // one anymore. TODO: Account for multiple outgoing connections.
             self.prev_socket = None;
         }
-        Ok(poll_res.keep_going)
+        Ok(poll_res.keep_going || (retry_previous && self.prev_socket.is_some()))
     }
 
     fn handle_events(&mut self, cx: &mut Context, shared: &Shared) -> bool {

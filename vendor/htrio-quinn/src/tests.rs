@@ -1571,18 +1571,33 @@ async fn send_would_block_preserves_the_pending_initial() {
 
 #[tokio::test]
 async fn receive_batch_time_excludes_time_before_the_read() {
-    // A single driver poll drains two batches. Only the second read
-    // advances the test clock. Its fresh Initial must still be usable.
+    receive_initial_after_batch(false).await;
+}
+
+#[tokio::test]
+async fn rebind_preserves_previous_socket_receive_budget_wakeup() {
+    receive_initial_after_batch(true).await;
+}
+
+async fn receive_initial_after_batch(rebind: bool) {
+    // The second batch contains a fresh Initial. In the rebind case the
+    // first batch consumes the whole receive budget on the previous socket.
+    // The replacement stays quiet and cannot wake the driver for us.
     #[derive(Debug)]
     struct Batch {
         epoch: Instant,
+        rebind: bool,
         reads: AtomicUsize,
         data: std::sync::Mutex<Option<Vec<u8>>>,
     }
     impl crate::Runtime for Batch {
         fn now(&self) -> Instant {
             if self.data.lock().unwrap().is_some() {
-                self.epoch
+                if self.rebind && self.reads.load(Ordering::Relaxed) != 0 {
+                    self.epoch + Duration::from_millis(1)
+                } else {
+                    self.epoch
+                }
             } else {
                 self.epoch + Duration::from_secs(1)
             }
@@ -1646,6 +1661,7 @@ async fn receive_batch_time_excludes_time_before_the_read() {
     assert_eq!(packet.size, data.len());
     let socket = Arc::new(Batch {
         epoch,
+        rebind,
         reads: AtomicUsize::new(0),
         data: std::sync::Mutex::new(Some(data)),
     });
@@ -1662,6 +1678,12 @@ async fn receive_batch_time_excludes_time_before_the_read() {
         socket,
     )
     .unwrap();
+    if rebind {
+        // No await before the rebind on this current-thread runtime.
+        endpoint
+            .rebind_abstract(ReceiveCapacitySocket::new(1))
+            .unwrap();
+    }
     let initial = timeout(Duration::from_secs(2), endpoint.accept())
         .await
         .unwrap()

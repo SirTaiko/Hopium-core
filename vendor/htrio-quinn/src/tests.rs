@@ -1728,3 +1728,128 @@ async fn idle_check_coalesces_waiters_and_never_opens_a_stream() {
     .await
     .unwrap()
 }
+
+#[cfg(all(target_os = "linux", feature = "runtime-tokio"))]
+mod pooled_client {
+    use super::*;
+
+    fn client(factory: &EndpointFactory) -> Endpoint {
+        let mut roots = RootCertStore::empty();
+        roots.add(factory.cert.cert.der().clone()).unwrap();
+        let mut ep = Endpoint::new_pooled_client(
+            factory.endpoint_config.clone(),
+            UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+            &crate::ReceiveBuffers::default(),
+        )
+        .unwrap();
+        ep.set_default_client_config(
+            ClientConfig::with_root_certificates(Arc::new(roots)).unwrap(),
+        );
+        ep
+    }
+
+    async fn pair(client: &Endpoint, server: &Endpoint) -> (crate::Connection, crate::Connection) {
+        let (left, right) = join!(
+            client
+                .connect(server.local_addr().unwrap(), "localhost")
+                .unwrap(),
+            async { server.accept().await.unwrap().await }
+        );
+        (left.unwrap(), right.unwrap())
+    }
+
+    async fn check(sender: &crate::Connection, reader: &crate::Connection, byte: u8) {
+        let payload = vec![byte; 256 * 1024 + 17];
+        join!(
+            async {
+                let mut tx = sender.open_uni().await.unwrap();
+                tx.write_all(&payload).await.unwrap();
+                tx.finish().unwrap();
+                assert!(tx.stopped().await.unwrap().is_none());
+            },
+            async {
+                let mut rx = reader.accept_uni().await.unwrap();
+                assert_eq!(rx.read_to_end(payload.len()).await.unwrap(), payload);
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn unused_pooled_client_does_not_hold_socket() {
+        let ep = client(&EndpointFactory::new());
+        let addr = ep.local_addr().unwrap();
+        drop(ep);
+        timeout(Duration::from_secs(2), async {
+            loop {
+                match UdpSocket::bind(addr) {
+                    Ok(_) => return,
+                    Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+                        tokio::task::yield_now().await
+                    }
+                    Err(e) => panic!("rebinding failed: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("client socket still held");
+    }
+
+    #[tokio::test]
+    async fn terminal_input_before_first_connection_stops_connecting() {
+        let factory = EndpointFactory::new();
+        let client = client(&factory);
+        let remote = factory.endpoint();
+        fail_receive(&client);
+        assert!(
+            timeout(Duration::from_secs(2), client.accept())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .connect(remote.local_addr().unwrap(), "localhost")
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn both_connections_terminate_after_receive_failure() {
+        let factory = EndpointFactory::new();
+        let client = client(&factory);
+        let server = factory.endpoint();
+        timeout(Duration::from_secs(6), async {
+            let (a, _b) = pair(&client, &server).await;
+            let (c, _d) = pair(&client, &server).await;
+            fail_receive(&client);
+            let _ = join!(a.closed(), c.closed(), client.wait_idle());
+            assert!(a.close_reason().is_some() && c.close_reason().is_some());
+        })
+        .await
+        .expect("dropped endpoint failed to wake both drivers");
+    }
+
+    #[tokio::test]
+    async fn second_connection_transfers_after_rebind_and_first_close() {
+        let factory = EndpointFactory::new();
+        let client = client(&factory);
+        let server = factory.endpoint();
+        timeout(Duration::from_secs(8), async {
+            let (a, b) = pair(&client, &server).await;
+            let (c, d) = pair(&client, &server).await;
+            join!(check(&a, &b, 11), check(&d, &c, 19));
+            client
+                .rebind(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
+                .unwrap();
+            join!(check(&b, &a, 29), check(&c, &d, 37));
+            a.close(0u32.into(), b"first");
+            b.closed().await;
+            check(&c, &d, 43).await;
+            c.close(0u32.into(), b"second");
+            d.closed().await;
+            client.wait_idle().await;
+        })
+        .await
+        .expect("connection stalled after rebind");
+    }
+}

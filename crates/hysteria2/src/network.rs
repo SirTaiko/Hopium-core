@@ -459,6 +459,57 @@ mod tests {
         assert!(group.active());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_partially_drained_group_needs_all_routes_again_after_leaving() {
+        let routes = 100;
+        let group = Arc::new(Group::with_routes(routes));
+        let mut peers = group_with_peers(&group, routes);
+        assert!(group.active());
+        let credit = group.transfer(group.wait(BLOCK as u32).await.unwrap(), BLOCK);
+        peers.truncate(LEAVE + 1);
+        assert!(group.active());
+        // Lose only the upload half of one route. Its download remains
+        // open and the outstanding STREAM bytes are still accounted for.
+        peers[0].0.member.idle();
+        assert!(!group.active());
+        assert!(group.wait(1).await.is_none());
+        assert_eq!(group.slots.available_permits(), BUDGET - BLOCK);
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let mut returning = group_with_peers(&group, routes - 1);
+        // More than 100 streams, but only 99 distinct routes in each direction.
+        assert!(!group.active());
+        let (mut upload, mut download) = pair(group.clone(), routes - 1);
+        upload.member.set(true);
+        assert!(!group.active());
+        download.received(Active::WARMUP);
+        assert!(group.active());
+        drop(credit);
+        assert_eq!(group.slots.available_permits(), BUDGET);
+        drop(peers);
+        returning.truncate(LEAVE);
+        assert!(group.active());
+        drop(download);
+        assert!(!group.active());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staggered_upload_admission_counts_distinct_routes_and_a_full_second() {
+        for (gap, expected) in [(999, true), (1000, false)] {
+            let group = Arc::new(Group::with_routes(ENTER + 1));
+            let _members = group_with_peers(&group, ENTER);
+            tokio::time::advance(Duration::from_millis(900)).await;
+            // Another stream on a live route must not refresh the clock.
+            let (mut sibling, _) = pair(group.clone(), 0);
+            sibling.member.set(true);
+            tokio::time::advance(Duration::from_millis(gap - 900)).await;
+            let (mut last, mut reply) = pair(group.clone(), ENTER);
+            reply.received(Active::WARMUP);
+            last.member.set(true);
+            assert_eq!(group.active(), expected);
+        }
+    }
+
     #[tokio::test]
     async fn reservations_are_fifo_cancellable_and_return_exactly_once() {
         let group = Arc::new(Group::default());

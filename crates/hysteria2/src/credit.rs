@@ -2955,6 +2955,82 @@ mod elasticity {
 
         #[cfg(feature = "server")]
         #[tokio::test]
+        async fn listener_accounts_for_awakened_but_unpolled_grants() {
+            use std::{sync::atomic::AtomicUsize, task::Wake};
+
+            #[derive(Default)]
+            struct Ready(AtomicUsize);
+            impl Wake for Ready {
+                fn wake(self: Arc<Self>) {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+
+            const BLOCK: usize = MIB / 2;
+            let pool = Pool::listener(64 * MIB);
+            let mut active = Vec::new();
+            let mut writers: Vec<_> = (0..100)
+                .map(|_| {
+                    let mut w = pool.writer();
+                    w.first = 0;
+                    w.local_limit = BLOCK;
+                    active.push(w.begin_bulk().unwrap());
+                    w
+                })
+                .collect();
+            let ready = Arc::new(Ready::default());
+            let waker = Waker::from(ready.clone());
+            let mut cx = Context::from_waker(&waker);
+            let make = |n| Bytes::from(vec![0x54; n]);
+            let main = &pool.0;
+            let reserve = &pool.1.as_ref().unwrap().bytes;
+            assert_eq!(main.available_permits(), 16 * BLOCK);
+            let mut held = Vec::new();
+            for w in &mut writers[..16] {
+                let Poll::Ready(Ok(block)) = w.retain(&mut cx, BLOCK, make) else {
+                    panic!("full grant expected");
+                };
+                held.push(block);
+            }
+            let mut waiting = writers.split_off(16);
+            for w in &mut waiting {
+                assert!(w.retain(&mut cx, BLOCK, make).is_pending());
+            }
+            let last = held.pop().unwrap();
+            let tail = last.slice(BLOCK - 1..);
+            drop(last);
+            assert_eq!(ready.0.load(Ordering::Relaxed), 0);
+            drop(tail);
+            // There are now only 15 payload owners. The oldest waiter
+            // already owns the other slot, before the driver polls it.
+            assert_eq!(ready.0.load(Ordering::Relaxed), 1);
+            assert_eq!(main.available_permits(), 0);
+            let Poll::Ready(Ok(header)) = pool.writer().retain(&mut cx, 4096, make) else {
+                panic!("short request stranded behind bulk");
+            };
+            assert_eq!(reserve.available_permits(), 16 * MIB - 4096);
+
+            // Cancellation after wake must pass the entire slot on exactly once.
+            drop(waiting.remove(0));
+            assert_eq!(ready.0.load(Ordering::Relaxed), 2);
+            assert_eq!(main.available_permits(), 0);
+            assert!(waiting[1].retain(&mut cx, BLOCK, make).is_pending());
+            let Poll::Ready(Ok(next)) = waiting[0].retain(&mut cx, BLOCK, make) else {
+                panic!("missing grant after cancellation");
+            };
+            assert_eq!(next.len(), BLOCK);
+            drop(waiting);
+            assert_eq!(main.available_permits(), 0);
+            drop((held, next));
+            assert_eq!(main.available_permits(), 8 * MIB);
+            drop((writers, active));
+            assert_eq!(main.available_permits(), 48 * MIB);
+            drop(header);
+            assert_eq!(reserve.available_permits(), 16 * MIB);
+        }
+
+        #[cfg(feature = "server")]
+        #[tokio::test]
         async fn mixed_size_bulk_grants_keep_fifo_order_until_the_last_slice_drops() {
             const SMALL: usize = 128 * 1024;
             const LARGE: usize = 4 * SMALL;

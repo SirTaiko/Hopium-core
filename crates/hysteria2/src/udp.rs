@@ -89,6 +89,10 @@ struct Slot {
 }
 
 impl Slot {
+    fn allows_burst(len: usize, address_len: usize) -> bool {
+        len <= BURST_PAYLOAD && address_len <= BURST_PAYLOAD
+    }
+
     fn reserve(&self, len: usize, address_len: usize) -> Option<mpsc::Permit<'_, Packet>> {
         // The router is the only producer. Bound the number of large queued
         // datagrams even when the channel has room for a burst of small ones.
@@ -97,7 +101,7 @@ impl Slot {
         }
         let limit = if len > SMALL_PAYLOAD {
             LARGE_QUEUE
-        } else if len <= BURST_PAYLOAD && address_len <= BURST_PAYLOAD {
+        } else if Self::allows_burst(len, address_len) {
             RECEIVE_QUEUE
         } else {
             self.normal_queue
@@ -125,11 +129,14 @@ impl Slot {
             return false;
         }
         let len = f.data.len();
-        let Some(permit) = self.reserve(len, f.address.as_str().len()) else {
+        let address_len = f.address.as_str().len();
+        let Some(permit) = self.reserve(len, address_len) else {
             return false;
         };
-        let full = len > BURST_PAYLOAD
-            && len <= SMALL_PAYLOAD
+        // A small payload can still consume an ordinary slot when its
+        // address is long. Match admission before hinting to the router.
+        let full = len <= SMALL_PAYLOAD
+            && !Self::allows_burst(len, address_len)
             && self.sender.max_capacity() - self.sender.capacity() == self.normal_queue;
         permit.send((f.address, f.data));
         full
@@ -927,6 +934,44 @@ mod tests {
         receiver.try_recv().unwrap();
         assert!(!slot.push(single(&[9; 160])));
         assert_eq!(receiver.len(), NORMAL_QUEUE);
+    }
+
+    #[test]
+    fn small_payload_with_a_long_address_requests_a_normal_queue_turn() {
+        let prefix = format!("{}.", "a".repeat(63)).repeat(3);
+        let packet = |last: usize| {
+            let address = format!("{prefix}{}:443", "b".repeat(last));
+            wire::address(&address).unwrap();
+            Fragment {
+                count: 1,
+                address: address.parse().unwrap(),
+                ..fragment(0, &[9; BURST_PAYLOAD])
+            }
+        };
+        assert_eq!(packet(60).address.as_str().len(), BURST_PAYLOAD);
+        assert_eq!(packet(61).address.as_str().len(), BURST_PAYLOAD + 1);
+        for normal_queue in [NORMAL_QUEUE, SERVER_QUEUE] {
+            let (sender, mut receiver) = mpsc::channel(RECEIVE_QUEUE);
+            let mut slot = Slot {
+                normal_queue,
+                sender,
+                generation: Arc::new(()),
+                queue_drops: Arc::default(),
+                pending: Vec::new(),
+                active: Instant::now(),
+            };
+            for _ in 1..normal_queue {
+                assert!(!slot.push(packet(61)));
+            }
+            assert!(slot.push(packet(61)));
+            assert!(!slot.push(packet(61)));
+            assert_eq!(slot.queue_drops.load(Ordering::Relaxed), 1);
+            receiver.try_recv().unwrap();
+            assert!(!slot.push(packet(60)));
+            assert_eq!(receiver.len(), normal_queue);
+            assert!(!slot.push(packet(60)));
+            assert_eq!(receiver.len(), normal_queue + 1);
+        }
     }
 
     #[test]

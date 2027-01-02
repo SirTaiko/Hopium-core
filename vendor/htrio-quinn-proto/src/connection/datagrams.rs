@@ -298,6 +298,71 @@ mod tests {
         assert_eq!(state.outgoing.backlog(), (0, 0));
     }
 
+    // Synthetic 150k/s source, independent of OS timing and ACKs. A short
+    // service gap and a subsequent rate cut are separate interventions.
+    #[test]
+    fn datagram_eviction_depends_on_service_after_a_pause() {
+        use super::super::pacing::Pacer;
+        use crate::{Duration, Instant};
+
+        const LIMIT: usize = 256 * 1024;
+        const LEN: usize = 187;
+        const MTU: u16 = 1356;
+        fn simulate(pause_us: u64, slow_us: u64) -> (u64, usize) {
+            let start = Instant::now();
+            let mut pacer = Pacer::new(Duration::from_millis(1), 65536, MTU, start);
+            let mut q = DatagramState::default();
+            let mut evicted = 0;
+            let mut sent = 0;
+            let mut peak = 0;
+            let mut packet = Vec::with_capacity(MTU.into());
+            for step in 0..6000 {
+                let elapsed = step * 10;
+                let now = start + Duration::from_micros(elapsed);
+                if step < 3500 {
+                    for _ in 0..(1 + step % 2) {
+                        q.make_space_for(LEN, LIMIT, &mut evicted);
+                        q.outgoing.push_back(Datagram {
+                            data: Bytes::from_static(&[0; LEN]),
+                        });
+                        assert!(q.outgoing.memory_used() <= LIMIT);
+                        peak = peak.max(q.outgoing.queue.len());
+                    }
+                }
+                if elapsed < pause_us {
+                    continue;
+                }
+                let rate = if elapsed < pause_us + slow_us {
+                    8_000_000
+                } else {
+                    50_000_000
+                };
+                while !q.outgoing.is_empty()
+                    && pacer.delay_at_rate(rate, MTU.into(), MTU, now).is_none()
+                {
+                    packet.clear();
+                    packet.resize(26, 0);
+                    while q.write(&mut packet, MTU.into()) {
+                        sent += 1;
+                    }
+                    assert!(packet.len() > 26);
+                    pacer.on_transmit(packet.len() as u16);
+                }
+            }
+            assert!(q.outgoing.is_empty());
+            assert_eq!(sent + evicted, 5250);
+            (evicted, peak)
+        }
+        let capacity = LIMIT / (LEN + size_of::<Datagram>());
+        let (lost, peak) = simulate(3760, 0);
+        assert_eq!(lost, 0);
+        assert!(peak < capacity);
+        let (lost, peak) = simulate(3760, 20_000);
+        assert_eq!(peak, capacity);
+        assert!(lost > 0);
+        assert!(simulate(0, 20_000).0 > 0);
+    }
+
     #[test]
     fn make_space_for_accounts_for_new_datagram() {
         let mut state = DatagramState::default();

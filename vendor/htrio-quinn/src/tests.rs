@@ -1571,15 +1571,20 @@ async fn send_would_block_preserves_the_pending_initial() {
 
 #[tokio::test]
 async fn receive_batch_time_excludes_time_before_the_read() {
-    receive_initial_after_batch(false).await;
+    receive_initial_after_batch(false, 1).await;
 }
 
 #[tokio::test]
 async fn rebind_preserves_previous_socket_receive_budget_wakeup() {
-    receive_initial_after_batch(true).await;
+    receive_initial_after_batch(true, 1).await;
 }
 
-async fn receive_initial_after_batch(rebind: bool) {
+#[tokio::test]
+async fn quiet_replacement_drains_multiple_previous_socket_initials() {
+    receive_initial_after_batch(true, 4).await;
+}
+
+async fn receive_initial_after_batch(rebind: bool, count: usize) {
     // The second batch contains a fresh Initial. In the rebind case the
     // first batch consumes the whole receive budget on the previous socket.
     // The replacement stays quiet and cannot wake the driver for us.
@@ -1588,13 +1593,16 @@ async fn receive_initial_after_batch(rebind: bool) {
         epoch: Instant,
         rebind: bool,
         reads: AtomicUsize,
-        data: std::sync::Mutex<Option<Vec<u8>>>,
+        slow_last_read: bool,
+        data: std::sync::Mutex<Vec<Vec<u8>>>,
     }
     impl crate::Runtime for Batch {
         fn now(&self) -> Instant {
-            if self.data.lock().unwrap().is_some() {
+            // A 1 s jump tests the single read timestamp. Do not age
+            // other queued Initials past the 100 ms timeout in the multi-peer case.
+            if !self.slow_last_read || !self.data.lock().unwrap().is_empty() {
                 if self.rebind && self.reads.load(Ordering::Relaxed) != 0 {
-                    self.epoch + Duration::from_millis(1)
+                    self.epoch + Duration::from_millis(self.reads.load(Ordering::Relaxed) as u64)
                 } else {
                     self.epoch
                 }
@@ -1630,7 +1638,7 @@ async fn receive_initial_after_batch(rebind: bool) {
                 metas[0] = udp::RecvMeta::default();
                 return Poll::Ready(Ok(1));
             }
-            let Some(data) = self.data.lock().unwrap().take() else {
+            let Some(data) = self.data.lock().unwrap().pop() else {
                 return Poll::Pending;
             };
             bufs[0][..data.len()].copy_from_slice(&data);
@@ -1653,17 +1661,29 @@ async fn receive_initial_after_batch(rebind: bool) {
     let client = ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
     let mut peer = proto::Endpoint::new(Default::default(), None, true, None);
     let epoch = Instant::now();
-    let (_, mut conn) = peer
-        .connect(epoch, client, ([127, 0, 0, 1], 4433).into(), "localhost")
-        .unwrap();
-    let mut data = Vec::new();
-    let packet = conn.poll_transmit(epoch, 1, &mut data).unwrap();
-    assert_eq!(packet.size, data.len());
+    // Distinct connection IDs on the same address. Keep every accepted
+    // connection alive while the endpoint drains the remaining batches.
+    let mut packets = Vec::new();
+    for _ in 0..count {
+        let (_, mut conn) = peer
+            .connect(
+                epoch,
+                client.clone(),
+                ([127, 0, 0, 1], 4433).into(),
+                "localhost",
+            )
+            .unwrap();
+        let mut data = Vec::new();
+        let packet = conn.poll_transmit(epoch, 1, &mut data).unwrap();
+        assert_eq!(packet.size, data.len());
+        packets.push(data);
+    }
     let socket = Arc::new(Batch {
         epoch,
         rebind,
         reads: AtomicUsize::new(0),
-        data: std::sync::Mutex::new(Some(data)),
+        slow_last_read: count == 1,
+        data: std::sync::Mutex::new(packets),
     });
     let key = PrivateKeyDer::Pkcs8(factory.cert.signing_key.serialize_der().into());
     let mut server =
@@ -1684,13 +1704,17 @@ async fn receive_initial_after_batch(rebind: bool) {
             .rebind_abstract(ReceiveCapacitySocket::new(1))
             .unwrap();
     }
-    let initial = timeout(Duration::from_secs(2), endpoint.accept())
-        .await
-        .unwrap()
-        .unwrap();
-    let _connecting = initial
-        .accept()
-        .expect("a newly received batch must be fresh");
+    let mut connections = Vec::new();
+    for _ in 0..count {
+        let initial = timeout(Duration::from_secs(2), endpoint.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let connecting = initial
+            .accept()
+            .expect("a newly received batch must be fresh");
+        connections.push(connecting);
+    }
 }
 
 #[tokio::test]

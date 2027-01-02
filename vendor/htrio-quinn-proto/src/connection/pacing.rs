@@ -17,6 +17,7 @@ pub(super) struct Pacer {
     last_window: u64,
     last_mtu: u16,
     tokens: u64,
+    fraction: u64,
     prev: Instant,
 }
 
@@ -29,6 +30,7 @@ impl Pacer {
             last_window: window,
             last_mtu: mtu,
             tokens: capacity,
+            fraction: 0,
             prev: now,
         }
     }
@@ -58,6 +60,7 @@ impl Pacer {
             "zero-sized congestion control window is nonsense"
         );
 
+        self.fraction = 0;
         if window != self.last_window || mtu != self.last_mtu {
             self.capacity = optimal_capacity(smoothed_rtt, window, mtu);
 
@@ -132,19 +135,36 @@ impl Pacer {
             warn!("received a timestamp early than a previous recorded time, ignoring");
             Default::default()
         });
-        let new_tokens = (rate as f64 * time_elapsed.as_secs_f64()) as u64;
-        // Preserve fractional-time credit by only advancing `prev` after earning a whole byte.
-        if new_tokens > 0 {
-            self.tokens = self.tokens.saturating_add(new_tokens).min(capacity);
+        // Carry the fraction in billionths of a byte. Advancing the clock
+        // only for whole bytes would price earlier time at a later rate.
+        const SCALE: u64 = 1_000_000_000;
+        if !time_elapsed.is_zero() {
+            // Even the largest bucket (256 * u16::MAX) fills in less
+            // than u64::MAX nanoseconds at one byte per second.
+            let ns = time_elapsed.as_nanos().min(u128::from(u64::MAX));
+            let earned = ns * u128::from(rate) + u128::from(self.fraction);
+            let room = capacity - self.tokens;
+            if earned >= u128::from(room * SCALE) {
+                self.tokens = capacity;
+                self.fraction = 0;
+            } else {
+                let earned = earned as u64;
+                self.tokens += earned / SCALE;
+                self.fraction = earned % SCALE;
+            }
             self.prev = now;
         }
+        // Never carry surplus credit through a reduction of the burst cap.
+        if self.tokens == capacity {
+            self.fraction = 0;
+        }
 
-        // A packet larger than the bucket must still be released eventually.
         let target = bytes_to_send.min(capacity);
         if self.tokens >= target {
             return None;
         }
-        Some(now + Duration::from_secs_f64((target - self.tokens) as f64 / rate as f64))
+        let missing = (target - self.tokens) * SCALE - self.fraction;
+        Some(now + Duration::from_nanos(missing.div_ceil(rate)))
     }
 }
 
@@ -285,6 +305,64 @@ mod tests {
 
         pacer.delay(rtt, mtu as u64, 20_000, window, now);
         assert_eq!(pacer.capacity, 20_000_u64 * MIN_BURST_SIZE);
+    }
+
+    #[test]
+    fn frequent_rate_checks_preserve_the_same_deadline() {
+        let start = Instant::now();
+        let mtu = 1200;
+        let mut pacer = Pacer::new(Duration::from_millis(10), 12000, mtu, start);
+        pacer.on_transmit(u16::MAX);
+        // 1.5 bytes per check. Polling should not slow down a 1 MB/s sender.
+        let due = start + Duration::from_micros(1200);
+        for check in 0..800 {
+            let at = start + Duration::from_nanos(check * 1500);
+            assert_eq!(pacer.delay_at_rate(1_000_000, 1200, mtu, at), Some(due));
+        }
+        assert_eq!(pacer.delay_at_rate(1_000_000, 1200, mtu, due), None);
+        pacer.on_transmit(mtu);
+        assert_eq!(
+            pacer.delay_at_rate(1_000_000, 1, mtu, due),
+            Some(due + Duration::from_micros(1))
+        );
+    }
+
+    #[test]
+    fn rate_checks_do_not_reprice_or_bank_partial_bytes() {
+        let start = Instant::now();
+        let mut pacer = Pacer::new(Duration::from_millis(10), 12000, 1200, start);
+        pacer.on_transmit(u16::MAX);
+        let half = start + Duration::from_micros(500);
+        assert_eq!(
+            pacer.delay_at_rate(1000, 1, 1200, half),
+            Some(start + Duration::from_millis(1))
+        );
+        assert_eq!(
+            pacer.delay_at_rate(2000, 1, 1200, half),
+            Some(half + Duration::from_micros(250))
+        );
+        let full = half + Duration::from_secs(2);
+        assert_eq!(pacer.delay_at_rate(1000, 1200, 1200, full), None);
+        pacer.on_transmit(1200);
+        assert_eq!(
+            pacer.delay_at_rate(1000, 1, 1200, full),
+            Some(full + Duration::from_millis(1))
+        );
+    }
+
+    #[test]
+    fn rate_deadline_rounds_up_even_at_high_rates() {
+        let start = Instant::now();
+        let mut pacer = Pacer::new(Duration::from_millis(10), 12000, 1200, start);
+        pacer.on_transmit(u16::MAX);
+        assert_eq!(
+            pacer.delay_at_rate(u64::MAX, 1, 1200, start),
+            Some(start + Duration::from_nanos(1))
+        );
+        assert_eq!(
+            pacer.delay_at_rate(u64::MAX, u64::MAX, 1200, start + Duration::from_secs(10)),
+            None
+        );
     }
 
     #[test]
